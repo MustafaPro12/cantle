@@ -1,0 +1,15 @@
+[package]
+name = "cantle-ui-web"
+description = "Web (WASM + canvas) backend for Cantle UI: runs the live demo screens in a browser and blits only damaged tiles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cantle-ui = { workspace = true }
+cantle-ui-core = { workspace = true }
+cantle-ui-demo = { path = "../cantle-ui-demo" }

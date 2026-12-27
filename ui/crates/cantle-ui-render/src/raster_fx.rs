@@ -239,6 +239,42 @@ fn flatten_local(path: &PathData, sf: f32) -> Vec<(Vec<(f32, f32)>, bool)> {
     out
 }
 
+/// Per-command paint parameters shared by the general gradient loop and its
+/// fast interior path.
+#[derive(Clone, Copy)]
+struct GradPaint<'a, 'b> {
+    gradient: &'a Gradient,
+    /// Optional per-command lookup table (`Gradient::sample` evaluated at
+    /// `i / (GRADIENT_LUT - 1)`), built once in [`Rasterizer::gradient_rect`].
+    lut: Option<&'b [Color]>,
+    rect: Rect,
+    bc: Color,
+    bw_dev: f32,
+    rad: f32,
+    has_fill: bool,
+    has_border: bool,
+    sf: f32,
+    inv: cantle_ui_core::Transform,
+    cx: f32,
+    cy: f32,
+    hw: f32,
+    hh: f32,
+}
+
+/// Number of entries in the per-command gradient lookup table. 256 entries
+/// span the full 8-bit output range of every colour channel, so the
+/// quantisation error stays below half a level while each pixel becomes one
+/// multiply, one table load and no stop search.
+const GRADIENT_LUT: usize = 256;
+
+/// Sample a gradient lookup table at parameter `t` (`0..=1`, clamped).
+#[inline(always)]
+fn lut_sample(lut: &[Color], t: f32) -> Color {
+    let n = lut.len() - 1;
+    let i = (t.clamp(0.0, 1.0) * n as f32 + 0.5) as usize;
+    lut[if i > n { n } else { i }]
+}
+
 impl Rasterizer {
     /// Fill (and optionally outline) a rounded rectangle with a gradient.
     pub(crate) fn gradient_rect(
@@ -269,30 +305,135 @@ impl Rasterizer {
         let rad = radius.min(hw).min(hh).max(0.0);
         let bc = border.map(|b| b.color).unwrap_or(Color::TRANSPARENT);
         let bw_dev = bw * sf;
-        for y in bounds[1]..bounds[3] {
-            for x in bounds[0]..bounds[2] {
-                let (lx, ly) = inv.apply(x as f32 + 0.5, y as f32 + 0.5);
-                let d = sd_round_rect(lx - cx, ly - cy, hw, hh, rad) * sf;
+        // Gradients are sampled through a small table built once per command.
+        // Conic gradients keep the direct evaluation (rare, angle-based).
+        let mut lut = [Color::TRANSPARENT; GRADIENT_LUT];
+        let lut_ref = if has_fill && !matches!(gradient.kind, GradientKind::Conic { .. }) {
+            let last = (GRADIENT_LUT - 1) as f32;
+            for (i, slot) in lut.iter_mut().enumerate() {
+                *slot = gradient.sample(i as f32 / last);
+            }
+            Some(&lut[..])
+        } else {
+            None
+        };
+        let paint = GradPaint { gradient, lut: lut_ref, rect, bc, bw_dev, rad, has_fill, has_border, sf, inv, cx, cy, hw, hh };
+        // Fast path: an axis-aligned, unrounded, borderless gradient fill
+        // evaluates the gradient for its fully covered interior pixels with
+        // the gradient constants hoisted out of the loop, and leaves only the
+        // one-pixel edge ramp to the general SDF loop. Pixels are identical to
+        // the general path: interior pixels have coverage 1.0.
+        if has_fill && !matches!(gradient.kind, GradientKind::Conic { .. }) {
+            let pad = if has_border { bw_dev } else { 0.0 };
+            if let Some(inner) = self.interior_decompose(rect, &bounds, sf, &inv, rad, pad) {
+                for r in &inner.rest[..inner.rest_count] {
+                    self.gradient_rect_span(&paint, r[0], r[2], r[1], r[3]);
+                }
+                for r in &inner.fast[..inner.fast_count] {
+                    if let Some(c) = self.clamp_interior(*r) {
+                        self.gradient_interior(&paint, c);
+                    }
+                }
+                return;
+            }
+        }
+        self.gradient_rect_span(&paint, bounds[0], bounds[2], bounds[1], bounds[3]);
+    }
+
+    /// General per-pixel gradient fill over one device rectangle.
+    fn gradient_rect_span(&mut self, p: &GradPaint, x0: i32, x1: i32, y0: i32, y1: i32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (lx, ly) = p.inv.apply(x as f32 + 0.5, y as f32 + 0.5);
+                let d = sd_round_rect(lx - p.cx, ly - p.cy, p.hw, p.hh, p.rad) * p.sf;
                 if d > 1.0 {
                     continue;
                 }
-                if has_fill && d < 0.5 {
-                    let t = gradient_t(gradient, rect, lx, ly);
-                    let color = gradient.sample(t);
+                if p.has_fill && d < 0.5 {
+                    let t = gradient_t(p.gradient, p.rect, lx, ly);
+                    let color = match p.lut {
+                        Some(lut) => lut_sample(lut, t),
+                        None => p.gradient.sample(t),
+                    };
                     if color.a > 0 {
                         let cov = (0.5 - d).clamp(0.0, 1.0);
                         self.blend(x, y, color, cov);
                     }
                 }
-                if has_border {
+                if p.has_border {
                     let outer = (0.5 - d).clamp(0.0, 1.0);
-                    let inner = (0.5 - (d + bw_dev)).clamp(0.0, 1.0);
+                    let inner = (0.5 - (d + p.bw_dev)).clamp(0.0, 1.0);
                     let cov = outer - inner;
                     if cov > 0.0 {
-                        self.blend(x, y, bc, cov);
+                        self.blend(x, y, p.bc, cov);
                     }
                 }
             }
+        }
+    }
+
+    /// Fully covered interior pixels of an axis-aligned, borderless gradient
+    /// fill. Same arithmetic as [`gradient_t`] + `Gradient::sample` followed
+    /// by a full-coverage blend, with the kind-dependent constants hoisted
+    /// out of the pixel loop.
+    fn gradient_interior(&mut self, p: &GradPaint, r: [i32; 4]) {
+        let g = p.gradient;
+        let inv = p.inv;
+        let stride = self.canvas.width;
+        let (ox, oy) = self.offset;
+        let pixels = &mut self.canvas.pixels;
+        let lx_of = |x: i32| inv.a * (x as f32 + 0.5) + inv.e;
+        let ly_of = |y: i32| inv.d * (y as f32 + 0.5) + inv.f;
+        match g.kind {
+            GradientKind::Linear { angle_deg } => {
+                let a = angle_deg.to_radians();
+                let (dx, dy) = (a.cos(), a.sin());
+                let len = ((p.rect.w * dx).abs() + (p.rect.h * dy).abs()).max(1e-4);
+                for y in r[1]..r[3] {
+                    let ly = ly_of(y);
+                    for x in r[0]..r[2] {
+                        let lx = lx_of(x);
+                        let t = 0.5 + ((lx - p.cx) * dx + (ly - p.cy) * dy) / len;
+                        let color = match p.lut {
+                            Some(lut) => lut_sample(lut, t),
+                            None => g.sample(t),
+                        };
+                        if color.a > 0 {
+                            crate::raster::blend_full_pixel(pixels, stride, (x - ox) as usize, (y - oy) as usize, color);
+                        }
+                    }
+                }
+            }
+            GradientKind::Radial { cx, cy, radius } => {
+                let gx = p.rect.x + cx * p.rect.w;
+                let gy = p.rect.y + cy * p.rect.h;
+                let rr = if radius <= 0.0 {
+                    let ddx = (gx - p.rect.x).abs().max((p.rect.x + p.rect.w - gx).abs());
+                    let ddy = (gy - p.rect.y).abs().max((p.rect.y + p.rect.h - gy).abs());
+                    (ddx * ddx + ddy * ddy).sqrt()
+                } else {
+                    radius * p.rect.w.max(p.rect.h)
+                };
+                let rmax = rr.max(1e-4);
+                for y in r[1]..r[3] {
+                    let ly = ly_of(y);
+                    let dy = ly - gy;
+                    let dy2 = dy * dy;
+                    for x in r[0]..r[2] {
+                        let lx = lx_of(x);
+                        let dx = lx - gx;
+                        let t = (dx * dx + dy2).sqrt() / rmax;
+                        let color = match p.lut {
+                            Some(lut) => lut_sample(lut, t),
+                            None => g.sample(t),
+                        };
+                        if color.a > 0 {
+                            crate::raster::blend_full_pixel(pixels, stride, (x - ox) as usize, (y - oy) as usize, color);
+                        }
+                    }
+                }
+            }
+            GradientKind::Conic { .. } => {}
         }
     }
 

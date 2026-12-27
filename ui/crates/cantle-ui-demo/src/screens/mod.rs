@@ -3,6 +3,7 @@
 //! web demo and the tests.
 
 pub mod analytics;
+pub mod aurora;
 pub mod counter;
 pub mod dashboard;
 pub mod effects;

@@ -1,10 +1,10 @@
 # Cantle UI
 
-Cantle UI is a headless, retained-mode Rust UI toolkit: a declarative widget tree, signal-based state, a flexbox-like layout engine, input dispatch, themes, accessibility metadata and one shared display list. A CPU renderer turns that list into PNG images, SVG and self-contained HTML.
+Cantle UI is a retained-mode Rust UI toolkit: a declarative widget tree, signal-based state, a flexbox-like layout engine, input dispatch, themes, accessibility metadata and one shared display list. A CPU renderer turns that list into pixels in a native window or a browser canvas, or into PNG images, SVG and self-contained HTML.
 
 It is built to stay fast when a screen is full of heavy visuals. Gradients, layered shadows, glow, frosted glass, transforms, blur layers and anti-aliased vector paths are plain render commands — no shaders, no GPU — and the engine repaints incrementally: one signal write damages about 0.1 % of a 10,000-node dashboard and costs a fraction of a millisecond to build and rasterise.
 
-The tree uses an arena and generational IDs rather than a tracing garbage collector. Font rasterisation and PNG encoding use the pure-Rust `fontdue` and `png` crates. This is a Rust library and demo suite; there is no Cantle language binding and no native window backend yet (see [Current boundaries](#current-boundaries)).
+The tree uses an arena and generational IDs rather than a tracing garbage collector. Font rasterisation and PNG encoding use the pure-Rust `fontdue` and `png` crates. The same engine runs in two places besides the snapshot renderers: a native desktop window (`cantle-ui-window`, winit + softbuffer) and a browser build (`cantle-ui-web`, WebAssembly + canvas 2D) with a live demo of the interactive screens. There is no Cantle language binding yet (see [Current boundaries](#current-boundaries)).
 
 ![Paint effects screen](screenshots/effects-light.png)
 
@@ -22,6 +22,8 @@ cargo run --release -p cantle-ui-demo -- --frames        # 24 animation frames
 cargo run --release -p cantle-ui-demo -- --web           # web viewer + player
 cargo run --release -p cantle-ui-demo -- --bench         # benchmarks
 cargo run --release -p cantle-ui-demo -- --all           # everything above
+cargo run --release -p cantle-ui-demo -- --list-live     # interactive screens
+cargo run --release -p cantle-ui-demo -- --app dashboard # open one in a real window
 ```
 
 Open `web-demo/index.html` in a browser to browse every screen in both themes and to play the animation sequence. For example, serve it locally:
@@ -33,6 +35,81 @@ python3 -m http.server 8000
 ```
 
 `--web` copies the PNGs, so generate screenshots first (`--all` does the right order). The demo also supports `--list` and `--screenshots [filter]`.
+
+## Run it in a window and in a browser
+
+### A native window
+
+```rust
+use cantle_ui::prelude::*;
+use cantle_ui_window::WindowApp;
+
+fn main() -> Result<(), cantle_ui_window::WindowError> {
+    WindowApp::new("My app", 960, 640, Theme::dark(), |theme| {
+        column().fill_width().fill_height().padding(24.0)
+            .style(Style::new().background(theme.bg))
+            .child(text("Hello from a real window").color(theme.text))
+    })
+    .run()
+}
+```
+
+`WindowApp::new(title, width, height, theme, build)` mounts the element tree into a real `winit` window and presents it through `softbuffer`; `WindowApp::with_screen` takes a custom `Screen` for host-owned state, which is how the demo runs its animated screens. `run()` blocks until the window closes and returns a `WindowError` when the platform has no display server. Input comes from winit (pointer, wheel, keys, text, modifiers, focus loss), animations are ticked from the event loop, and a frame is produced only when the engine reports a change: `Surface::render_damaged` repaints the damaged tiles and only those tiles are copied into the window buffer. A static screen sleeps in `ControlFlow::Wait` until the next input; an animating screen is woken with `ControlFlow::WaitUntil` once per display refresh.
+
+The demo opens any interactive screen from the same definitions the wasm build uses:
+
+```sh
+cargo run --release -p cantle-ui-demo -- --list-live
+cargo run --release -p cantle-ui-demo -- --app dashboard
+cargo run --release -p cantle-ui-demo -- --app aurora --light
+```
+
+`CANTLE_UI_TRACE=1` echoes every platform event and the engine events it produced; `CANTLE_UI_STATS=1` prints frames per second, raster time and blit time once a second. Both are silent unless set.
+
+Status: `cargo build --release -p cantle-ui-window` builds with zero warnings and 33 unit tests + 2 doc tests cover the platform-independent parts (input mapping, pixel packing, damage-only blits, frame pacing). The window loop itself was exercised on Linux under Xvfb with synthetic X11 input — clicks, typing into the sign-in form, Tab/Enter/Space, wheel scrolling, a resize to 900 × 620, and the animated Aurora screen at 60 fps (~14.9 ms raster, ~1.27 ms blit per frame on the 2-vCPU software-rasteriser test machine). Screenshots of the real window are in `docs/native/`:
+
+| | |
+|---|---|
+| ![Dashboard in a native window](docs/native/window-dashboard.png) | ![Counter after clicks](docs/native/window-counter-clicks.png) |
+| ![Aurora animating](docs/native/window-aurora.png) | ![Virtual list scrolled](docs/native/window-virtual-scrolled.png) |
+
+Without a display server (no `DISPLAY` and no `WAYLAND_DISPLAY`, for example over plain SSH or in CI) `run()` returns an error instead of opening anything: `cannot start the window event loop: os error at .../winit-0.30.13/src/platform_impl/linux/mod.rs:765: neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.` The demo prints it and exits with status 1.
+
+### The live web demo
+
+`web-live/` is a static page that runs the same interactive screens in a browser: `cantle-ui-web` is the engine and software rasteriser compiled to WebAssembly, and `app.js` copies only the damaged rectangles of the canvas with `putImageData`. Open it through any static server:
+
+```sh
+cd web-live
+python3 -m http.server 8080
+# open http://localhost:8080/   (deep link: #aurora, #kitchen-sink, #virtual, ...)
+```
+
+The page has tabs for the counter, tasks, dashboard, the animated Aurora screen, effects, kitchen sink, virtual list, analytics, sign-in and overlays; a light/dark theme toggle (`cantle_ui_set_theme` rebuilds the tree in the other theme); a "show damage" overlay that strokes the dirty rectangles of each frame; and a stats strip with nodes, backing-store size and DPR, damaged area, frame time and frames per second (a static screen reports `idle`, an animated one `~60 fps`). Screenshots taken with headless Chromium are in `web-live/verify/`:
+
+| | |
+|---|---|
+| ![Counter in the browser](web-live/verify/verify-counter.png) | ![Aurora with damage rectangles](web-live/verify/verify-aurora-damage.png) |
+| ![Virtual list, light theme](web-live/verify/verify-virtual-light.png) | |
+
+The wasm module is rebuilt with:
+
+```sh
+cd ui
+rustup target add wasm32-unknown-unknown
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat \
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort \
+CARGO_PROFILE_RELEASE_STRIP=symbols \
+  cargo build --release --target wasm32-unknown-unknown -p cantle-ui-web
+wasm-opt -Oz --strip-debug --strip-producers \
+  target/wasm32-unknown-unknown/release/cantle_ui_web.wasm -o web-live/cantle_ui_web.wasm
+```
+
+`wasm-opt` (Binaryen) is optional and not needed to build; the checked-in module is 1,996,129 bytes after it. The page needs a static server because browsers will not fetch a `.wasm` file from `file://`.
+
+To run **Cantle programs** (not just the UI) in a browser, see the [Cantle Playground](../playground/README.md): a static page that runs the interpreter compiled to WebAssembly in a worker, with an editor, examples and share links.
+
+The backend internals — event mapping, frame scheduling, the damage/blit path and the canvas loop — are described in [Architecture](docs/ARCHITECTURE.md#native-window-backend-cantle-ui-window).
 
 ## A first UI
 
@@ -156,6 +233,7 @@ Every one of them paints through the shared theme tokens, reports an accessible 
 - **Tiled `Surface`** — a persistent 64-px tiled framebuffer; `render_damaged(commands, damage)` re-rasterises only the tiles the damage touches (2 of 345 in the benchmark, 0.6 ms) and `blit` copies the changed tiles to the window buffer.
 - **Text layout cache** — `FontdueMeasure` caches shaped text layouts and glyph runs, so repeated strings cost a lookup.
 - **Command merging** — `merge_commands` drops fully transparent fills and joins adjacent compatible rectangles in place, zero-clone.
+- **Gradient sampling LUT** — linear and radial gradients sample their colour stops into a 256-entry table once per rectangle and interpolate per pixel with one clamped lookup, instead of searching stops for every pixel. On the Aurora screen this took a native frame from 16.4 ms to 14.9 ms and a wasm frame from 40.75 ms to 32.96 ms.
 - **Virtualisation** — `virtual_list(100_000, 44.0, ..)` keeps 38 nodes and paints 95 commands; scrolling one row plus a full `frame_into` takes 0.018 ms.
 
 ## Workspace
@@ -166,10 +244,16 @@ crates/
                       animation, theme ramps, CSS-like parser, incremental paint
   cantle-ui-render/   CPU rasterizer, tiled Surface, blur, PNG, SVG, HTML, fonts
   cantle-ui/          Public facade and prelude
-  cantle-ui-demo/     Demo screens, frames, screenshot/web generators, benchmark
+  cantle-ui-window/   Native desktop window: winit event loop, softbuffer blit,
+                      input mapping, frame pacing (native targets only)
+  cantle-ui-web/      WebAssembly + canvas backend: C ABI over WebApp, 26 exports
+  cantle-ui-demo/     Demo screens, live screens, frames, screenshot/web generators,
+                      benchmark, --app native window mode
 screenshots/          21 generated light, dark and HiDPI PNGs
 web-demo/             Viewer, animation player, 24 frames, per-screen PNG/SVG/HTML
-docs/ARCHITECTURE.md  Engine internals and tradeoffs
+web-live/             Live WASM demo (index.html, app.js, cantle_ui_web.wasm, verify/)
+docs/ARCHITECTURE.md  Engine internals, backends and tradeoffs
+docs/native/          Screenshots of the real native window
 ```
 
 A single tree produces the three snapshot formats:
@@ -242,7 +326,7 @@ What the numbers mean:
 
 ## Current boundaries
 
-- **No native window backend yet.** `cantle-ui-core` and `cantle-ui-render` contain no OS windowing or GPU dependencies on purpose; they expose a persistent `Surface` framebuffer, `Ui::tick`, `frame_into`, `last_damage`, full pointer/keyboard/text/scroll/resize events and `ui.set_focus` so a winit + softbuffer (or WASM canvas) host can be added without touching the engine. The HTML export is a snapshot, not an interactive runtime.
+- **Runtimes.** `cantle-ui-core` and `cantle-ui-render` still contain no OS windowing or GPU dependencies; the two hosts live beside them. `cantle-ui-window` opens one window per process, renders on the CPU on the event-loop thread and has no IME, dead-key composition, clipboard, drag-and-drop or native menu bar; the scale factor is read at start and on scale-factor changes. `cantle-ui-web` renders on the CPU into an RGBA buffer and blits with `putImageData`; there is no WebGL/WebGPU path, and it needs a static HTTP server (a `file://` page cannot fetch wasm). The HTML export is a snapshot, not an interactive runtime.
 - **The paint cache is conservative.** A cached subtree must be static (no dynamic child) and emit at least 12 commands. A canvas closure that reads state the engine cannot track (a plain `Cell`, a file, the clock) will not repaint when that state changes unless the host calls `ui.invalidate_paint()`. Re-caching after a descendant change re-uses cached grandchildren, so a card whose child is cached repaints its own commands until the next full invalidation.
 - **Virtual list needs a bounded height.** `virtual_list` fills the height it is given; inside an unbounded column give it `.height(..)` or wrap it in a scroll container with a fixed size, otherwise it measures its full content height.
 - **Fonts.** The embedded Roboto fonts cover Latin, Greek and Cyrillic but not CJK, emoji, or symbols such as "→"; text is measured with a simple advance model (no shaping, BiDi or fallback). Text editing is append/backspace-oriented.
@@ -256,11 +340,13 @@ See [Architecture](docs/ARCHITECTURE.md) for ownership, the animation clock, dam
 
 ## Tests
 
-`cargo test --workspace` runs 195 tests with zero warnings:
+`cargo test --workspace` runs 247 tests with zero warnings:
 
 | Crate | Tests |
 |---|---:|
-| `cantle-ui-core` | 63 unit, 23 engine, 29 extras (effects, animation, damage, cache, merging, 13 components, self-dismissing alerts, compact nodes) + 4 doc |
+| `cantle-ui-core` | 64 unit, 23 engine, 29 extras (effects, animation, damage, cache, merging, 13 components, self-dismissing alerts, compact nodes) + 4 doc |
 | `cantle-ui-render` | 31 unit (raster, blur regression, SVG, HTML, fonts) + 1 doc |
-| `cantle-ui-demo` | 1 unit (web index) + 42 screen tests (all 21 screens × PNG/SVG/HTML, interactions, animation sequence, frame export, fuzz, benchmark smoke) |
+| `cantle-ui-window` | 33 unit (key/button/wheel mapping, modifiers, pixel packing, damage-only blits, pacing and idle policy, `UiScreen`) + 2 doc |
+| `cantle-ui-web` | 10 integration tests driving `WebApp` like the page does (screens JSON, handles, pointer, keys, text, scroll, theme, resize, dirty rects, frame on demand) |
+| `cantle-ui-demo` | 1 unit (web index) + 6 live-screen tests + 42 screen tests (all 21 screens × PNG/SVG/HTML, interactions, animation sequence, frame export, fuzz, benchmark smoke) |
 | `cantle-ui` | 1 doc |

@@ -63,6 +63,10 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 }
 
+// The counting allocator is a native benchmark tool. WebAssembly builds of
+// this crate (the `cantle-ui-web` runtime reuses the screens) keep the
+// default allocator so the browser bundle stays small and fast.
+#[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 

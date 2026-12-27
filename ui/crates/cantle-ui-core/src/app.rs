@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
 
 use crate::a11y::{A11y, A11yNode, Role};
 use crate::animation::Easing;
@@ -787,6 +786,29 @@ impl Ui {
     }
 
     /// Read-only access to a node by id.
+    /// Mutable access to a mounted node. Hosts that drive custom canvas
+    /// widgets use it together with [`Ui::invalidate_node`] to schedule a
+    /// repaint of just that node.
+    pub fn node_mut(&mut self, id: Id<Node>) -> Option<&mut Node> {
+        self.arena.get_mut(id)
+    }
+
+    /// Schedule a repaint of one node's bounds on the next frame without
+    /// touching the rest of the tree. Returns `false` when `id` is stale.
+    ///
+    /// The node's paint cache entry (and those of its ancestors) is dropped by
+    /// the next [`Ui::frame_into`], so canvas closures inside it run again
+    /// while sibling subtrees are replayed from the cache.
+    pub fn invalidate_node(&mut self, id: Id<Node>) -> bool {
+        match self.arena.get_mut(id) {
+            Some(n) => {
+                n.paint_dirty = true;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn node(&self, id: Id<Node>) -> Option<&Node> {
         self.arena.get(id)
     }
@@ -1065,7 +1087,7 @@ impl Ui {
 
     /// Handle an event and produce the render commands for the new frame.
     pub fn dispatch(&mut self, event: Event) -> Vec<RenderCommand> {
-        self.handle_event(event);
+        self.handle_event_inner(event);
         self.frame()
     }
 
@@ -1161,7 +1183,7 @@ impl Ui {
     /// previous frame, `out` is left untouched and `false` is returned so a
     /// host can skip rasterization entirely.
     pub fn frame_into(&mut self, out: &mut Vec<RenderCommand>) -> bool {
-        let t0 = Instant::now();
+        let t0 = crate::clock::now_ms();
         self.layout_gen = self.layout_gen.wrapping_add(1).max(1);
 
         // 1. Collect every node that needs layout or paint work this frame.
@@ -1219,7 +1241,7 @@ impl Ui {
             self.process_dirty();
             damage.append(&mut self.layout_damage);
         }
-        let t_layout = Instant::now();
+        let t_layout = crate::clock::now_ms();
         // 4. Invalidate cache entries for the changing nodes and their
         //    ancestors, and clear the dirty flags before painting so cached
         //    subtrees can be stored again on this frame.
@@ -1268,14 +1290,14 @@ impl Ui {
         out.clear();
         self.paint_frame(out);
         let merged = Self::merge_commands(out);
-        let t_end = Instant::now();
+        let t_end = crate::clock::now_ms();
 
         let total_area: f32 = self.last_damage.iter().map(|r| r.w * r.h).sum();
         self.stats.frames += 1;
         self.stats.commands = out.len();
-        self.stats.layout_ms = (t_layout - t0).as_secs_f32() * 1000.0;
-        self.stats.paint_ms = (t_end - t_layout).as_secs_f32() * 1000.0;
-        self.stats.frame_ms = (t_end - t0).as_secs_f32() * 1000.0;
+        self.stats.layout_ms = (t_layout - t0) as f32;
+        self.stats.paint_ms = (t_end - t_layout) as f32;
+        self.stats.frame_ms = (t_end - t0) as f32;
         self.stats.damage_rects = self.last_damage.len();
         self.stats.damage_area = total_area;
         self.stats.cached_nodes = self.frame_cached.get();
@@ -1359,7 +1381,16 @@ impl Ui {
         self.frame()
     }
 
-    fn handle_event(&mut self, event: Event) {
+    /// Apply an input event without painting a frame.
+    ///
+    /// This is the non-allocating half of [`Ui::dispatch`]: the event updates
+    /// signals, focus and dirty flags, and the next [`Ui::frame_into`] paints
+    /// the result. Window and web hosts call it for every input event and
+    /// draw once per animation frame instead of once per event.
+    pub fn handle_event(&mut self, event: Event) {
+        self.handle_event_inner(event);
+    }
+    fn handle_event_inner(&mut self, event: Event) {
         match event.kind {
             EventKind::PointerMove { x, y } => {
                 self.pointer = (x, y);

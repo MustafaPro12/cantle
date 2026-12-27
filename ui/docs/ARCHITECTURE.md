@@ -1,6 +1,6 @@
 # Cantle UI architecture
 
-Cantle UI is a headless Rust UI engine: application code describes elements, the engine retains and lays out a tree, animates it, and renderers convert its display list to pixels or markup. It has no tracing garbage collector. It does not yet include a native window, GPU backend or Cantle compiler binding.
+Cantle UI is a Rust UI engine: application code describes elements, the engine retains and lays out a tree, animates it, and renderers convert its display list to pixels or markup. It has no tracing garbage collector. Two runtimes put the same engine on screen: a native desktop window (`cantle-ui-window`, winit + softbuffer) and a browser build (`cantle-ui-web`, WebAssembly + canvas 2D). There is no GPU backend and no Cantle compiler binding yet.
 
 The design goal is a toolkit that stays smooth on heavy screens: rich paint effects as plain commands, an explicit animation clock, damage-tracked incremental painting, cached static subtrees, and a tiled software framebuffer that only re-rasterises what changed.
 
@@ -134,6 +134,92 @@ The semantic tree stores roles, labels, values, descriptions, focus, checked and
 
 Canvas widgets record immediate-mode drawing commands within the retained tree; a canvas closure runs during paint, so its output is cached like any other static subtree until something invalidates it.
 
+**Gradient sampling LUT.** `raster_fx.rs` evaluates a linear or radial gradient per pixel by computing `t` and interpolating the stops. Every `GradientRect` first fills a 256-entry `Color` table (`GRADIENT_LUT`) with the gradient sampled at `i / 255`, and each pixel does one clamped lookup and a linear blend instead of a stop search and two colour mixes; conic gradients stay analytic because their angle is not linear in the pixel coordinate. The table is built once per command and lives on the stack for the duration of the fill. On the Aurora screen this cut a native frame from 16.4 ms to 14.9 ms and a wasm frame from 40.75 ms to 32.96 ms.
+
+## Native window backend (`cantle-ui-window`)
+
+The crate depends on `cantle-ui-core`, `cantle-ui-render`, `winit` 0.30 and `softbuffer` 0.4, and nothing else. The event loop is thin on purpose: everything that can be tested without a display server lives in its own module (`input`, `blit`, `pacing`) and the loop only wires modules together.
+
+### API
+
+```rust
+let app = WindowApp::new("My app", 960, 640, Theme::dark(), |theme| {
+    column().fill_width().fill_height().padding(24.0)
+        .style(Style::new().background(theme.bg))
+        .child(text("Hello from a real window").color(theme.text))
+});
+app.run()?;   // Result<(), WindowError>, blocks until the window closes
+```
+
+`WindowApp::new` mounts the `build(theme)` element tree into a fresh `Ui` with `FontdueMeasure` (`UiScreen`). `WindowApp::with_screen(title, w, h, theme, |theme, w, h| Box<dyn Screen>)` accepts a host-owned screen for anything with its own state — the demo's animated screens implement `Screen { ui, ui_mut, tick(dt) -> bool, resize }`. `run()` creates the `EventLoop` and returns `WindowError::EventLoop | Window | Surface`; on a machine with no display server it returns the platform error verbatim (`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`), it never panics.
+
+The screen is created inside `resumed`, so the build closure runs on the event-loop thread with the window's real logical size. The window has a 360 × 240 logical minimum.
+
+### Event loop and input mapping
+
+One `Running` struct owns the window (`Arc<winit::window::Window>`), the `softbuffer::Surface`, the `Box<dyn Screen>`, a persistent `cantle_ui_render::Surface`, the `Vec<RenderCommand>` buffer, the `InputState`, the `Pacing` timer, the scale factor, the physical buffer size, a `force_full` flag and optional frame statistics.
+
+`input.rs` has two halves:
+
+1. **Toolkit mapping** — `named_key(&winit::keyboard::Key) -> Option<Key>`, `key_inputs(&key, text, state, mods) -> Vec<RawInput>`, `button_input(button, state, x, y) -> Option<RawInput>` and `scroll_input(delta, x, y) -> Option<RawInput>` convert winit value types into a toolkit-neutral `RawInput` (`PointerMove`, `PointerDown`, `PointerUp`, `PointerLeave`, `Modifiers`, `KeyDown`, `KeyUp`, `Text`, `Scroll`). They are plain functions over plain data and are unit tested without a display.
+2. **Engine translation** — `InputState::translate(RawInput) -> Vec<Event>` tracks the modifiers (so shift-click and ctrl-click reach the engine with `Event.shift` / `Event.ctrl`) and the last pointer position, and emits `cantle_ui_core::Event`s.
+
+The mapping rules: character keys are delivered as `Text` on press and on auto-repeat (holding a key types `aaaa`), never on release, and never while Ctrl or Alt is held so shortcuts do not leak into text fields; named keys (Enter, Tab, Space, Escape, Backspace, Delete, arrows, Home, End) become `KeyDown`/`KeyUp`; back/forward thumb buttons are ignored; winit reports positive wheel values as scrolling *up* while the engine's `dy` is positive *downwards*, so the sign is flipped, line deltas are multiplied by `LINE_PX = 48` and pixel deltas pass through unscaled. Pointer positions are physical pixels divided by the scale factor, so the engine always works in logical pixels. Losing focus synthesises `PointerLeave` so hover states do not stick.
+
+Every translated event goes to `ui.handle_event(ev)`, then `pacing.note_input()` and `window.request_redraw()`.
+
+### Frame production
+
+`RedrawRequested` runs `draw()`:
+
+1. `pacing.begin_frame(now)` returns `dt`; if `dt > 0` the screen's `tick(dt)` advances drivers, transitions and any host animation.
+2. `ui.frame_into(&mut cmds)` returns `false` when nothing is dirty. The loop records `pacing.note_idle()` and returns without touching the rasteriser or the presentation buffer: the previous frame is still on screen.
+3. On a change, a full frame (`force_full`: first frame, resize, scale change) calls `surface.render_full(&cmds)` and blits the whole canvas; otherwise `surface.render_damaged(&cmds, ui.last_damage())` re-rasterises only the tiles the damage touches and `surface.damage_rects()` gives the device-pixel rectangles to copy.
+4. `blit::blit_rects` converts those rectangles from the engine's straight-alpha RGBA canvas to softbuffer's `0x00RRGGBB` words straight into the mapped buffer (a translucent pixel is composited over black because the presentation buffer has no alpha; rectangles are clipped to both surfaces; nothing outside them is written).
+5. `buffer.present()`, then `pacing.frame_drawn()`.
+
+Resizes (`Resized`, `ScaleFactorChanged`) recompute the logical size (`physical / scale`), call `screen.resize(lw, lh)`, build a fresh `RenderSurface::new(lw, lh, scale)`, resize the softbuffer surface, call `ui.invalidate_paint()` (the paint cache is tied to the old layout) and set `force_full`, so the next frame repaints every pixel at the new size.
+
+### Frame scheduling
+
+`Pacing` answers one question: when should the loop wake up? `begin_frame` returns the elapsed milliseconds since the previous frame clamped to `0..=MAX_DT_MS` (250 ms; the first frame gets 0), so a hidden, suspended or stalled window resumes smoothly instead of fast-forwarding animations. `next_wake(now, animating)` returns:
+
+* `NextWake::Now` when input arrived since the last frame — input always wins over an animation deadline;
+* `NextWake::At(t)` when the screen is animating — `t` is the previous frame start plus the display interval (`1000 / refresh_hz`, taken from `window.current_monitor().refresh_rate_millihertz()` and falling back to 60 Hz), or `now` if that deadline has already passed;
+* `NextWake::Idle` otherwise.
+
+`about_to_wait` turns that into `ControlFlow::WaitUntil(Instant::now() + (t - now))` for `At`, and `ControlFlow::Wait` for `Now` and `Idle`. A static screen therefore sleeps until the next input event — zero frames per second — and an animating screen is woken once per display refresh rather than spinning. `ControlFlow::Wait` stays set at the event-loop level; the per-wake `WaitUntil` is what paces animation.
+
+### Diagnostics
+
+`CANTLE_UI_TRACE=1` echoes every platform event and every engine event it produced to stderr; `CANTLE_UI_STATS=1` prints one line per second: frames presented, average time producing a frame (engine + rasteriser) and average time copying damaged tiles into the buffer.
+
+Measured under Xvfb (2 vCPU aarch64, software rasteriser, no GPU): the Aurora screen runs at 60 fps with ~14.9 ms raster and ~1.27 ms blit per frame; a static screen presents nothing until it is clicked. The window was exercised with synthetic X11 input: clicks, typing, Tab/Enter/Space, wheel scrolling, a resize to 900 × 620 and the sign-in screen's text field. Screenshots of the real window are in `docs/native/`.
+
+### Limits
+
+One window per process. There is no IME or dead-key composition (text arrives as `Text`), no clipboard, no drag-and-drop and no native menu bar. The CPU rasteriser runs on the event-loop thread, so a very large full-window repaint blocks input for its duration (damaged frames are sub-millisecond). The scale factor is read at start and on `ScaleFactorChanged`; there is no per-monitor scaling change without a resize event.
+
+## Web backend (`cantle-ui-web`)
+
+`cantle-ui-web` compiles to `wasm32-unknown-unknown` and exposes a C ABI; `web-live/app.js` drives it. All logic lives in a plain Rust `WebApp` struct (mounted `Ui`, persistent `Surface`, theme, size, DPR, dirty rectangles) that is unit tested natively; the `extern "C"` functions are thin wrappers over a handle table (`cantle_ui_app_new` returns a handle, `0` for an unknown screen id).
+
+Exports: `cantle_ui_alloc` / `cantle_ui_free` (pass strings in), `cantle_ui_screens_ptr` / `cantle_ui_screens_len` (JSON metadata for every live screen: `id`, `title`, `blurb`, `width`, `height`, `animated`), `cantle_ui_app_new` / `cantle_ui_app_free`, `cantle_ui_tick(handle, dt_ms)`, `cantle_ui_frame(handle)`, `cantle_ui_pixels`, `cantle_ui_width`, `cantle_ui_height`, `cantle_ui_dirty_ptr`, `cantle_ui_dirty_len`, `cantle_ui_animating`, `cantle_ui_commands`, `cantle_ui_nodes`, `cantle_ui_dpr`, `cantle_ui_set_theme(handle, dark)`, `cantle_ui_resize(handle, w, h, dpr)`, `cantle_ui_pointer_move/down/up/leave`, `cantle_ui_scroll(handle, x, y, dx, dy)`, `cantle_ui_key(handle, code, down, shift, ctrl)` and `cantle_ui_text(ptr, len)`. The only import is `env.cantle_ui_now_ms`, the clock `cantle_ui_core::clock` reads inside wasm.
+
+### Blit and damage
+
+`cantle_ui_frame(handle)` runs the same pipeline as the native loop: `tick` is separate, `frame_into` is called, and on a change `Surface::render_damaged` repaints only the damaged tiles. It returns `1` when new pixels are ready; `cantle_ui_dirty_ptr/len` then describe `[x, y, w, h]` rectangles in device pixels.
+
+On the JS side the canvas is a 2D context created with `{ alpha: false }`. The page wraps the wasm module's RGBA pixels in one `ImageData` view (`new Uint8ClampedArray(memory.buffer, ptr, w * h * 4)`) and, for each dirty rectangle, calls `ctx.putImageData(image, 0, 0, x, y, w, h)`. `putImageData` ignores transforms and the canvas clip and writes exactly the given rectangle, so the per-frame cost is proportional to the damage, not to the window. The view is rebuilt when the module's memory grows (wasm memory buffers are detached on growth) or when the canvas size changes. An optional "show damage" overlay strokes the same rectangles on a second transparent canvas.
+
+### Frame loop
+
+`requestAnimationFrame` runs only while the screen is animating or right after an input event: `cantle_ui_frame` returns `0` when nothing changed, and `cantle_ui_animating` tells the page whether to schedule another frame. A static screen is idle between inputs — the stats panel reports `idle · 0 frames`. While animating, `dt` is the time since the previous rAF callback clamped to `0..=250` ms and passed to `cantle_ui_tick`; `cantle_ui_frame` then produces and blits a frame. The page also tracks frames per second, average frame cost and the damaged area as a percentage of the canvas.
+
+Input: pointer events are converted from CSS pixels to logical screen coordinates (`(clientX - rect.left) * (logicalWidth / rect.width)`) and sent as `cantle_ui_pointer_*`; the wheel scales `deltaY`/`deltaX` by 16 (lines) or 400 (pages) and passes pixels through; `keydown` maps the named keys in a small table (`Tab` 1, `Enter` 2, `Space` 3, `Escape` 4, `Backspace` 5, `Delete` 6, arrows 7–10, `Home` 11, `End` 12) to `cantle_ui_key` and sends printable characters and pasted text as UTF-8 through `cantle_ui_text`. `resize` and `devicePixelRatio` changes call `cantle_ui_resize(handle, w, h, dpr)`; the backing store follows the device pixel ratio and the canvas is stretched back to its CSS size. The screen id is kept in `location.hash`, so `#aurora` is a deep link; the theme toggle calls `cantle_ui_set_theme`, which rebuilds the mounted tree in the other theme.
+
+The shipped module is 1,996,129 bytes after `wasm-opt` (`-Oz`, LTO, `panic=abort`, `strip=symbols`). The live demo lives in `web-live/` and was verified with headless Chromium: counter clicks, the tasks board, the dashboard, the animated Aurora screen with damage overlay, the kitchen-sink gallery and the virtual list in both themes (`web-live/verify/`).
+
 ## What the benchmark measures
 
 The benchmark builds a grid of 770 cards plus a header (10,017 nodes, 9,247 commands), mounts it and lays it out in a 1440 × 900 viewport. It times the first command-list paint, 200 clean command-list builds, 200 one-signal updates followed by layout and paint, and one software rasterisation, then the incremental pipeline: `frame_into` on a reactive frame, an idle `frame_into`, damage area, cache hits, command merging, the tiled `Surface` (full, damaged, blit), a 100,000-row virtual list, and SVG/HTML export. It counts heap allocations on the benchmark thread.
@@ -155,10 +241,10 @@ The first paint and the full raster are slower than the baseline: the first pain
 
 ## Tests and demos
 
-`cargo test --workspace` runs 195 tests: arena generation and reuse, signals, layout, reconciliation, synthetic events, focus, modal behaviour, semantic data, the 13 extended components, the animation clock and transitions, damage tracking, the paint cache, command merging, rendering (raster, blur regression, SVG, HTML), the demo screens in both themes and at HiDPI, frame-sequence export, the web viewer, a benchmark smoke test and deterministic event fuzzing.
+`cargo test --workspace` runs 247 tests: arena generation and reuse, signals, layout, reconciliation, synthetic events, focus, modal behaviour, semantic data, the 13 extended components, the animation clock and transitions, damage tracking, the paint cache, command merging, rendering (raster, blur regression, linear/radial/conic gradients, SVG, HTML), the demo screens in both themes and at HiDPI, frame-sequence export, the web viewer, a benchmark smoke test and deterministic event fuzzing. The window crate adds 33 unit tests (key, button and wheel mapping, modifier state, the sign and line conventions, RGBA → `0x00RRGGBB` packing, rectangle clipping and damage-only blits, `dt` clamping, idle and refresh-deadline scheduling, input priority, `UiScreen` mount/resize/idle) plus two doc tests; the web crate adds 10 native tests that drive `WebApp` the way the page does (screens JSON, handles, pointer, keys, text, scroll, theme, resize, dirty rectangles, frame-on-demand).
 
-`cargo run --release -p cantle-ui-demo -- --all` regenerates 21 screenshots, the 24-frame animation sequence (`frames.rs`: a `FrameScene` with eased rings, staggered bars and a counter driven by `ui.tick`), the `web-demo` viewer with its animation player, and the benchmark.
+`cargo run --release -p cantle-ui-demo -- --all` regenerates 21 screenshots, the 24-frame animation sequence (`frames.rs`: a `FrameScene` with eased rings, staggered bars and a counter driven by `ui.tick`), the `web-demo` viewer with its animation player, and the benchmark. `--app [screen] [--light|--dark]` opens one of the live screens in a real window (`--list-live` prints them: counter, tasks, dashboard, aurora, effects, kitchen-sink, virtual, analytics, login, overlays); `--list-live` and `--app` share the screen definitions with the wasm build.
 
 ## Path toward Cantle integration
 
-The current implementation is a Rust workspace with a facade; no Cantle syntax or compiler integration is claimed. A bridge would map Cantle-owned component lifetimes and typed signal handles to the Rust engine and expose builders, callbacks, events and display lists through a well-defined boundary. Native platform backends (winit + softbuffer), a WASM host that blits `Surface` tiles, international text shaping, live inspection, hot reload and GPU backends remain separate work; the engine's persistent `Surface`, `tick`, `frame_into`, `last_damage` and event API are the seams those backends are meant to plug into.
+The engine now runs in a native window and in the browser, and the Cantle interpreter runs in the browser too (see `playground/`). What is still missing between them is the language binding: a bridge that maps Cantle-owned component values and typed signal handles to the Rust engine and exposes builders, callbacks, events and display lists through a well-defined boundary. International text shaping, IME, live inspection, hot reload and GPU backends remain separate work; the engine's persistent `Surface`, `tick`, `frame_into`, `last_damage` and event API are the seams those backends plug into.

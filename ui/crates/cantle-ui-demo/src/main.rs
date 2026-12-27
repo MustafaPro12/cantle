@@ -7,6 +7,8 @@
 //! cargo run -p cantle-ui-demo --release -- --frames
 //! cargo run -p cantle-ui-demo --release -- --web
 //! cargo run -p cantle-ui-demo --release -- --all
+//! cargo run -p cantle-ui-demo --release -- --app dashboard
+//! cargo run -p cantle-ui-demo --release -- --app aurora --light
 //! ```
 
 use std::fs;
@@ -28,7 +30,12 @@ fn help() {
     println!("  cantle-ui-demo --web                      generate web-demo/");
     println!("  cantle-ui-demo --all                      screenshots + web + benchmark");
     println!("  cantle-ui-demo --list                     list the screens");
+    println!("  cantle-ui-demo --app [screen] [--light]   open a live screen in a native window");
+    println!("  cantle-ui-demo --list-live                list the live (interactive) screens");
     println!("  cantle-ui-demo --help                     show this help");
+    println!();
+    println!("--app opens one of the live screens with the winit + softbuffer backend.");
+    println!("It needs a display server (X11 or Wayland); the default screen is `counter`.");
 }
 
 fn screenshots(filter: Option<&str>) -> Result<(), String> {
@@ -86,6 +93,33 @@ fn render_frames() -> Result<(), String> {
     Ok(())
 }
 
+/// `--app [screen] [--light]`: open a live screen in a native window.
+#[cfg(not(target_arch = "wasm32"))]
+fn app_mode(args: &[String]) -> Result<(), String> {
+    let mut id: Option<&str> = None;
+    let mut dark = true;
+    for a in args {
+        match a.as_str() {
+            "--light" => dark = false,
+            "--dark" => dark = true,
+            other if other.starts_with('-') => return Err(format!("unknown flag for --app: {other}")),
+            other => {
+                if id.is_some() {
+                    return Err(format!("unexpected argument for --app: {other}"));
+                }
+                id = Some(other);
+            }
+        }
+    }
+    cantle_ui_demo::app::run(id.unwrap_or("counter"), dark)
+}
+
+/// The wasm build has no window system to open a native window on.
+#[cfg(target_arch = "wasm32")]
+fn app_mode(_args: &[String]) -> Result<(), String> {
+    Err("--app opens a native window; it is not available in the wasm build".to_string())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|s| s.as_str()).unwrap_or("--screenshots");
@@ -98,6 +132,11 @@ fn main() {
             for s in all_screens() {
                 println!("{:<18} {:<28} {}x{} @{}x", s.file, s.title, s.width, s.height, s.scale);
             }
+            Ok(())
+        }
+        "--app" => app_mode(&args[1..]),
+        "--list-live" => {
+            print!("{}", cantle_ui_demo::live::list_live());
             Ok(())
         }
         "--screenshots" => screenshots(args.get(1).map(|s| s.as_str())),

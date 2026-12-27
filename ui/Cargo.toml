@@ -5,6 +5,8 @@ members = [
     "crates/cantle-ui-render",
     "crates/cantle-ui",
     "crates/cantle-ui-demo",
+    "crates/cantle-ui-web",
+    "crates/cantle-ui-window",
 ]
 
 [workspace.package]
@@ -19,6 +21,7 @@ repository = "https://github.com/cantle-lang/cantle"
 cantle-ui-core = { path = "crates/cantle-ui-core" }
 cantle-ui-render = { path = "crates/cantle-ui-render" }
 cantle-ui = { path = "crates/cantle-ui" }
+cantle-ui-window = { path = "crates/cantle-ui-window" }
 png = "0.17"
 fontdue = "0.9"
 

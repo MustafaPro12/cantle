@@ -264,6 +264,20 @@ impl Surface {
         &self.last_damage
     }
 
+    /// Device-pixel rectangles repainted by the last
+    /// [`Surface::render_damaged`] call, quantized to [`TILE`] boundaries and
+    /// clipped to the framebuffer.
+    ///
+    /// Each entry is `[x0, y0, x1, y1]` in device pixels. The list is empty
+    /// after [`Surface::render_full`] (the whole canvas changed) or when the
+    /// damage did not intersect the framebuffer. A host blits exactly these
+    /// rectangles from [`Surface::canvas`] to its window or canvas backing
+    /// store, so a small interaction copies a few tiles instead of the whole
+    /// frame.
+    pub fn damage_rects(&self) -> &[[i32; 4]] {
+        &self.damage
+    }
+
     /// Consume the surface and return the framebuffer.
     pub fn into_canvas(self) -> Canvas {
         self.canvas
@@ -294,6 +308,68 @@ pub(crate) struct ClipSave {
 pub(crate) struct RoundClip {
     pub(crate) rect: Rect,
     pub(crate) radius: f32,
+}
+/// Fully covered device rectangles and remaining generic spans produced by
+/// [`Rasterizer::interior_decompose`].
+pub(crate) struct Interior {
+    pub(crate) fast: [[i32; 4]; 3],
+    pub(crate) fast_count: usize,
+    pub(crate) rest: [[i32; 4]; 8],
+    pub(crate) rest_count: usize,
+}
+/// First index in `[lo, hi)` where the monotone predicate holds, starting the
+/// scan at `est` (the analytic estimate is within a pixel of the boundary).
+fn first_true(lo: i32, hi: i32, est: i32, pred: &dyn Fn(i32) -> bool) -> Option<i32> {
+    if hi <= lo {
+        return None;
+    }
+    let mut i = est.clamp(lo, hi - 1);
+    while i > lo && pred(i - 1) {
+        i -= 1;
+    }
+    while i < hi && !pred(i) {
+        i += 1;
+    }
+    if i < hi {
+        Some(i)
+    } else {
+        None
+    }
+}
+/// Last index in `[lo, hi)` where the monotone predicate holds.
+fn last_true(lo: i32, hi: i32, est: i32, pred: &dyn Fn(i32) -> bool) -> Option<i32> {
+    if hi <= lo {
+        return None;
+    }
+    let mut i = est.clamp(lo, hi - 1);
+    while i < hi - 1 && pred(i + 1) {
+        i += 1;
+    }
+    while i >= lo && !pred(i) {
+        i -= 1;
+    }
+    if i >= lo {
+        Some(i)
+    } else {
+        None
+    }
+}
+/// Per-command paint parameters shared by the general rounded-rectangle loop
+/// and its fast path.
+#[derive(Clone, Copy)]
+struct RectPaint {
+    color: Color,
+    bc: Color,
+    bw_dev: f32,
+    rad: f32,
+    has_fill: bool,
+    has_border: bool,
+    sf: f32,
+    inv: Transform,
+    cx: f32,
+    cy: f32,
+    hw: f32,
+    hh: f32,
 }
 
 pub(crate) struct LayerFrame {
@@ -721,27 +797,234 @@ impl Rasterizer {
         let rad = radius.min(hw).min(hh).max(0.0);
         let bc = border.map(|b| b.color).unwrap_or(Color::TRANSPARENT);
         let bw_dev = bw * sf;
-        for y in bounds[1]..bounds[3] {
-            for x in bounds[0]..bounds[2] {
-                let (lx, ly) = inv.apply(x as f32 + 0.5, y as f32 + 0.5);
-                let d = sd_round_rect(lx - cx, ly - cy, hw, hh, rad) * sf;
+        let paint = RectPaint { color, bc, bw_dev, rad, has_fill, has_border, sf, inv, cx, cy, hw, hh };
+        // Fast path: an axis-aligned, shadowless rectangle fills its fully
+        // covered interior with tight blend loops and leaves only the edge
+        // ramp, the border ring and the rounded corners to the general SDF
+        // loop. The pixels are identical to the general path: interior pixels
+        // have fill coverage 1.0 and border coverage 0.0.
+        if has_fill && shadow.is_none() {
+            let pad = if has_border { bw_dev } else { 0.0 };
+            if let Some(inner) = self.interior_decompose(rect, &bounds, sf, &inv, rad, pad) {
+                for r in &inner.rest[..inner.rest_count] {
+                    self.round_rect_span(&paint, r[0], r[2], r[1], r[3]);
+                }
+                for r in &inner.fast[..inner.fast_count] {
+                    if let Some(c) = self.clamp_interior(*r) {
+                        self.blend_interior(c, color);
+                    }
+                }
+                return;
+            }
+        }
+        self.round_rect_span(&paint, bounds[0], bounds[2], bounds[1], bounds[3]);
+    }
+
+    /// General per-pixel rounded-rectangle fill over one device rectangle.
+    #[allow(clippy::too_many_arguments)]
+    fn round_rect_span(&mut self, p: &RectPaint, x0: i32, x1: i32, y0: i32, y1: i32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (lx, ly) = p.inv.apply(x as f32 + 0.5, y as f32 + 0.5);
+                let d = sd_round_rect(lx - p.cx, ly - p.cy, p.hw, p.hh, p.rad) * p.sf;
                 if d > 1.0 {
                     continue;
                 }
-                if has_fill {
+                if p.has_fill {
                     let cov = (0.5 - d).clamp(0.0, 1.0);
                     if cov > 0.0 {
-                        self.blend(x, y, color, cov);
+                        self.blend(x, y, p.color, cov);
                     }
                 }
-                if has_border {
+                if p.has_border {
                     let outer = (0.5 - d).clamp(0.0, 1.0);
-                    let inner = (0.5 - (d + bw_dev)).clamp(0.0, 1.0);
+                    let inner = (0.5 - (d + p.bw_dev)).clamp(0.0, 1.0);
                     let cov = outer - inner;
                     if cov > 0.0 {
-                        self.blend(x, y, bc, cov);
+                        self.blend(x, y, p.bc, cov);
                     }
                 }
+            }
+        }
+    }
+
+    /// Decompose an axis-aligned rounded rectangle into rectangles whose
+    /// pixels are fully covered (`d <= -0.5`, coverage 1.0) and the remaining
+    /// spans that still need the general SDF loop.
+    ///
+    /// A pixel whose centre lies in the straight section of the rectangle on
+    /// either axis (`|ly - cy| <= hh - rad` or `|lx - cx| <= hw - rad`) has
+    /// the plain box SDF: the rounded corners only bend the field inside the
+    /// four `rad × rad` corner squares. The covered area is therefore the
+    /// inset rectangle minus those four squares, which splits into at most
+    /// three disjoint rectangles (`fast`); everything else in `bounds` is
+    /// returned in `rest`. `pad` is an extra inset in device pixels for the
+    /// border ring (a stroke of `bw_dev` device pixels paints nothing beyond
+    /// `d <= -0.5 - bw_dev`, so the interior of a bordered rectangle is fully
+    /// covered by the fill alone). Returns `None` when the command is not
+    /// eligible (rotated or skewed transform, rounded clips, several damage
+    /// rectangles).
+    pub(crate) fn interior_decompose(&self, rect: Rect, bounds: &[i32; 4], sf: f32, inv: &Transform, rad: f32, pad: f32) -> Option<Interior> {
+        let t = self.transform;
+        if t.b != 0.0 || t.c != 0.0 || t.a <= 0.0 || t.d <= 0.0 {
+            return None;
+        }
+        if !self.round_clips.is_empty() || self.damage.len() > 1 {
+            return None;
+        }
+        let (ia, id, ie, if_) = (inv.a, inv.d, inv.e, inv.f);
+        let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        let (hw, hh) = (rect.w * 0.5, rect.h * 0.5);
+        // The half-pixel coverage ramp must fit inside the rectangle.
+        if hw * sf < 0.5 || hh * sf < 0.5 {
+            return None;
+        }
+        let (bx0, by0, bx1, by1) = (bounds[0], bounds[1], bounds[2], bounds[3]);
+        let lx_of = |x: i32| ia * (x as f32 + 0.5) + ie;
+        let ly_of = |y: i32| id * (y as f32 + 0.5) + if_;
+        // Logical span whose pixel centres are at least half a device pixel
+        // inside the box edge: `((|l - c| - half) * sf) <= -0.5`.
+        let mx = hw - (0.5 + pad) / sf;
+        let my = hh - (0.5 + pad) / sf;
+        let inset_x = |x: i32| (lx_of(x) - cx).abs() <= mx;
+        let inset_y = |y: i32| (ly_of(y) - cy).abs() <= my;
+        // Logical span in the straight section of the rounded shape.
+        let (sx_span, sy_span) = (hw - rad, hh - rad);
+        let straight_x = |x: i32| (lx_of(x) - cx).abs() <= sx_span;
+        let straight_y = |y: i32| (ly_of(y) - cy).abs() <= sy_span;
+        let span = |center: f32, half: f32, inv_scale: f32, offset: f32| -> (i32, i32) {
+            // Analytic estimate of the covered index range, then the exact
+            // predicate fixes any rounding at the boundaries.
+            let lo = (((center - half) - offset) / inv_scale - 0.5).floor() as i32;
+            let hi = (((center + half) - offset) / inv_scale - 0.5).ceil() as i32;
+            (lo, hi)
+        };
+        let (ix_lo_e, ix_hi_e) = span(cx, mx, ia, ie);
+        let (iy_lo_e, iy_hi_e) = span(cy, my, id, if_);
+        let (ix0, ix1) = (first_true(bx0, bx1, ix_lo_e, &inset_x)?, last_true(bx0, bx1, ix_hi_e, &inset_x)?);
+        let (iy0, iy1) = (first_true(by0, by1, iy_lo_e, &inset_y)?, last_true(by0, by1, iy_hi_e, &inset_y)?);
+        if ix1 < ix0 || iy1 < iy0 {
+            return None;
+        }
+        // Straight section clamped to the inset rectangle. An empty straight
+        // section on an axis means every covered pixel is handled by the
+        // other axis (e.g. a pill shape).
+        let (sx_lo_e, sx_hi_e) = span(cx, sx_span, ia, ie);
+        let (sy_lo_e, sy_hi_e) = span(cy, sy_span, id, if_);
+        let xs = match (first_true(ix0, ix1 + 1, sx_lo_e, &straight_x), last_true(ix0, ix1 + 1, sx_hi_e, &straight_x)) {
+            (Some(a), Some(b)) if b >= a => (a, b),
+            _ => (ix0, ix0 - 1),
+        };
+        let ys = match (first_true(iy0, iy1 + 1, sy_lo_e, &straight_y), last_true(iy0, iy1 + 1, sy_hi_e, &straight_y)) {
+            (Some(a), Some(b)) if b >= a => (a, b),
+            _ => (iy0, iy0 - 1),
+        };
+        let xs_empty = xs.1 < xs.0;
+        let ys_empty = ys.1 < ys.0;
+        // No straight columns at all (a pill shape): the inset rows outside
+        // the straight band would have no fast rectangle to live in, so let
+        // the general loop handle the whole shape.
+        if xs_empty {
+            return None;
+        }
+        // Fast rectangles (disjoint):
+        //   A: full inset width, straight rows (y in [ys.0, ys.1]);
+        //   B: straight columns, inset rows above the straight band;
+        //   C: straight columns, inset rows below the straight band.
+        let mut fast = [[0; 4]; 3];
+        let mut fc = 0;
+        let mut push_fast = |r: [i32; 4]| {
+            if r[2] > r[0] && r[3] > r[1] {
+                fast[fc] = r;
+                fc += 1;
+            }
+        };
+        let (ya, yb) = if ys_empty { (iy1 + 1, iy1) } else { (ys.0, ys.1) };
+        push_fast([ix0, ya, ix1 + 1, yb + 1]);
+        push_fast([xs.0, iy0, xs.1 + 1, ya]);
+        push_fast([xs.0, yb + 1, xs.1 + 1, iy1 + 1]);
+        // Everything else in `bounds` goes through the general loop.
+        let (xc0, xc1) = xs;
+        let mut rest = [[0; 4]; 8];
+        let mut rc = 0;
+        let mut push_rest = |r: [i32; 4]| {
+            if r[2] > r[0] && r[3] > r[1] {
+                rest[rc] = r;
+                rc += 1;
+            }
+        };
+        push_rest([bx0, by0, bx1, iy0]);
+        push_rest([bx0, iy1 + 1, bx1, by1]);
+        push_rest([bx0, iy0, ix0, iy1 + 1]);
+        push_rest([ix1 + 1, iy0, bx1, iy1 + 1]);
+        // Corner squares of the inset rectangle (outside the fast bands).
+        push_rest([ix0, iy0, xc0, ya]);
+        push_rest([xc1 + 1, iy0, ix1 + 1, ya]);
+        push_rest([ix0, yb + 1, xc0, iy1 + 1]);
+        push_rest([xc1 + 1, yb + 1, ix1 + 1, iy1 + 1]);
+        Some(Interior { fast, fast_count: fc, rest, rest_count: rc })
+    }
+
+    /// Clamp a fully covered device rectangle to the clip, the layer canvas
+    /// and the (single or empty) damage region. `None` when nothing is left.
+    pub(crate) fn clamp_interior(&self, r: [i32; 4]) -> Option<[i32; 4]> {
+        let cb = self.canvas_bounds();
+        let clip = self.clip;
+        let mut c = [
+            r[0].max(clip[0]).max(cb[0]),
+            r[1].max(clip[1]).max(cb[1]),
+            r[2].min(clip[2]).min(cb[2]),
+            r[3].min(clip[3]).min(cb[3]),
+        ];
+        if let Some(d) = self.damage.first() {
+            c[0] = c[0].max(d[0]);
+            c[1] = c[1].max(d[1]);
+            c[2] = c[2].min(d[2]);
+            c[3] = c[3].min(d[3]);
+        }
+        if c[2] > c[0] && c[3] > c[1] {
+            Some(c)
+        } else {
+            None
+        }
+    }
+
+    /// Fill `r` (already clamped to clip, canvas and damage) with a solid
+    /// colour at coverage 1.0. Same arithmetic as [`blend_pixel`] with
+    /// `coverage = 1.0`, without the per-pixel clip and damage checks.
+    pub(crate) fn blend_interior(&mut self, r: [i32; 4], color: Color) {
+        let a = (1.0f32 * color.a as f32 / 255.0).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let stride = self.canvas.width;
+        let (ox, oy) = self.offset;
+        let (cr, cg, cb) = (color.r, color.g, color.b);
+        let span = (r[2] - r[0]) as usize;
+        let pixels = &mut self.canvas.pixels;
+        if a >= 0.999 {
+            for y in r[1]..r[3] {
+                let base = ((y - oy) as usize * stride + (r[0] - ox) as usize) * 4;
+                for px in pixels[base..base + span * 4].chunks_exact_mut(4) {
+                    px[0] = cr;
+                    px[1] = cg;
+                    px[2] = cb;
+                    px[3] = 255;
+                }
+            }
+            return;
+        }
+        let ia = 1.0 - a;
+        for y in r[1]..r[3] {
+            let base = ((y - oy) as usize * stride + (r[0] - ox) as usize) * 4;
+            for px in pixels[base..base + span * 4].chunks_exact_mut(4) {
+                let da = px[3] as f32 / 255.0;
+                let oa = a + da * ia;
+                let inv = 1.0 / oa;
+                px[0] = ((cr as f32 * a + px[0] as f32 * da * ia) * inv).round().clamp(0.0, 255.0) as u8;
+                px[1] = ((cg as f32 * a + px[1] as f32 * da * ia) * inv).round().clamp(0.0, 255.0) as u8;
+                px[2] = ((cb as f32 * a + px[2] as f32 * da * ia) * inv).round().clamp(0.0, 255.0) as u8;
+                px[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -956,6 +1239,31 @@ pub(crate) fn blend_pixel(pixels: &mut [u8], stride: usize, x: usize, y: usize, 
     pixels[i + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
+/// Straight-alpha source-over blend of one pixel at full coverage. Same
+/// arithmetic as [`blend_pixel`] with `coverage = 1.0`; used by the fast
+/// interior loops, which already know the pixel is inside clip and damage.
+#[inline]
+pub(crate) fn blend_full_pixel(pixels: &mut [u8], stride: usize, x: usize, y: usize, color: Color) {
+    let a = (1.0f32 * color.a as f32 / 255.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let i = (y * stride + x) * 4;
+    if a >= 0.999 {
+        pixels[i] = color.r;
+        pixels[i + 1] = color.g;
+        pixels[i + 2] = color.b;
+        pixels[i + 3] = 255;
+        return;
+    }
+    let da = pixels[i + 3] as f32 / 255.0;
+    let oa = a + da * (1.0 - a);
+    let inv = 1.0 / oa;
+    pixels[i] = ((color.r as f32 * a + pixels[i] as f32 * da * (1.0 - a)) * inv).round().clamp(0.0, 255.0) as u8;
+    pixels[i + 1] = ((color.g as f32 * a + pixels[i + 1] as f32 * da * (1.0 - a)) * inv).round().clamp(0.0, 255.0) as u8;
+    pixels[i + 2] = ((color.b as f32 * a + pixels[i + 2] as f32 * da * (1.0 - a)) * inv).round().clamp(0.0, 255.0) as u8;
+    pixels[i + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+}
 /// Replace a pixel with `color` by `coverage` (straight-alpha lerp).
 #[inline]
 pub(crate) fn mix_pixel(pixels: &mut [u8], stride: usize, x: usize, y: usize, color: Color, coverage: f32) {

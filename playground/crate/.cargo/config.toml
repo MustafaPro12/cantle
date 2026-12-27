@@ -1,0 +1,8 @@
+# The interpreter is a tree-walking evaluator: every Cantle call nests a
+# handful of Rust frames. A desktop process gets an 8 MB stack; a WebAssembly
+# module gets a 1 MB shadow stack by default, which would run out after a few
+# dozen levels of recursion. 8 MB keeps the browser limit in step with
+# MAX_CALL_DEPTH (see cantle-interp's interp.rs) and costs nothing in file
+# size: the stack is zero-initialised memory, not data in the module.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]

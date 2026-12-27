@@ -31,6 +31,7 @@ pub mod a11y;
 pub mod animation;
 pub mod app;
 pub mod arena;
+pub mod clock;
 pub mod components;
 pub mod css;
 pub mod event;

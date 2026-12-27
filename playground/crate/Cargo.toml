@@ -1,0 +1,26 @@
+[package]
+name = "cantle-playground"
+description = "Cantle playground core: runs Cantle source with the tree-walking interpreter and reports stdout, stderr, the value of the last expression and diagnostics as JSON. Builds natively (tests, CLI) and for wasm32-unknown-unknown (the browser playground)."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cantle-diag = { path = "../../compiler/crates/cantle-diag" }
+cantle-parser = { path = "../../compiler/crates/cantle-parser" }
+cantle-interp = { path = "../../compiler/crates/cantle-interp" }
+
+# Release profile for both targets. The wasm build adds `panic = "abort"` and
+# `strip` through the environment (see README.md): a `cargo test --release`
+# harness needs unwinding, so they cannot live in this table.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
+members = ["."]
