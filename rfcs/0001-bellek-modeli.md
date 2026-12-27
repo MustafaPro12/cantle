@@ -1,6 +1,6 @@
 # RFC 0001: GC'siz Bellek Modeli
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0002 (parametre modları), ADR 0002 (GC'siz bellek modeli kararı), Proje Planı Bölüm 6

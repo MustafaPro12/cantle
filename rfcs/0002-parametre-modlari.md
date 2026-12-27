@@ -1,6 +1,6 @@
 # RFC 0002: Parametre Modları — `let`, `inout`, `sink`
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0001 (bellek modeli), Proje Planı Bölüm 5.3 ve 6.3
@@ -246,5 +246,5 @@ yardım: değeri kullanmaya devam etmek için `tuket(&b)` ile ödünç ver ya da
 
 ### Açık noktalar
 
-- Proje Planı Bölüm 12.3'teki `fn gorunum(borrow self)` yazımı, bu RFC'deki kanonik `let self` (modsuz `self`) ile çelişmektedir. Karar: `borrow` ayrı bir mod değildir; örnek düzeltilecektir.
-- `for x in &xs` sözdizimi bu RFC'nin önerisidir; plan örneklerinde yalnızca ECS `query(inout ..., let ...)` biçimi vardır. Dil referansı yazılırken ikisi birleştirilecektir.
+- **Kapatıldı (27 Aralık 2026):** Proje Planı §12.3'teki örnek kanonik `self` yazımına çevrildi. `borrow self` 0.1'de `self` ile eşdeğer bir takma ad olarak kabul edilir (bkz. Dil Referansı T-31, S-02); ayrı bir mod değildir.
+- **Kapatıldı:** `for x in &xs` sözdizimi Dil Referansı §8'e işlendi; ECS `query(inout ..., let ...)` biçimiyle birlikte geçerlidir.

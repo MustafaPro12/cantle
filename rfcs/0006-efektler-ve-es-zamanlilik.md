@@ -1,6 +1,6 @@
 # RFC 0006: Efektler ve Eşzamanlılık
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0004 (tür sistemi), RFC 0005 (hata yönetimi), Proje Planı Bölüm 7.3, 8, 9.3

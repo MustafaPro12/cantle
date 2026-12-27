@@ -1,6 +1,6 @@
 # RFC 0005: Hata Yönetimi
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0004 (tür sistemi), RFC 0001 (bellek modeli), Proje Planı Bölüm 5.6, 7.1, 15.2

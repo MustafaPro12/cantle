@@ -1048,7 +1048,7 @@ struct Sayac {
 }
 
 impl Sayac {
-    fn gorunum(borrow self) -> Node {
+    fn gorunum(self) -> Node {
         Column(gap: 12, padding: 16, style: .kart) {
             Text("Sayaç: {self.adet.value}", style: .baslik)
             Row(gap: 8) {
@@ -1373,7 +1373,7 @@ pub struct Veritabani { ham: *mut sqlite3 }
 
 impl Veritabani {
     pub fn ac(yol: String) -> Result<Veritabani, SqliteHata> {
-        var ham: *mut sqlite3 = null
+        var ham: *mut sqlite3 = unsafe { null }
         let kod = unsafe { sqlite3_open(yol.to_cstr(), &mut ham) }
         if kod != 0 { return Err(SqliteHata(kod)) }
         Ok(Veritabani { ham })
@@ -1419,7 +1419,7 @@ fn torch_egit(torch: Py<Module>, x: Tensor<Float32, [B, 784]>, y: Tensor<Int32, 
     let tx = torch.call("tensor", [x.to_dlpack()])?
     let ty = torch.call("tensor", [y.to_dlpack()])?
     let kayip = torch.call("cross_entropy", [tx, ty])?
-    kayip.attr("backward")?.call([])?;
+    kayip.attr("backward")?.call([])?
     Ok(())
 }
 ```
@@ -1487,7 +1487,7 @@ Herhangi bir dil WASM bileşenine derlenebiliyorsa (Rust, C/C++, Go/TinyGo, Pyth
 |---|---|---|
 | 0.1 | **C** | Ekosistemin temeli; `cantle bind c`; 0.1'in "mevcut kütüphaneleri kullanabilme" iddiasını kanıtlar |
 | 0.2 | C++ shim, tarayıcı JS (`extern "js"` + `web.dom`) | Web hedefi ve C++ kütüphaneleri |
-| 0.3 | `cbindgen` Rust, WASI | Sunucu/edge; Rust kütüphaneleri |
+| 0.3 | WASI, `cbindgen` altyapısı | Sunucu/edge; Rust köprüsünün (0.5) temeli |
 | 0.4 | **Python** (gömme + DLPack) ve **WASM Component Model** | AI fazı; "her dil için tek köprü" |
 | 0.5 | Node N-API, QuickJS | JS ekosistemi |
 | 0.6 | JVM, .NET | Kurumsal ekosistem (son çare, ağır) |

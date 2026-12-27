@@ -1,6 +1,6 @@
 # RFC 0004: Tür Sistemi ve Generikler
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0001 (bellek modeli), RFC 0005 (hata yönetimi), Proje Planı Bölüm 5.5, 7.1–7.2, 9.2

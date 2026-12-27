@@ -1,6 +1,6 @@
 # RFC 0003: Sözdizimi ve Dilbilgisi
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0002 (parametre modları), RFC 0004 (tür sistemi), Proje Planı Bölüm 5.1, 5.2, 5.4, 5.7
@@ -360,6 +360,6 @@ Bu taslak dilbilgisi tam değildir; amacı belirsizlikleri (satır sonu, sonda l
 
 ### Açık noktalar
 
-- Proje Planı Bölüm 16.5'teki Python köprüsü örneğinde bir satır sonunda `;` vardır (`kayip.attr("backward")?.call([])?;`). Bu RFC'ye göre noktalı virgül dilde yoktur; örnek düzeltilecektir.
+- **Kapatıldı (27 Aralık 2026):** Proje Planı §16.5'teki Python köprüsü örneğindeki `;` kaldırıldı; dilde noktalı virgül yoktur.
 - `where` anahtar sözcüğü 0.1'de kullanılmaz; kısıtlar `<T: Kısıt>` biçiminde yazılır. Karmaşık kısıtlar için `where` 0.3'te değerlendirilecektir.
-- `for x in &xs` sözdizimi RFC 0002'de önerilmiştir; bu RFC onu yineleme kuralı olarak kabul eder.
+- `for x in &xs` sözdizimi RFC 0002 ile birlikte kabul edildi ve Dil Referansı §8'e işlendi.

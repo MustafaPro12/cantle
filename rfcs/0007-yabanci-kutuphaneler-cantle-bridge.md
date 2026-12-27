@@ -1,6 +1,6 @@
 # RFC 0007: Yabancı Kütüphaneler — Cantle Bridge
 
-- **Durum:** Taslak
+- **Durum:** Kabul edildi (0.1 taslağı) — 27 Aralık 2026
 - **Yazar(lar):** Cantle Proje Ekibi
 - **Tarih:** 27 Aralık 2026
 - **İlgili konular:** RFC 0001 (bellek modeli), RFC 0005 (hata yönetimi), RFC 0006 (efektler), Proje Planı Bölüm 16
@@ -262,5 +262,5 @@ Herhangi bir dil WASM bileşenine derlenebiliyorsa (Rust, C/C++, Go/TinyGo, Pyth
 
 ### Açık noktalar
 
-- Proje Planı Bölüm 16.10'daki yol haritası 0.3'te "`cbindgen` Rust, WASI" derken Bölüm 16.2'deki tablo Rust köprüsünü **0.5** olarak listeler. Bu RFC, görev tanımıyla ve 16.2 tablosuyla uyumlu olarak Rust köprüsünü **0.5**'e koyar; 0.3'te yalnızca `cbindgen` altyapısı ve WASI gelir. Plan tekilleştirilirken bu satır düzeltilmelidir.
-- Görev tanımında "JS/WASM/Python 0.4" denmiş olsa da plan tarayıcı JS köprüsünü **0.2**'ye koyar (web hedefiyle birlikte). Bu RFC planı izler: tarayıcı JS 0.2, Node 0.5, WASM 0.4, Python 0.4.
+- **Kapatıldı (27 Aralık 2026):** Proje Planı §16.10 güncellendi: 0.3 satırı artık "WASI, `cbindgen` altyapısı" diyor; Rust köprüsü 0.5'tedir.
+- **Karar:** Tarayıcı JS köprüsü 0.2 (web hedefiyle birlikte), Node 0.5, WASM 0.4, Python 0.4. Plan §16.10 ile uyumludur.
