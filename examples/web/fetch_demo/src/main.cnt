@@ -1,0 +1,254 @@
+// Calling a public JSON API from the browser, with graceful failures.
+//
+//     cantle build --target web examples/web/fetch_demo
+//     open examples/web/fetch_demo/dist/index.html
+//
+// `std.web.fetch(url)` starts a request and returns a handle right away; it
+// never blocks the page. A timer started with `set_interval` calls
+// `std.web.poll(handle)` every 100 ms:
+//
+//   None             the request is still in flight
+//   Some(Ok(resp))   the server answered (resp.status, resp.ok, resp.body, resp.url)
+//   Some(Err(msg))   the request failed (network error, DNS failure, CORS, ...)
+//
+// The timer is cleared as soon as an answer arrives or after 15 seconds,
+// whichever comes first, and the buttons are re-enabled in both cases.
+use std.dom.*
+use std.web.*
+use std.io.println
+use json
+
+const STYLES: String = r###"
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fbfaf7; color: #1c1917; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.55; }
+.wrap { max-width: 52rem; margin: 0 auto; padding: 2.25rem 1.25rem 3.5rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 800; letter-spacing: -0.01em; margin: 0 0 0.9rem; font-size: 0.9rem; color: #57534e; }
+.brand::before { content: ""; width: 0.65rem; height: 0.65rem; border-radius: 0.18rem; background: #c2410c; }
+h1 { font-size: 2.1rem; line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 0.6rem; }
+.lead { font-size: 1.05rem; color: #57534e; max-width: 42rem; margin: 0 0 1.75rem; }
+.panel { background: #fff; border: 1px solid #e7e2d8; border-radius: 0.85rem; padding: 1.25rem 1.3rem; margin: 0 0 1rem; box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04); }
+label { display: block; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #78716c; margin: 0 0 0.45rem; }
+.row { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+input[type="text"] { flex: 1 1 22rem; min-width: 0; font: inherit; font-size: 0.95rem; padding: 0.6rem 0.8rem; border: 1px solid #d6cfc2; border-radius: 0.55rem; background: #fffdf9; color: #1c1917; }
+input[type="text"]:focus { outline: 3px solid #fdba74; outline-offset: 1px; border-color: #c2410c; }
+button { font: inherit; font-size: 0.92rem; font-weight: 600; border: 0; border-radius: 0.55rem; padding: 0.6rem 1rem; cursor: pointer; color: #fff; background: #c2410c; white-space: nowrap; }
+button:hover { background: #9a3412; }
+button.ghost { color: #9a3412; background: #fdece3; }
+button.ghost:hover { background: #fbdcc9; }
+button:disabled { opacity: 0.55; cursor: progress; }
+button:focus-visible { outline: 3px solid #fdba74; outline-offset: 2px; }
+.hint { font-size: 0.85rem; color: #78716c; margin: 0.8rem 0 0; }
+.result-head { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin: 0 0 0.85rem; }
+.badge { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.22rem 0.6rem; border-radius: 999px; background: #f1ede4; color: #57534e; }
+.badge::before { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: currentColor; }
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.error { background: #fee2e2; color: #991b1b; }
+.badge.loading { background: #fef3c7; color: #92400e; }
+.summary { font-weight: 600; color: #292524; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.6rem 1rem; margin: 0 0 1rem; padding: 0.85rem 1rem; background: #faf8f4; border: 1px solid #eee9df; border-radius: 0.6rem; }
+.meta div { min-width: 0; }
+.meta dt { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #78716c; margin: 0 0 0.1rem; }
+.meta dd { margin: 0; font: 0.9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #1c1917; overflow-wrap: anywhere; }
+.hidden { display: none; }
+pre.body { margin: 0; padding: 1rem 1.05rem; background: #1c1917; color: #e7e5e4; border-radius: 0.7rem; overflow: auto; max-height: 22rem; font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+footer { margin: 1.5rem 0 0; font-size: 0.85rem; color: #78716c; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #f1ede4; border-radius: 0.25rem; padding: 0.1rem 0.3rem; }
+"###
+
+const DEFAULT_URL: String = "https://jsonplaceholder.typicode.com/todos/1"
+const MISSING_URL: String = "https://jsonplaceholder.typicode.com/todos/999999"
+const BAD_HOST_URL: String = "https://nonexistent.invalid/data.json"
+
+fn add_styles(css: String) {
+    let style = create_element("style")
+    set_text(style, css)
+    append_child(query_selector("head"), style)
+}
+
+fn main() {
+    add_styles(STYLES)
+    set_html(query_selector("#app"), r###"<div class="wrap">
+  <p class="brand">Cantle fetch demo</p>
+  <h1>Call a JSON API from the browser</h1>
+  <p class="lead">Type an address and press Fetch. The request runs asynchronously through
+  <code>std.web.fetch</code> and the page polls for the answer, so the interface never freezes.
+  A 404, an unreachable host or a CORS refusal is shown as an error card, not a crash.</p>
+
+  <section class="panel">
+    <label for="url">Request URL</label>
+    <div class="row">
+      <input id="url" type="text" spellcheck="false" autocomplete="off" aria-describedby="url-hint">
+      <button id="go" type="button">Fetch</button>
+      <button id="try-404" class="ghost" type="button">Try a 404</button>
+      <button id="try-bad" class="ghost" type="button">Try a bad host</button>
+    </div>
+    <p class="hint" id="url-hint">The examples use <code>jsonplaceholder.typicode.com</code>, a free placeholder API that allows cross-origin requests.</p>
+  </section>
+
+  <section class="panel" aria-live="polite">
+    <div class="result-head">
+      <span id="badge" class="badge idle">Idle</span>
+      <span id="summary" class="summary">No request yet. Press Fetch to send one.</span>
+    </div>
+    <dl id="meta" class="meta hidden">
+      <div><dt>Status</dt><dd id="meta-status">-</dd></div>
+      <div><dt>OK</dt><dd id="meta-ok">-</dd></div>
+      <div><dt>Waited</dt><dd id="meta-time">-</dd></div>
+      <div><dt>Final URL</dt><dd id="meta-url">-</dd></div>
+    </dl>
+    <pre id="body" class="body">Nothing to show yet.</pre>
+  </section>
+
+  <footer>
+    Browsers only let a page read a response from another origin when the server sends
+    <code>Access-Control-Allow-Origin</code>. That rule is enforced by the browser; when a server
+    refuses, <code>poll</code> reports <code>Some(Err(...))</code> and the card above explains it.
+  </footer>
+</div>"###)
+
+    let url_input = query_selector("#url")
+    let go_btn = query_selector("#go")
+    let not_found_btn = query_selector("#try-404")
+    let bad_btn = query_selector("#try-bad")
+    let badge_el = query_selector("#badge")
+    let summary_el = query_selector("#summary")
+    let meta_el = query_selector("#meta")
+    let body_el = query_selector("#body")
+    set_value(url_input, DEFAULT_URL)
+
+    // Shared state. Closures capture by value, so everything that changes is a
+    // std.cell handle.
+    let timer = std.cell.new(-1)   // id of the running poll timer, -1 when idle
+    let handle = std.cell.new(0)   // fetch handle being polled
+    let ticks = std.cell.new(0)    // poll ticks since the request started (100 ms each)
+    let busy = std.cell.new(false)
+
+    let set_badge = |kind: String, label: String| {
+        set_attribute(badge_el, "class", "badge {kind}")
+        set_text(badge_el, label)
+    }
+
+    let set_buttons = |disabled: Bool| {
+        if disabled {
+            set_attribute(go_btn, "disabled", "disabled")
+            set_attribute(not_found_btn, "disabled", "disabled")
+            set_attribute(bad_btn, "disabled", "disabled")
+        } else {
+            remove_attribute(go_btn, "disabled")
+            remove_attribute(not_found_btn, "disabled")
+            remove_attribute(bad_btn, "disabled")
+        }
+    }
+
+    // Stops the timer and re-enables the form. Called on every exit path.
+    let finish = || {
+        let id = timer.get()
+        if id >= 0 {
+            clear_timer(id)
+            timer.set(-1)
+        }
+        busy.set(false)
+        set_buttons(false)
+    }
+
+    let show_failure = |label: String, summary: String, detail: String| {
+        set_badge("error", label)
+        set_text(summary_el, summary)
+        add_class(meta_el, "hidden")
+        set_text(body_el, detail)
+    }
+
+    let show_body = |text: String| {
+        let trimmed = text.trim()
+        if trimmed.is_empty() {
+            set_text(body_el, "(the response body is empty)")
+        } else {
+            match json.parse(trimmed) {
+                Ok(value) => {
+                    // Pretty-print valid JSON; the text is set with set_text,
+                    // so the response can never inject markup into the page.
+                    set_text(body_el, json.pretty(value))
+                }
+                Err(_) => set_text(body_el, "{trimmed}")
+            }
+        }
+    }
+
+    // Runs every 100 ms while a request is in flight.
+    let tick = || {
+        let n = ticks.update(|c| c + 1)
+        match poll(handle.get()) {
+            Some(result) => {
+                match result {
+                    Ok(resp) => {
+                        let secs = n / 10
+                        let tenths = n % 10
+                        let ok_text = if resp.ok { "true" } else { "false" }
+                        set_badge("ok", "Success")
+                        set_text(summary_el, "The server answered.")
+                        set_text(query_selector("#meta-status"), "{resp.status}")
+                        set_text(query_selector("#meta-ok"), "{ok_text}")
+                        set_text(query_selector("#meta-time"), "~{secs}.{tenths} s")
+                        set_text(query_selector("#meta-url"), "{resp.url}")
+                        remove_class(meta_el, "hidden")
+                        show_body(resp.body)
+                        println("fetch: {resp.status} {resp.url} ({secs}.{tenths} s)")
+                        finish()
+                    }
+                    Err(message) => {
+                        println("fetch: failed: {message}")
+                        show_failure("Failed", "The request did not complete.", "{message}\n\nThe program is still running. A failed fetch is reported as a value, not an exception.")
+                        finish()
+                    }
+                }
+            }
+            None => {
+                if n >= 150 {
+                    println("fetch: timed out after 15 s")
+                    show_failure("Timed out", "No answer after 15 seconds.", "The browser gave up waiting. The server may be slow or unreachable from this network.\n\nPress Fetch to try again.")
+                    finish()
+                } else if n % 5 == 0 {
+                    let secs = n / 10
+                    set_text(summary_el, "Waiting for the server... {secs} s")
+                }
+            }
+        }
+    }
+
+    let start = |raw: String| {
+        let url = raw.trim()
+        if url.is_empty() {
+            show_failure("No URL", "Type a URL first.", "The input is empty. Enter an address such as {DEFAULT_URL}.")
+        } else if busy.get() {
+            set_text(summary_el, "A request is already running...")
+        } else {
+            busy.set(true)
+            set_buttons(true)
+            ticks.set(0)
+            set_badge("loading", "Loading")
+            set_text(summary_el, "Request sent, waiting for the server...")
+            add_class(meta_el, "hidden")
+            set_text(body_el, "Waiting for a response from {url} ...")
+            println("fetch: GET {url}")
+            handle.set(fetch(url))
+            timer.set(set_interval(tick, 100))
+        }
+    }
+
+    on_event(go_btn, "click", || start(get_value(url_input)))
+    on_event(not_found_btn, "click", || {
+        set_value(url_input, MISSING_URL)
+        start(MISSING_URL)
+    })
+    on_event(bad_btn, "click", || {
+        set_value(url_input, BAD_HOST_URL)
+        start(BAD_HOST_URL)
+    })
+    on_event(url_input, "keydown", |event| {
+        if event.key == "Enter" {
+            start(get_value(url_input))
+        }
+    })
+    println("fetch_demo: ready, default URL is {DEFAULT_URL}")
+}

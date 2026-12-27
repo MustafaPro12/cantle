@@ -1,0 +1,10 @@
+[package]
+name = "todo"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Todo list that saves tasks to localStorage as JSON"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../../../packages/json" }

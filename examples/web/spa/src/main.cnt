@@ -1,0 +1,198 @@
+// A single-page app with hash routing, in one HTML file.
+//
+//     cantle build --target web examples/web/spa
+//     open examples/web/spa/dist/index.html
+//
+// Every view is a hash route ("#/", "#/features", "#/about"). The router is
+// the `hashchange` listener at the bottom of this file: it reads
+// `location_hash()`, picks a view and swaps the contents of #view. Because
+// routes live in the hash, the browser's back and forward buttons work and a
+// view can be linked to directly.
+use std.dom.*
+use std.web.*
+use std.io.println
+
+const STYLES: String = r###"
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fbfaf7; color: #1c1917; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.55; }
+header { position: sticky; top: 0; z-index: 10; background: rgba(251, 250, 247, 0.92); backdrop-filter: blur(8px); border-bottom: 1px solid #e7e2d8; }
+.bar { max-width: 56rem; margin: 0 auto; padding: 0.85rem 1.25rem; display: flex; align-items: center; gap: 1.5rem; }
+.logo { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 800; letter-spacing: -0.01em; color: #1c1917; text-decoration: none; }
+.logo::before { content: ""; width: 0.7rem; height: 0.7rem; border-radius: 0.2rem; background: #c2410c; }
+nav { display: flex; gap: 0.25rem; margin-left: auto; flex-wrap: wrap; }
+nav a { font-size: 0.9rem; font-weight: 600; color: #57534e; text-decoration: none; padding: 0.35rem 0.7rem; border-radius: 0.45rem; }
+nav a:hover { background: #f1ede4; color: #1c1917; }
+nav a.is-active { color: #9a3412; background: #fdece3; }
+nav a:focus-visible, .cta:focus-visible { outline: 3px solid #fdba74; outline-offset: 2px; }
+main { max-width: 56rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; min-height: 24rem; }
+h1 { font-size: 2.4rem; line-height: 1.12; letter-spacing: -0.025em; margin: 0 0 0.75rem; }
+h2 { font-size: 1.15rem; margin: 0 0 0.4rem; }
+p { margin: 0 0 1rem; color: #44403c; }
+.lead { font-size: 1.1rem; color: #57534e; max-width: 40rem; }
+.cta-row { display: flex; gap: 0.6rem; flex-wrap: wrap; margin: 1.5rem 0 0; }
+.cta { font: inherit; font-weight: 600; border: 0; border-radius: 0.55rem; padding: 0.65rem 1.1rem; cursor: pointer; color: #fff; background: #c2410c; }
+.cta:hover { background: #9a3412; }
+.cta.secondary { color: #9a3412; background: #fdece3; }
+.cta.secondary:hover { background: #fbdcc9; }
+.grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); margin: 1.75rem 0 0; }
+.card { background: #fff; border: 1px solid #e7e2d8; border-radius: 0.8rem; padding: 1.15rem 1.25rem; }
+.card p { margin: 0; font-size: 0.92rem; color: #57534e; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #f1ede4; border-radius: 0.25rem; padding: 0.1rem 0.3rem; }
+pre { margin: 1.25rem 0 0; padding: 1rem 1.15rem; background: #1c1917; color: #e7e5e4; border-radius: 0.7rem; overflow-x: auto; font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+pre code { background: transparent; padding: 0; font-size: inherit; color: inherit; }
+.tag { display: inline-block; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #9a3412; margin: 0 0 0.6rem; }
+.big { font-size: 4rem; font-weight: 800; letter-spacing: -0.04em; margin: 0 0 0.25rem; color: #c2410c; line-height: 1; }
+footer { border-top: 1px solid #e7e2d8; }
+.foot { max-width: 56rem; margin: 0 auto; padding: 1rem 1.25rem; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; color: #78716c; font-size: 0.82rem; }
+.foot code { font-size: 0.85em; }
+"###
+
+fn add_styles(css: String) {
+    let head = query_selector("head")
+    let style = create_element("style")
+    set_text(style, css)
+    append_child(head, style)
+}
+
+fn escape_text(text: String) -> String {
+    var out = text.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out
+}
+
+// Turns a location hash into a path: "" and "#" are "/", "#/about" is
+// "/about", and a hash without a slash gets one so the comparison below is
+// always between paths that start with "/".
+fn path_of(hash: String) -> String {
+    var path = hash.replace("#", "")
+    if path.is_empty() {
+        path = "/"
+    } else if !path.starts_with("/") {
+        path = "/{path}"
+    }
+    path
+}
+
+fn mark(link: Int, active: Bool) {
+    if active {
+        add_class(link, "is-active")
+    } else {
+        remove_class(link, "is-active")
+    }
+}
+
+// Draws the view for `path` and updates the title and the nav highlight.
+fn show(path: String, view: Int) {
+    if path == "/" {
+        set_title("Home - Cantle SPA")
+        set_html(view, r###"<p class="tag">Home</p>
+<h1>A single-page app in one HTML file</h1>
+<p class="lead">This site is a Cantle program compiled to WebAssembly and embedded in
+the page you are reading. The views below are plain strings swapped into one
+container by a router that is a dozen lines long.</p>
+<div class="cta-row">
+  <button class="cta" type="button" data-go="#/features">Explore the features</button>
+  <button class="cta secondary" type="button" data-go="#/about">How it works</button>
+</div>
+<div class="grid">
+  <div class="card"><h2>Hash routing</h2><p>Links are <code>#/features</code>. The back and forward buttons, reloads and shared URLs all work.</p></div>
+  <div class="card"><h2>One container</h2><p>Every route replaces the contents of <code>#view</code> with <code>set_html</code>.</p></div>
+  <div class="card"><h2>No dependencies</h2><p>The router, the views and the styles are this one program.</p></div>
+</div>"###)
+    } else if path == "/features" {
+        set_title("Features - Cantle SPA")
+        set_html(view, r###"<p class="tag">Features</p>
+<h1>What is in the box</h1>
+<p class="lead">The whole page is built from the <code>std.dom</code> and <code>std.web</code> modules.</p>
+<div class="grid">
+  <div class="card"><h2>DOM API</h2><p>Query and create elements, set text and HTML, toggle classes, read input values and listen for events.</p></div>
+  <div class="card"><h2>Window events</h2><p><code>window_on_event</code> subscribes to <code>hashchange</code>, <code>resize</code>, <code>keydown</code> and the rest.</p></div>
+  <div class="card"><h2>History</h2><p>Navigate from code with <code>set_location_hash</code>, or use <code>push_state</code> for real paths.</p></div>
+</div>
+<div class="cta-row">
+  <button class="cta" type="button" data-go="#/about">How it works</button>
+  <button class="cta secondary" type="button" data-go="#/nope">Open a missing route</button>
+</div>"###)
+    } else if path == "/about" {
+        set_title("About - Cantle SPA")
+        set_html(view, r###"<p class="tag">About</p>
+<h1>How the router works</h1>
+<p>One listener reacts to <code>hashchange</code>. It reads the hash, picks a view and
+swaps the container. That is the entire router:</p>
+<pre><code>fn route() {
+    let path = path_of(location_hash())
+    show(path, view)
+}
+
+window_on_event("hashchange", || route())
+route()</code></pre>
+<p>Opening a view directly — for example <code>#/features</code> — works the same way,
+because the first draw uses the same function.</p>
+<div class="cta-row">
+  <button class="cta" type="button" data-go="#/">Back to the home page</button>
+</div>"###)
+    } else {
+        set_title("Not found - Cantle SPA")
+        // The route comes from the URL, so it is escaped before it is shown.
+        let wanted = escape_text(path)
+        set_html(view, "<p class='tag'>Not found</p><p class='big'>404</p><h1>There is no view at this address</h1><p class='lead'>The router knows <code>#/</code>, <code>#/features</code> and <code>#/about</code>. It does not know <code>#{wanted}</code>, so it drew this page instead.</p><div class='cta-row'><button class='cta' type='button' data-go='#/'>Back to the home page</button></div>")
+    }
+    mark(query_selector("#nav-home"), path == "/")
+    mark(query_selector("#nav-features"), path == "/features")
+    mark(query_selector("#nav-about"), path == "/about")
+}
+
+fn main() {
+    add_styles(STYLES)
+    set_html(query_selector("#app"), r###"<header>
+  <div class="bar">
+    <a class="logo" href="#/">Cantle SPA</a>
+    <nav aria-label="Main">
+      <a id="nav-home" href="#/">Home</a>
+      <a id="nav-features" href="#/features">Features</a>
+      <a id="nav-about" href="#/about">About</a>
+      <a id="nav-missing" href="#/nope">Missing</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <div id="view" aria-live="polite"></div>
+</main>
+<footer>
+  <div class="foot">
+    <span id="route-info">Route: <code>/</code></span>
+    <span id="route-count">0 route changes</span>
+    <span>Built with <code>cantle build --target web</code></span>
+  </div>
+</footer>"###)
+
+    let view = query_selector("#view")
+    let changes = std.cell.new(0)
+
+    // One delegated listener handles every button that carries `data-go`.
+    on_event(view, "click", |event| {
+        let target = get_attribute(event.target, "data-go")
+        if !target.is_empty() {
+            set_location_hash(target)
+        }
+    })
+
+    let route = || {
+        let path = path_of(location_hash())
+        show(path, view)
+        let info = query_selector("#route-info")
+        let shown = escape_text(path)
+        set_html(info, "Route: <code>{shown}</code>")
+        let n = changes.update(|c| c + 1)
+        let label = if n == 1 { "1 route change" } else { "{n} route changes" }
+        set_text(query_selector("#route-count"), label)
+        println("spa: route {path} (change {n})")
+    }
+
+    // The browser fires `hashchange` for link clicks, back/forward and
+    // `set_location_hash`, so one listener covers all navigation.
+    window_on_event("hashchange", || route())
+    route()
+}

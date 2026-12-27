@@ -1,0 +1,15 @@
+// Fixture for verify.mjs: the error happens inside a click handler, after
+// main() has already returned, so the verification script can check that a
+// handler failure also reaches the error overlay with a line and column.
+use std.dom.*
+use std.io.println
+
+fn main() {
+    set_html(body(), "<main style='font-family:system-ui,sans-serif;padding:2rem'><h1>Handler error fixture</h1><button id='boom' type='button' style='font:inherit;padding:0.5rem 1rem'>Crash in a handler</button><p id='out'>Nothing happened yet.</p></main>")
+    on_event(query_selector("#boom"), "click", || {
+        let zero = 0
+        let bad = 10 / zero
+        set_text(query_selector("#out"), "{bad}")
+    })
+    println("handler_error: ready, waiting for a click")
+}

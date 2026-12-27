@@ -1,0 +1,58 @@
+// Hello world for the browser.
+//
+// Build the page and open the result:
+//
+//     cantle build --target web examples/web/hello
+//     open examples/web/hello/dist/index.html
+//
+// `main()` runs when the page loads. `set_html` fills the `#app` element every
+// Cantle page carries, `on_event` reacts to clicks, `set_text` updates the
+// page and `println` writes to the `#cantle-console` area at the bottom.
+use std.dom.*
+use std.io.println
+
+const STYLES: String = r###"
+body { margin: 0; background: #f4f1ea; color: #1f2933; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem 8rem; }
+h1 { font-size: 2.3rem; line-height: 1.15; margin: 0 0 0.6rem; letter-spacing: -0.02em; }
+.lead { font-size: 1.05rem; color: #52606d; margin: 0 0 1.75rem; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: #e4e0d5; border-radius: 0.3rem; padding: 0.1rem 0.3rem; }
+button { font: inherit; font-weight: 600; color: #fff; background: #2f6f4f; border: 0; border-radius: 0.5rem; padding: 0.65rem 1.15rem; cursor: pointer; }
+button:hover { background: #24583f; }
+button:focus-visible { outline: 3px solid #8fd3b0; outline-offset: 2px; }
+.output { min-height: 1.5rem; margin: 1rem 0 0; font-weight: 600; color: #24583f; }
+#cantle-console { margin: 2rem 0 0; padding: 0.9rem 1rem; background: #101820; color: #d7e3ee; border-radius: 0.5rem; font: 0.85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 3.5rem; }
+"###
+
+fn add_styles(css: String) {
+    let head = query_selector("head")
+    let style = create_element("style")
+    set_text(style, css)
+    append_child(head, style)
+}
+
+fn main() {
+    add_styles(STYLES)
+    set_html(query_selector("#app"), r###"<main>
+  <h1>Hello from Cantle</h1>
+  <p class="lead">This page is one self-contained HTML file. The Cantle
+  interpreter (compiled to WebAssembly), this program and the markup were
+  bundled by <code>cantle build --target web</code>, so it runs offline and
+  needs no server.</p>
+  <button id="hello-button" type="button">Say hello</button>
+  <p id="hello-output" class="output">Nothing clicked yet.</p>
+  <pre id="cantle-console" aria-live="polite"></pre>
+</main>"###)
+
+    let button = query_selector("#hello-button")
+    let output = query_selector("#hello-output")
+    let clicks = std.cell.new(0)
+
+    on_event(button, "click", |event| {
+        let n = clicks.update(|c| c + 1)
+        set_text(output, "Hello, Cantle! That was click number {n}.")
+        println("hello: {event.kind} event -> click {n}")
+    })
+
+    println("hello: main() finished, waiting for a click")
+}

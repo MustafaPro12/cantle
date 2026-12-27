@@ -1,0 +1,57 @@
+// Counter widget.
+//
+// `mount` renders the widget inside a container the page has already laid out
+// and attaches its buttons. The count lives in a `std.cell` because closures
+// capture their surroundings by value: a cell is the shared handle every
+// handler can read and update.
+use std.dom.*
+
+// Fills `root` with the counter and wires its buttons.
+pub fn mount(root: Int) {
+    set_html(root, r###"<p class="value" id="counter-value" aria-live="polite">0</p>
+<div class="row counter-row">
+  <button class="btn ghost" id="counter-dec" type="button" aria-label="Decrease by one">&minus;1</button>
+  <button class="btn ghost" id="counter-reset" type="button">Reset</button>
+  <button class="btn" id="counter-inc" type="button" aria-label="Increase by one">+1</button>
+</div>
+<p class="note" id="counter-note">0 clicks so far. The value and the click count are two <code>std.cell</code> handles shared by three closures.</p>"###)
+
+    let value_el = query_selector_in(root, "#counter-value")
+    let note = query_selector_in(root, "#counter-note")
+    let count = std.cell.new(0)
+    let clicks = std.cell.new(0)
+
+    // Redraws the number and the note from the two cells. `show` is captured
+    // by value by the three handlers below; the cells are handles, so all of
+    // them see the same state.
+    let show = || {
+        let n = count.get()
+        let c = clicks.get()
+        set_text(value_el, "{n}")
+        if n < 0 {
+            add_class(value_el, "negative")
+        } else {
+            remove_class(value_el, "negative")
+        }
+        if c == 1 {
+            set_text(note, "1 click so far. The value and the click count are two std.cell handles shared by three closures.")
+        } else {
+            set_text(note, "{c} clicks so far. The value and the click count are two std.cell handles shared by three closures.")
+        }
+    }
+
+    let bump = |delta: Int| {
+        clicks.update(|c| c + 1)
+        count.update(|n| n + delta)
+        show()
+    }
+
+    on_event(query_selector_in(root, "#counter-inc"), "click", || bump(1))
+    on_event(query_selector_in(root, "#counter-dec"), "click", || bump(-1))
+    on_event(query_selector_in(root, "#counter-reset"), "click", || {
+        clicks.update(|c| c + 1)
+        count.set(0)
+        show()
+    })
+    show()
+}
