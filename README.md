@@ -4,7 +4,7 @@
 
 **The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · Design documents complete, first compiler skeleton working (pre-0.1)
+Cantle Programming Language · 0.1.0 released — toolchain, server stack, CantleOS and Cantle UI
 
 </div>
 
@@ -209,7 +209,7 @@ cargo run --release -p cantle-ui-demo -- --bench
 
 ![Cantle UI paint effects](ui/screenshots/effects-light.png)
 
-Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0.72 ms; an empty frame takes 70 µs with no allocations, and a small hover change re-rasterizes 2 of 345 tiles in 0.6 ms. A full 1440×900 software repaint is about 65 ms, which is why interactive frames use the incremental path. See [ui/README.md](ui/README.md) for the screenshot gallery, the component table and the benchmark before/after, and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md) for the engine internals. The live browser demo is in [ui/web-demo/index.html](ui/web-demo/index.html).
+Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0.72 ms; an empty frame takes 70 µs with no allocations, and a small hover change re-rasterizes 2 of 345 tiles in 0.6 ms. A full 1440×900 software repaint is about 65 ms, which is why interactive frames use the incremental path. See [ui/README.md](ui/README.md) for the screenshot gallery, the component table and the benchmark before/after, and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md) for the engine internals. Live in your browser: [Cantle UI live demo](https://mustafapro12.github.io/cantle/ui/web-live/) (the real Rust engine compiled to WebAssembly), [Cantle Playground](https://mustafapro12.github.io/cantle/playground/) (write and run Cantle in the browser) and the static gallery in [ui/web-demo/index.html](ui/web-demo/index.html).
 
 ## Documentation
 
