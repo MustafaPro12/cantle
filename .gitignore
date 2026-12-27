@@ -1,0 +1,25 @@
+# Derleme çıktıları
+/target/
+**/target/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Editör ve işletim sistemi
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Yerel ortam
+.env
+.env.local
+
+# Cantle (gelecek)
+*.cntc
+*.cnt.tmp
