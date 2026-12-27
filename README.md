@@ -155,16 +155,24 @@ Status: 208 Rust tests pass, 92 Cantle test blocks pass across the standard pack
 
 ## Cantle UI
 
-**Cantle UI** is being built from scratch under [`ui/`](ui/README.md): a four-crate Rust workspace with an arena-based element tree using generational IDs (no tracing GC, no reference cycles), fine-grained signals, a flexbox-style layout engine, hit-testing and event dispatch, a light/dark theme system and a software renderer that produces PNG, SVG and HTML snapshots. Six demo screens — counter, task board, dashboard, login form, widget gallery and overlays — are rendered in both themes.
+**Cantle UI** is a UI toolkit built from scratch under [`ui/`](ui/README.md), written in Rust and designed as Cantle's interface layer. Its engine keeps everything on one display list that every backend draws identically: a CPU software rasterizer (PNG, tile-damaged blits), SVG and HTML snapshots.
+
+- **State and structure.** Arena-based element tree with generational IDs (no tracing GC, no reference cycles), fine-grained signals with computed values and effects, flexbox-style layout, hit-testing, focus and keyboard navigation, accessibility metadata.
+- **Paint effects.** Linear, radial and conic gradients; layered shadows; backdrop blur and frosted glass; group opacity; rounded clipping; transforms (translate, scale, rotate) with hit-testing that follows the matrix; anti-aliased vector paths with fills, strokes and dashes; images.
+- **Motion.** Easing curves including cubic-bezier, spring, bounce and elastic; automatic style transitions; keyframes; staggered lists; a `tick(dt)` clock with reduced-motion support.
+- **Performance.** Damage tracking with a persistent tiled surface, so a hover only re-rasterizes the tiles it touches; a paint cache for unchanged subtrees; a text layout cache; virtualized lists where 100,000 rows cost 38 nodes and about 0.02 ms per scroll step.
+- **Components.** Over 35 themed, keyboard-accessible widgets: buttons, inputs, selects, tables, tabs, dialogs, sheets, menus, toasts, charts primitives (sparkline, circular progress), rating, stepper, color picker, date picker, command palette, tree view, virtual list, data table and more. Themes are generated from design tokens, including `Theme::from_seed(color)` for harmonious light and dark palettes.
 
 ```sh
 cd ui
-cargo run --release -p cantle-ui-demo -- --screenshots
+cargo run --release -p cantle-ui-demo -- --screenshots   # 21 PNGs, light and dark
+cargo run --release -p cantle-ui-demo -- --web           # static viewer + animation player
+cargo run --release -p cantle-ui-demo -- --bench
 ```
 
-![Cantle UI dashboard](ui/screenshots/dashboard-light.png)
+![Cantle UI paint effects](ui/screenshots/effects-light.png)
 
-On 10,000 nodes the steady-state command build takes about 0.9 ms and a reactive update about 1.2 ms (excluding rasterization). The prototype is headless: there is no native window, GPU backend or Cantle language binding yet, and the CPU rasterizer is not fast enough for 60 FPS. Details, screenshots and the benchmark are in [ui/README.md](ui/README.md) and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md).
+Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0.72 ms; an empty frame takes 70 µs with no allocations, and a small hover change re-rasterizes 2 of 345 tiles in 0.6 ms. A full 1440×900 software repaint is about 65 ms, which is why interactive frames use the incremental path. See [ui/README.md](ui/README.md) for the screenshot gallery, the component table and the benchmark before/after, and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md) for the engine internals. The live browser demo is in [ui/web-demo/index.html](ui/web-demo/index.html).
 
 ## Documentation
 
@@ -175,7 +183,8 @@ On 10,000 nodes the steady-state command build takes about 0.9 ms and a reactive
 - [Decisions on the open questions](docs/reference/Open-Questions-Decisions.md) — how questions S-01…S-42 were closed
 - [RFCs](docs/rfcs-en/) — language change proposals; 0001–0007 accepted
 - [Architecture Decision Records](docs/decisions-en/) — decisions taken and their rationale (0001–0007)
-- [Cantle UI](ui/README.md) — the user-interface toolkit: README, architecture and screenshots
+- [Cantle UI](ui/README.md) — the user-interface toolkit: features, screenshots, benchmark, limitations
+- [Cantle UI architecture](ui/docs/ARCHITECTURE.md) — arena, signals, layout, paint effects, animation, damage tracking, virtual lists
 - [Installing Cantle](docs/INSTALL.md) — the `curl` installer, options, building from source, platforms
 - [Projects, packages and modules](docs/PACKAGES.md) — manifest, lockfile, registry, publishing, `use` rules, standard packages
 - [Standard packages](packages/) — `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`
