@@ -16,13 +16,17 @@
 let wasm = null;
 let loading = null;
 
-// The interpreter calls these two imports: a clock for `std.time.now_ms` and
-// the capture hook for `print`/`println`/`eprintln`. `cantle_host_write` is
-// the module's own export, so the instance is stored before any run.
+// The interpreter calls these imports: a clock for `std.time.now_ms`, the
+// capture hook for `print`/`println`/`eprintln`, and the two DOM bridge hooks
+// used by `std.dom`/`std.web` (not available in the playground, so they report
+// that no host is attached). `cantle_host_write` is the module's own export,
+// so the instance is stored before any run.
 const imports = {
   env: {
     cantle_host_now_ms: () => Date.now(),
     cantle_host_write: (ptr, len, stream) => wasm.exports.cantle_host_write(ptr, len, stream),
+    cantle_host_web: () => 0,
+    cantle_host_web_take: () => 0,
   },
 };
 
