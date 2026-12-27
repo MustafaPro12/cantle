@@ -77,6 +77,10 @@ pub struct ClosureVal {
     pub body: Rc<Node>,
     pub captured: Vec<Vec<(Rc<str>, Binding)>>,
     pub span: Span,
+    /// Module whose source the body belongs to.
+    pub module: usize,
+    /// Exact source text the body and parameter patterns were parsed from.
+    pub source: Rc<str>,
 }
 
 /// Reference to a named function or associated function.
@@ -84,6 +88,8 @@ pub struct ClosureVal {
 pub struct FnVal {
     pub name: Rc<str>,
     pub self_type: Option<Rc<str>>,
+    /// Module that defines the function.
+    pub module: usize,
 }
 
 /// Struct instance.

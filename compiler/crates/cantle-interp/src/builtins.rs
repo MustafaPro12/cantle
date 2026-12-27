@@ -87,6 +87,24 @@ pub const BUILTIN_FNS: &[&str] = &[
     "Iterator::empty",
 ];
 
+/// Names of all built-in constants accepted by [`builtin_const`].
+pub const BUILTIN_CONSTS: &[&str] = &[
+    "std.math.PI",
+    "std.math.TAU",
+    "std.math.E",
+    "std.math.INF",
+    "std.math.INFINITY",
+    "std.math.NAN",
+    "std.math.MAX_INT",
+    "std.math.MIN_INT",
+    "Int::MAX",
+    "Int::MIN",
+    "Float::INFINITY",
+    "Float::NAN",
+    "Float::EPSILON",
+    "Float::MAX",
+    "Float::MIN",
+];
 /// Returns true when `name` is a built-in function name.
 pub fn is_builtin_fn(name: &str) -> bool {
     BUILTIN_FNS.contains(&name)

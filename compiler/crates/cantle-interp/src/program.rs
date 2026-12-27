@@ -5,7 +5,7 @@
 //! (functions, structs, enums, impl methods, constants, imports, tests) so name
 //! resolution and method lookup are cheap.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use cantle_diag::Span;
@@ -52,10 +52,29 @@ pub struct EnumDef {
 #[derive(Clone, Debug)]
 pub struct UseDecl {
     /// Path segments, e.g. `["std", "io", "print"]` or `["std", "io"]` for a glob.
+    ///
+    /// Relative imports keep their leading `.` and `..` segments, so
+    /// `use ./helpers` is stored as `[".", "helpers"]` and `use ../shared/x`
+    /// as `["..", "shared", "x"]`.
     pub path: Vec<String>,
     pub alias: Option<String>,
     pub glob: bool,
     pub span: Span,
+    /// True when the path starts with `./` or `../` (resolved relative to the
+    /// importing file instead of the project namespace).
+    pub relative: bool,
+    /// True for `pub use ...` re-exports.
+    pub reexport: bool,
+}
+
+impl UseDecl {
+    /// The name a non-glob import binds in the importing module.
+    pub fn bound_name(&self) -> Option<String> {
+        if let Some(a) = &self.alias {
+            return Some(a.clone());
+        }
+        self.path.last().cloned()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +85,7 @@ pub struct TestBlock {
 }
 
 /// Pre-indexed program items.
+#[derive(Clone)]
 pub struct Program {
     pub fns: HashMap<String, Rc<FnDef>>,
     pub structs: HashMap<String, Rc<StructDef>>,
@@ -78,6 +98,11 @@ pub struct Program {
     pub assoc: HashMap<String, HashMap<String, Rc<FnDef>>>,
     pub consts: Vec<(Rc<str>, Rc<Node>, Span)>,
     pub uses: Vec<UseDecl>,
+    /// Names declared with `pub` (exported when the file is imported as a module).
+    pub pub_fns: HashSet<String>,
+    pub pub_structs: HashSet<String>,
+    pub pub_enums: HashSet<String>,
+    pub pub_consts: HashSet<String>,
     pub tests: Vec<TestBlock>,
     pub benches: Vec<TestBlock>,
     pub warnings: Vec<String>,
@@ -95,6 +120,10 @@ impl Program {
             assoc: HashMap::new(),
             consts: Vec::new(),
             uses: Vec::new(),
+            pub_fns: HashSet::new(),
+            pub_structs: HashSet::new(),
+            pub_enums: HashSet::new(),
+            pub_consts: HashSet::new(),
             tests: Vec::new(),
             benches: Vec::new(),
             warnings: Vec::new(),
@@ -151,14 +180,21 @@ impl Program {
     }
 
     fn collect_item(&mut self, item: &Node, src: &str) {
+        let is_pub = has_pub_modifier(item, src);
         match item.kind {
             NodeKind::FnItem => {
                 if let Some(def) = parse_fn_def(item, src) {
+                    if is_pub {
+                        self.pub_fns.insert(def.name.to_string());
+                    }
                     self.fns.insert(def.name.to_string(), Rc::new(def));
                 }
             }
             NodeKind::StructItem => {
                 if let Some(sd) = parse_struct_def(item, src) {
+                    if is_pub {
+                        self.pub_structs.insert(sd.name.to_string());
+                    }
                     self.structs.insert(sd.name.to_string(), Rc::new(sd));
                 }
             }
@@ -170,6 +206,9 @@ impl Program {
                             .or_default()
                             .push((ed.name.clone(), v.name.clone()));
                     }
+                    if is_pub {
+                        self.pub_enums.insert(ed.name.to_string());
+                    }
                     self.enums.insert(ed.name.to_string(), Rc::new(ed));
                 }
             }
@@ -177,11 +216,14 @@ impl Program {
             NodeKind::ConstItem => {
                 let name = first_ident_token(item, src).unwrap_or_default();
                 if let Some(expr) = node_after_token(item, src, "=") {
+                    if is_pub {
+                        self.pub_consts.insert(name.clone());
+                    }
                     self.consts
                         .push((Rc::from(name.as_str()), Rc::new(expr.clone()), item.span));
                 }
             }
-            NodeKind::UseItem => self.collect_use(item, src),
+            NodeKind::UseItem => self.collect_use(item, src, is_pub),
             NodeKind::TestItem | NodeKind::BenchItem => {
                 if let Some(tb) = parse_test_block(item, src) {
                     if item.kind == NodeKind::TestItem {
@@ -257,39 +299,55 @@ impl Program {
         }
     }
 
-    fn collect_use(&mut self, item: &Node, src: &str) {
+    fn collect_use(&mut self, item: &Node, src: &str, reexport: bool) {
         let Some(path_node) = item.child_node(NodeKind::UsePath) else {
             return;
         };
         let mut path = Vec::new();
         let mut glob = false;
-        for el in &path_node.children {
-            if let Some(t) = el.as_token() {
-                match t.kind {
-                    TokenKind::Ident => path.push(t.text(src).to_string()),
-                    _ if t.text(src) == "*" => glob = true,
-                    _ => {}
+        let toks: Vec<&Token> = path_node.children.iter().filter_map(|e| e.as_token()).collect();
+        let relative = matches!(
+            toks.first().map(|t| t.kind),
+            Some(TokenKind::Dot) | Some(TokenKind::DotDot)
+        );
+        let mut seen_name = false;
+        for t in &toks {
+            match t.kind {
+                TokenKind::Ident => {
+                    seen_name = true;
+                    path.push(t.text(src).to_string());
                 }
+                // Leading `.` / `..` segments belong to a relative path;
+                // later dots only separate segments (`std.math.sqrt`).
+                TokenKind::Dot if relative && !seen_name => path.push(".".to_string()),
+                TokenKind::DotDot if relative && !seen_name => path.push("..".to_string()),
+                _ if t.text(src) == "*" => glob = true,
+                _ => {}
             }
         }
         if path.is_empty() {
             return;
         }
+        // An alias is the identifier that follows the `as` keyword.
         let mut alias = None;
-        let idents: Vec<&Token> = item
-            .children
-            .iter()
-            .filter_map(|e| e.as_token())
-            .filter(|t| t.kind == TokenKind::Ident)
-            .collect();
-        if idents.len() >= 2 {
-            alias = Some(idents[idents.len() - 1].text(src).to_string());
+        let toks: Vec<&Token> = item.children.iter().filter_map(|e| e.as_token()).collect();
+        for (i, t) in toks.iter().enumerate() {
+            if t.kind == TokenKind::Ident && t.text(src) == "as" {
+                if let Some(next) = toks.get(i + 1) {
+                    if next.kind == TokenKind::Ident {
+                        alias = Some(next.text(src).to_string());
+                    }
+                }
+                break;
+            }
         }
         self.uses.push(UseDecl {
             path,
             alias,
             glob,
             span: item.span,
+            relative,
+            reexport,
         });
     }
 
@@ -317,6 +375,14 @@ pub fn is_type_node(kind: NodeKind) -> bool {
             | NodeKind::TypeImpl
             | NodeKind::TypeBorrow
     )
+}
+
+/// True when an item node carries a `pub` modifier.
+pub fn has_pub_modifier(item: &Node, src: &str) -> bool {
+    item.children
+        .iter()
+        .filter_map(|e| e.as_token())
+        .any(|t| t.kind == TokenKind::KwPub && t.text(src) == "pub")
 }
 
 /// Name of a type node (`Nokta`, `List`, ...); generic arguments are ignored.

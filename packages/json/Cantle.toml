@@ -1,0 +1,7 @@
+[package]
+name = "json"
+version = "1.0.0"
+entry = "src/json.cnt"
+description = "JSON reader and writer: parse, stringify, pretty-print and access values"
+license = "MIT"
+authors = ["Cantle contributors"]

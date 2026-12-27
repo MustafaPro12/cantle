@@ -1,0 +1,144 @@
+// random — deterministic pseudo-random numbers without external crates.
+// The generator is xorshift64 restricted to 63 non-negative bits, so it never
+// overflows and every sequence is reproducible from its seed.
+use std.time.now_ns
+
+/// Mask that keeps a value inside 63 non-negative bits.
+const MASK: Int = 0x7FFFFFFFFFFFFFFF
+
+/// The seed used when `Rng::from_seed` receives 0.
+const DEFAULT_SEED: Int = 0x2545F4914F6CDD1D
+
+/// A xorshift64 pseudo-random generator.
+/// The same seed always produces the same sequence, which makes tests repeatable.
+pub struct Rng {
+    state: Int,
+}
+
+impl Rng {
+    /// Creates a generator from an explicit seed. Seed 0 is replaced by a fixed default.
+    pub fn from_seed(seed: Int) -> Rng {
+        var s = seed & MASK
+        if s == 0 { s = DEFAULT_SEED }
+        Rng { state: s }
+    }
+
+    /// Creates a generator seeded from the system clock.
+    pub fn new() -> Rng {
+        let now = now_ns()
+        Rng::from_seed(now ^ (now >> 17))
+    }
+
+    /// Advances the generator and returns the next 63-bit non-negative value.
+    pub fn next_raw(inout self) -> Int {
+        var x = self.state
+        x = x ^ ((x & 0x00007FFFFFFFFFFF) << 13)
+        x = x & MASK
+        x = x ^ (x >> 7)
+        x = x ^ ((x & 0x0000003FFFFFFFFF) << 17)
+        x = x & MASK
+        self.state = x
+        x
+    }
+
+    /// Uniform integer in `[0, max)`. Panics when `max <= 0`.
+    pub fn int_below(inout self, max: Int) -> Int {
+        if max <= 0 { panic("int_below needs a positive bound, got {max}") }
+        self.next_raw() % max
+    }
+
+    /// Uniform integer in `[low, high]` with both ends included.
+    pub fn range(inout self, low: Int, high: Int) -> Int {
+        if high < low { panic("range needs low <= high, got {low}..{high}") }
+        low + self.next_raw() % (high - low + 1)
+    }
+
+    /// Uniform float in `[0.0, 1.0)`.
+    pub fn float(inout self) -> Float {
+        (self.next_raw() >> 11).to_float() / 9007199254740992.0
+    }
+
+    /// Uniform float in `[low, high)`.
+    pub fn float_range(inout self, low: Float, high: Float) -> Float {
+        low + self.float() * (high - low)
+    }
+
+    /// True with the given probability: 0.0 is never, 1.0 is always.
+    pub fn chance(inout self, probability: Float) -> Bool {
+        self.float() < probability
+    }
+
+    /// A fair coin flip.
+    pub fn bool(inout self) -> Bool {
+        self.next_raw() % 2 == 1
+    }
+
+    /// Picks a random element. Panics on an empty list.
+    pub fn pick<T>(inout self, xs: List<T>) -> T {
+        if xs.is_empty() { panic("pick from an empty list") }
+        xs[self.int_below(xs.len())]
+    }
+
+    /// Returns a shuffled copy of `xs` using the Fisher-Yates algorithm.
+    pub fn shuffle<T>(inout self, xs: List<T>) -> List<T> {
+        var copy = xs
+        var i = copy.len() - 1
+        while i > 0 {
+            let j = self.int_below(i + 1)
+            let tmp = copy[i]
+            copy[i] = copy[j]
+            copy[j] = tmp
+            i = i - 1
+        }
+        copy
+    }
+
+    /// Picks `count` distinct elements in random order (a partial shuffle).
+    pub fn sample<T>(inout self, xs: List<T>, count: Int) -> List<T> {
+        if count < 0 || count > xs.len() {
+            panic("sample needs 0 <= count <= {xs.len()}, got {count}")
+        }
+        let shuffled = self.shuffle(xs)
+        var out = List::new()
+        var i = 0
+        while i < count {
+            out.push(shuffled[i])
+            i = i + 1
+        }
+        out
+    }
+
+    /// A list of `count` random integers in `[0, 256)`, handy for fake binary data.
+    pub fn bytes(inout self, count: Int) -> List<Int> {
+        if count < 0 { panic("bytes needs a non-negative count, got {count}") }
+        var out = List::new()
+        var i = 0
+        while i < count {
+            out.push(self.int_below(256))
+            i = i + 1
+        }
+        out
+    }
+
+    /// Returns a copy of the generator at its current position, for branching a stream.
+    pub fn fork(self) -> Rng {
+        Rng { state: self.state }
+    }
+}
+
+/// A generator seeded from the clock, ready to use.
+pub fn create() -> Rng {
+    Rng::new()
+}
+
+/// Shuffles a list using a clock-seeded generator.
+pub fn shuffle<T>(xs: List<T>) -> List<T> {
+    var rng = Rng::new()
+    rng.shuffle(xs)
+}
+
+/// Picks one element using a clock-seeded generator.
+pub fn pick<T>(xs: List<T>) -> T {
+    var rng = Rng::new()
+    rng.pick(xs)
+}

@@ -1,0 +1,105 @@
+use std.test.assert_eq
+use term
+
+const ESC: String = "{Char::from_code(27)}"
+
+test "colors wrap text in ANSI sequences" {
+    assert_eq(term.red("hi"), "{ESC}[31mhi{ESC}[0m")
+    assert_eq(term.green("ok"), "{ESC}[32mok{ESC}[0m")
+    assert_eq(term.yellow("hey"), "{ESC}[33mhey{ESC}[0m")
+    assert_eq(term.blue("b"), "{ESC}[34mb{ESC}[0m")
+    assert_eq(term.magenta("m"), "{ESC}[35mm{ESC}[0m")
+    assert_eq(term.cyan("c"), "{ESC}[36mc{ESC}[0m")
+    assert_eq(term.white("w"), "{ESC}[37mw{ESC}[0m")
+    assert_eq(term.gray("g"), "{ESC}[90mg{ESC}[0m")
+    assert_eq(term.style("x", 42), "{ESC}[42mx{ESC}[0m")
+    assert_eq(term.RESET, "{ESC}[0m")
+}
+
+test "text styles" {
+    assert_eq(term.bold("b"), "{ESC}[1mb{ESC}[0m")
+    assert_eq(term.dim("d"), "{ESC}[2md{ESC}[0m")
+    assert_eq(term.italic("i"), "{ESC}[3mi{ESC}[0m")
+    assert_eq(term.underline("u"), "{ESC}[4mu{ESC}[0m")
+    assert_eq(term.inverse("v"), "{ESC}[7mv{ESC}[0m")
+    assert_eq(term.heading("t"), "{ESC}[1;4mt{ESC}[0m")
+}
+
+test "semantic helpers" {
+    assert_eq(term.ok("done"), term.green("done"))
+    assert_eq(term.warn("careful"), term.yellow("careful"))
+    assert_eq(term.fail("broken"), term.red("broken"))
+    assert_eq(term.info("note"), term.cyan("note"))
+    assert_eq(term.badge("new", "green"), term.green("new"))
+    assert_eq(term.badge("old", "grey"), term.gray("old"))
+    assert_eq(term.badge("plain", "chartreuse"), "plain")
+}
+
+test "strip_ansi removes sequences" {
+    assert_eq(term.strip_ansi(term.red("hello")), "hello")
+    assert_eq(term.strip_ansi("plain"), "plain")
+    let mixed = "{term.bold("a")} {term.green("b")} c"
+    assert_eq(term.strip_ansi(mixed), "a b c")
+    assert_eq(term.strip_ansi(term.clear_screen()), "")
+}
+
+test "visible_len counts printable characters" {
+    assert_eq(term.visible_len(term.red("hello")), 5)
+    assert_eq(term.visible_len("héllo"), 5)
+    assert_eq(term.visible_len(""), 0)
+    assert_eq(term.visible_len(term.bold(term.cyan("ab"))), 2)
+}
+
+test "pad_visible pads to a visible width" {
+    assert_eq(term.pad_visible("ab", 5), "ab   ")
+    assert_eq(term.pad_visible("abcdef", 3), "abcdef")
+    assert_eq(term.pad_visible(term.red("ab"), 4), "{term.red("ab")}  ")
+}
+
+test "box draws a border" {
+    let b = term.box("", ["one", "two"])
+    assert_eq(b, "+-----+\n| one |\n| two |\n+-----+")
+    let t = term.box("Hi", ["x"])
+    assert_eq(t, "+ Hi ----+\n| x  |\n+----+")
+    assert_eq(term.visible_len(term.box("", ["abc"])), 23)
+}
+
+test "table aligns columns" {
+    let t = term.table(["name", "age"], [["alice", "30"], ["bob", "7"]])
+    let lines = t.split("\n")
+    assert_eq(lines.len(), 4)
+    assert_eq(lines[0], "name   age")
+    assert_eq(lines[1], "-----  ---")
+    assert_eq(lines[2], "alice  30 ")
+    assert_eq(lines[3], "bob    7  ")
+}
+
+test "table handles short rows" {
+    let t = term.table(["a", "b"], [["1"]])
+    let lines = t.split("\n")
+    assert_eq(lines[2], "1   ")
+    let colored = term.table([term.red("x")], [[term.green("1")]])
+    assert_eq(term.strip_ansi(colored.split("\n")[2]), "1")
+}
+
+test "progress bar" {
+    assert_eq(term.progress_bar(0.5, 10), "[#####-----]  50%")
+    assert_eq(term.progress_bar(0.0, 4), "[----]   0%")
+    assert_eq(term.progress_bar(1.0, 4), "[####] 100%")
+    assert_eq(term.progress_bar(2.0, 4), "[####] 100%")
+    assert_eq(term.progress_bar(-1.0, 4), "[----]   0%")
+    assert_eq(term.progress_bar(0.05, 20), "[#-------------------]   5%")
+}
+
+test "terminal helpers" {
+    let w = term.term_width()
+    expect w >= 20, "term_width should be at least 20, got {w}"
+    assert_eq(term.clear_screen(), "{ESC}[2J{ESC}[H")
+    assert_eq(term.move_to(3, 7), "{ESC}[3;7H")
+    assert_eq(term.spinner_frame(0), "|")
+    assert_eq(term.spinner_frame(1), "/")
+    assert_eq(term.spinner_frame(2), "-")
+    assert_eq(term.spinner_frame(3), "\\")
+    assert_eq(term.spinner_frame(5), "/")
+    assert_eq(term.clear_line(), "{ESC}[2K\r")
+}

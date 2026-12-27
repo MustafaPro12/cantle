@@ -1,0 +1,98 @@
+use std.test.assert_eq
+use strings
+
+test "lines, words and join" {
+    assert_eq(strings.lines("a\nb\nc"), ["a", "b", "c"])
+    assert_eq(strings.lines(""), [])
+    assert_eq(strings.words("  one   two\tthree "), ["one", "two", "three"])
+    assert_eq(strings.join(["a", "b", "c"], ", "), "a, b, c")
+    assert_eq(strings.join([], ","), "")
+}
+
+test "reverse and reverse_words" {
+    assert_eq(strings.reverse("cantle"), "eltnac")
+    assert_eq(strings.reverse("héllo"), "olléh")
+    assert_eq(strings.reverse(""), "")
+    assert_eq(strings.reverse_words("one two three"), "three two one")
+}
+
+test "capitalize and title_case" {
+    assert_eq(strings.capitalize("hello world"), "Hello world")
+    assert_eq(strings.capitalize(""), "")
+    assert_eq(strings.title_case("the quick brown fox"), "The Quick Brown Fox")
+    assert_eq(strings.title_case("  hello   there "), "Hello There")
+}
+
+test "case conversions" {
+    assert_eq(strings.camel_case("hello world"), "helloWorld")
+    assert_eq(strings.camel_case("hello_world-again"), "helloWorldAgain")
+    assert_eq(strings.camel_case("parseJsonResponse"), "parseJsonResponse")
+    assert_eq(strings.pascal_case("hello world"), "HelloWorld")
+    assert_eq(strings.snake_case("Hello World"), "hello_world")
+    assert_eq(strings.snake_case("camelCaseName"), "camel_case_name")
+    assert_eq(strings.kebab_case("Hello World"), "hello-world")
+    assert_eq(strings.kebab_case("myVarName"), "my-var-name")
+}
+
+test "padding and centering" {
+    assert_eq(strings.pad_left("42", 5, '0'), "00042")
+    assert_eq(strings.pad_left("toolong", 3, '0'), "toolong")
+    assert_eq(strings.pad_right("hi", 5, '.'), "hi...")
+    assert_eq(strings.center("hi", 6, ' '), "  hi  ")
+    assert_eq(strings.center("hi", 5, '-'), "-hi--")
+    assert_eq(strings.center("hello", 3, '-'), "hello")
+}
+
+test "truncation" {
+    assert_eq(strings.truncate("hello world", 5), "hello")
+    assert_eq(strings.truncate("hello", 10), "hello")
+    assert_eq(strings.truncate("hello", 0), "")
+    assert_eq(strings.truncate("héllo", 2), "hé")
+    assert_eq(strings.truncate_with("hello world", 8, "..."), "hello...")
+    assert_eq(strings.truncate_with("hello", 8, "..."), "hello")
+    assert_eq(strings.truncate_with("hello world", 2, "..."), "..")
+}
+
+test "counting and stripping" {
+    assert_eq(strings.count("banana", "an"), 2)
+    assert_eq(strings.count("aaaa", "aa"), 2)
+    assert_eq(strings.count("hello", "z"), 0)
+    assert_eq(strings.count("hello", ""), 0)
+    assert_eq(strings.strip_prefix("preview", "pre"), "view")
+    assert_eq(strings.strip_prefix("preview", "post"), "preview")
+    assert_eq(strings.strip_suffix("file.cnt", ".cnt"), "file")
+    assert_eq(strings.strip_suffix("file.cnt", ".txt"), "file.cnt")
+}
+
+test "blank, repeat and squish" {
+    expect strings.is_blank(""), "empty is blank"
+    expect strings.is_blank("  \t\n"), "whitespace is blank"
+    expect !strings.is_blank(" a "), "text is not blank"
+    assert_eq(strings.repeat("ab", 3), "ababab")
+    assert_eq(strings.repeat("ab", 0), "")
+    assert_eq(strings.squish("  a   b \n c  "), "a b c")
+}
+
+test "slugify" {
+    assert_eq(strings.slugify("Hello, World!"), "hello-world")
+    assert_eq(strings.slugify("  Cantle Language 2026  "), "cantle-language-2026")
+    assert_eq(strings.slugify("---"), "")
+    assert_eq(strings.slugify("A_B C"), "a-b-c")
+}
+
+test "indent and between" {
+    assert_eq(strings.indent("a\nb", 2), "  a\n  b")
+    assert_eq(strings.indent("a", 0), "a")
+    assert_eq(strings.between("a[b]c", "[", "]"), Some("b"))
+    assert_eq(strings.between("a[b]c", "<", ">"), None)
+    assert_eq(strings.between("abc", "b", "a"), None)
+}
+
+test "wrap" {
+    assert_eq(strings.wrap("the quick brown fox jumps", 10), ["the quick", "brown fox", "jumps"])
+    assert_eq(strings.wrap("abcdefghij", 4), ["abcd", "efgh", "ij"])
+    assert_eq(strings.wrap("short", 20), ["short"])
+    assert_eq(strings.wrap("one two\nthree", 10), ["one two", "three"])
+    assert_eq(strings.wrap("a  b", 3), ["a b"])
+    assert_eq(strings.wrap("", 5), [""])
+}

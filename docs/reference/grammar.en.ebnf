@@ -144,7 +144,9 @@ type_item      = [ "pub" ] "type" IDENT [ generic_params ] "=" type ;
 (* ------------------------------------------------------ Modules and imports -- *)
 
 use_item       = [ "pub" ] "use" use_path [ "as" IDENT ] ;
-use_path       = IDENT { "." IDENT } [ "." "*" ] ;
+use_path       = IDENT { "." IDENT } [ "." "*" ] | rel_use_path ;
+rel_use_path   = rel_prefix IDENT { "/" IDENT } { "." IDENT } [ "." "*" ] ;
+rel_prefix     = ( "." | ".." ) { "/" ( "." | ".." ) } "/" ;
 mod_item       = [ "pub" ] "mod" IDENT [ "{" nls { item nls } "}" ] ;
 
 (* ----------------------------------------------------------- C FFI block -- *)

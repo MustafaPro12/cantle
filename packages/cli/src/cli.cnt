@@ -1,0 +1,293 @@
+// cli — command-line argument parsing and plain-text output helpers.
+// The parser understands long flags (`--verbose`), long options with a value
+// (`--output=file.txt`), short flags (`-v`), the `--` separator and positional
+// arguments. Negative numbers such as `-5` stay positional.
+// Nothing in this package writes to the terminal: every helper returns a string
+// or a value, so command-line tools stay easy to test.
+
+/// Parsed command-line arguments.
+pub struct Args {
+    flags: List<String>,
+    values: List<(String, String)>,
+    positionals: List<String>,
+    raw: List<String>,
+}
+
+impl Args {
+    /// Parses a list of argument tokens (usually the list from `std.env.args()`).
+    pub fn parse(items: List<String>) -> Args {
+        var flags = List::new()
+        var values = List::new()
+        var positionals = List::new()
+        var raw = List::new()
+        var options_done = false
+        var i = 0
+        while i < items.len() {
+            let token = items[i]
+            raw.push(token)
+            if options_done {
+                positionals.push(token)
+            } else if token == "--" {
+                options_done = true
+            } else if is_flag_token(token) {
+                let name = flag_name(token)
+                flags.push(name)
+                match option_value(token) {
+                    Some(v) => values.push((name, v)),
+                    None => {},
+                }
+            } else {
+                positionals.push(token)
+            }
+            i = i + 1
+        }
+        Args { flags: flags, values: values, positionals: positionals, raw: raw }
+    }
+
+    /// Parses the arguments the program was started with (`cantle run app.cnt -- ...`).
+    pub fn from_env() -> Args {
+        Args::parse(std.env.args())
+    }
+
+    /// True when the flag was given. Leading dashes in `name` are ignored, so
+    /// `has("verbose")`, `has("--verbose")` and `has("-v")` all work.
+    pub fn has(self, name: String) -> Bool {
+        self.flags.contains(normalize(name))
+    }
+
+    /// The value attached to an option with `=`, such as `--output=file.txt`.
+    /// The first occurrence wins.
+    pub fn value(self, name: String) -> Option<String> {
+        let key = normalize(name)
+        for pair in self.values {
+            if pair.0 == key {
+                return Some(pair.1)
+            }
+        }
+        None
+    }
+
+    /// Like `value`, but falls back to `fallback` when the option is absent.
+    pub fn value_or(self, name: String, fallback: String) -> String {
+        match self.value(name) {
+            Some(v) => v,
+            None => fallback,
+        }
+    }
+
+    /// The positional arguments in order (flags and `--name=value` are excluded).
+    pub fn positionals(self) -> List<String> {
+        var out = List::new()
+        for p in self.positionals {
+            out.push(p)
+        }
+        out
+    }
+
+    /// The positional argument at `index` (0-based), if present.
+    pub fn positional(self, index: Int) -> Option<String> {
+        if index < 0 || index >= self.positionals.len() {
+            return None
+        }
+        Some(self.positionals[index])
+    }
+
+    /// The positional argument at `index`, or `fallback` when missing.
+    pub fn positional_or(self, index: Int, fallback: String) -> String {
+        match self.positional(index) {
+            Some(v) => v,
+            None => fallback,
+        }
+    }
+
+    /// The first positional argument, the usual place for a subcommand name.
+    pub fn command(self) -> Option<String> {
+        self.positional(0)
+    }
+
+    /// How many positional arguments were given.
+    pub fn count(self) -> Int {
+        self.positionals.len()
+    }
+
+    /// True when nothing at all was passed (no flags, no options, no positionals).
+    pub fn is_empty(self) -> Bool {
+        self.raw.is_empty()
+    }
+
+    /// Every token exactly as it was passed in.
+    pub fn all(self) -> List<String> {
+        var out = List::new()
+        for t in self.raw {
+            out.push(t)
+        }
+        out
+    }
+}
+
+/// Parses `items` into an `Args` value. Same as `Args::parse`.
+pub fn parse(items: List<String>) -> Args {
+    Args::parse(items)
+}
+
+/// True when `token` is a flag or option rather than a positional value.
+pub fn is_flag_token(token: String) -> Bool {
+    let cs = token.chars()
+    if cs.len() < 2 { return false }
+    if cs[0] != '-' { return false }
+    if cs[1] == '-' {
+        // `--` alone ends option parsing; `--name` is a long flag.
+        return cs.len() > 2
+    }
+    // `-5` or `-0.5` are numbers, not flags.
+    var digits = 0
+    var i = 1
+    while i < cs.len() {
+        let c = cs[i]
+        if c == '=' { break }
+        if c.is_digit() {
+            digits = digits + 1
+        } else if c != '.' {
+            return true
+        }
+        i = i + 1
+    }
+    digits == 0
+}
+
+/// The flag name of a token, without leading dashes or a `=value` suffix.
+pub fn flag_name(token: String) -> String {
+    let cs = token.chars()
+    var start = 1
+    if cs.len() > 1 && cs[1] == '-' { start = 2 }
+    var sb = StringBuilder::new()
+    var i = start
+    while i < cs.len() {
+        if cs[i] == '=' { break }
+        sb.push_char(cs[i])
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// The part after the first `=` in an option token, if there is one.
+pub fn option_value(token: String) -> Option<String> {
+    let cs = token.chars()
+    var i = 0
+    while i < cs.len() {
+        if cs[i] == '=' {
+            var sb = StringBuilder::new()
+            var j = i + 1
+            while j < cs.len() {
+                sb.push_char(cs[j])
+                j = j + 1
+            }
+            return Some(sb.build())
+        }
+        i = i + 1
+    }
+    None
+}
+
+fn normalize(name: String) -> String {
+    let cs = name.chars()
+    var i = 0
+    while i < cs.len() && cs[i] == '-' {
+        i = i + 1
+    }
+    var sb = StringBuilder::new()
+    var j = i
+    while j < cs.len() {
+        sb.push_char(cs[j])
+        j = j + 1
+    }
+    sb.build()
+}
+
+fn pad_right(text: String, width: Int) -> String {
+    let len = text.char_count()
+    if len >= width { return text }
+    var sb = StringBuilder::new()
+    sb.push(text)
+    var i = len
+    while i < width {
+        sb.push_char(' ')
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Builds a help text: a usage line, an optional summary and an aligned option list.
+/// Each entry of `options` is `[flag, description]`; a one-element entry is printed alone.
+pub fn usage(program: String, summary: String, options: List<List<String>>) -> String {
+    var width = 0
+    for row in options {
+        if !row.is_empty() {
+            let len = row[0].char_count()
+            if len > width { width = len }
+        }
+    }
+    var sb = StringBuilder::new()
+    sb.push("Usage: {program}\n")
+    if !summary.is_empty() {
+        sb.push("\n{summary}\n")
+    }
+    if !options.is_empty() {
+        sb.push("\nOptions:\n")
+        for row in options {
+            if row.len() >= 2 {
+                sb.push("  {pad_right(row[0], width + 2)}{row[1]}\n")
+            } else if row.len() == 1 {
+                sb.push("  {row[0]}\n")
+            }
+        }
+    }
+    sb.build()
+}
+
+/// Formats an error line: `error: <message>`.
+pub fn error(message: String) -> String {
+    "error: {message}"
+}
+
+/// Formats a warning line: `warning: <message>`.
+pub fn warn(message: String) -> String {
+    "warning: {message}"
+}
+
+/// Formats an informational line: `info: <message>`.
+pub fn info(message: String) -> String {
+    "info: {message}"
+}
+
+/// Formats a success line: `ok: <message>`.
+pub fn success(message: String) -> String {
+    "ok: {message}"
+}
+
+/// Returns the positional argument at `index`, or an error message naming it.
+pub fn require_positional(args: Args, index: Int, name: String) -> Result<String, String> {
+    match args.positional(index) {
+        Some(v) => Ok(v),
+        None => Err(error("missing required argument `{name}`")),
+    }
+}
+
+/// Returns the value of option `name`, or an error message naming the option.
+pub fn require_value(args: Args, name: String) -> Result<String, String> {
+    match args.value(name) {
+        Some(v) => Ok(v),
+        None => Err(error("missing value for option `--{name}`")),
+    }
+}
+
+/// Reads option `name` as an integer. Missing or non-numeric values become errors.
+pub fn int_value(args: Args, name: String) -> Result<Int, String> {
+    match args.value(name) {
+        Some(raw) => match raw.trim().parse_int() {
+            Some(n) => Ok(n),
+            None => Err(error("option `--{name}` expects an integer, got `{raw}`")),
+        },
+        None => Err(error("missing value for option `--{name}`")),
+    }
+}

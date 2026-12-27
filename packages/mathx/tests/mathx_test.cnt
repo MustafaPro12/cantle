@@ -1,0 +1,91 @@
+use std.test.assert_eq
+use mathx
+
+fn close(a: Float, b: Float, eps: Float) -> Bool {
+    let d = a - b
+    if d < 0.0 { return 0.0 - d <= eps }
+    d <= eps
+}
+
+test "gcd and lcm" {
+    assert_eq(mathx.gcd(12, 18), 6)
+    assert_eq(mathx.gcd(-12, 18), 6)
+    assert_eq(mathx.gcd(0, 5), 5)
+    assert_eq(mathx.lcm(4, 6), 12)
+    assert_eq(mathx.lcm(0, 9), 0)
+    assert_eq(mathx.lcm(-3, 5), 15)
+}
+
+test "primality and primes up to" {
+    expect mathx.is_prime(2), "2 is prime"
+    expect mathx.is_prime(97), "97 is prime"
+    expect !mathx.is_prime(1), "1 is not prime"
+    expect !mathx.is_prime(91), "91 = 7 * 13"
+    assert_eq(mathx.primes_up_to(20), [2, 3, 5, 7, 11, 13, 17, 19])
+    assert_eq(mathx.primes_up_to(1), [])
+    assert_eq(mathx.prime_factors(360), [2, 2, 2, 3, 3, 5])
+    assert_eq(mathx.prime_factors(13), [13])
+}
+
+test "factorial, fib and powers" {
+    assert_eq(mathx.factorial(0), 1)
+    assert_eq(mathx.factorial(5), 120)
+    assert_eq(mathx.factorial(10), 3628800)
+    assert_eq(mathx.fib(0), 0)
+    assert_eq(mathx.fib(1), 1)
+    assert_eq(mathx.fib(10), 55)
+    assert_eq(mathx.pow_int(2, 10), 1024)
+    assert_eq(mathx.pow_int(5, 0), 1)
+    assert_eq(mathx.pow_int(-3, 3), -27)
+}
+
+test "integer square root" {
+    assert_eq(mathx.isqrt(0), 0)
+    assert_eq(mathx.isqrt(1), 1)
+    assert_eq(mathx.isqrt(15), 3)
+    assert_eq(mathx.isqrt(16), 4)
+    assert_eq(mathx.isqrt(1000000), 1000)
+}
+
+test "digit helpers" {
+    assert_eq(mathx.digit_sum(12345), 15)
+    assert_eq(mathx.digit_sum(-90), 9)
+    assert_eq(mathx.digit_count(0), 1)
+    assert_eq(mathx.digit_count(12345), 5)
+    assert_eq(mathx.digit_count(-7), 1)
+    assert_eq(mathx.reverse_int(1234), 4321)
+    assert_eq(mathx.reverse_int(-50), -5)
+}
+
+test "clamp, lerp and remap" {
+    assert_eq(mathx.clamp(5.0, 0.0, 3.0), 3.0)
+    assert_eq(mathx.clamp(-1.0, 0.0, 3.0), 0.0)
+    assert_eq(mathx.clamp(2.0, 0.0, 3.0), 2.0)
+    assert_eq(mathx.clamp_int(9, 1, 5), 5)
+    assert_eq(mathx.lerp(10.0, 20.0, 0.25), 12.5)
+    assert_eq(mathx.inverse_lerp(10.0, 20.0, 12.5), 0.25)
+    assert_eq(mathx.remap(5.0, 0.0, 10.0, 0.0, 100.0), 50.0)
+    assert_eq(mathx.round_to(3.14159, 2), 3.14)
+    assert_eq(mathx.round_half_up(-2.5), -3.0)
+    assert_eq(mathx.round_half_up(2.5), 3.0)
+}
+
+test "angles and hypot" {
+    expect close(mathx.to_radians(180.0), mathx.PI, 0.000001), "180 degrees is pi"
+    expect close(mathx.to_degrees(mathx.TAU), 360.0, 0.000001), "tau is 360 degrees"
+    assert_eq(mathx.hypot(3.0, 4.0), 5.0)
+    expect close(mathx.E, 2.718281828, 0.000001), "E is Euler's number"
+}
+
+test "statistics" {
+    let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    assert_eq(mathx.sum_of(xs), 40.0)
+    assert_eq(mathx.mean(xs), 5.0)
+    assert_eq(mathx.median(xs), 4.5)
+    assert_eq(mathx.median([3.0, 1.0, 2.0]), 2.0)
+    assert_eq(mathx.variance([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]), 4.0)
+    assert_eq(mathx.stddev(xs), 2.0)
+    assert_eq(mathx.min_of(xs), 2.0)
+    assert_eq(mathx.max_of(xs), 9.0)
+    assert_eq(mathx.sum_of([]), 0.0)
+}

@@ -1,0 +1,19 @@
+// main.cnt — a three-file program.
+//
+//     cantle run examples/modules/main.cnt
+//
+// `main.cnt` imports the module next to it (`greeter.cnt`) and a module in a
+// subfolder (`util/text.cnt`). `greeter` imports `util.text` as well; every
+// module is loaded once and keeps its own namespace.
+use std.io.println
+use greeter
+use util.text as text
+
+fn main() {
+    let names = ["ada", "grace", "linus"]
+    for name in names {
+        println(greeter.greet(name))
+    }
+    println(text.repeat("-", 30))
+    println(greeter.summary(names))
+}

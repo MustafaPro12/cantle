@@ -1,25 +1,25 @@
-//! Özyinelemeli inişli ayrıştırıcı (Cantle 0.1).
+//! Recursive-descent parser (Cantle 0.1).
 //!
-//! Ayrıştırıcı tek geçişlidir: belirteçleri sırayla tüketir, betikli ağacı
-//! ([`crate::ast`]) kurar ve karşılaştığı sözdizimi hatalarını `E00xx`
-//! kodlarıyla biriktirir. Hata kurtarma satır sonuna (ya da kapanış
-//! parantezine) atlayarak çalışır; her döngü ilerleme garantisi taşır.
+//! The parser makes a single pass: it consumes tokens in order, builds the concrete tree
+//! ([`crate::ast`]), and accumulates the syntax errors it encounters with `E00xx`
+//! codes. Error recovery skips to a newline (or a closing
+//! delimiter); each loop iteration is guaranteed to make progress.
 
 use crate::ast::{Element, Node, NodeKind, Tree};
 use cantle_diag::{sort_diagnostics, Diagnostic, Span};
 use cantle_lexer::{lex_at, StringPart, Token, TokenKind};
 use cantle_lexer::TokenKind::*;
 
-/// İç içe geçme sınırı (yığın taşmasına karşı).
+/// Maximum nesting depth (to prevent stack overflow).
 const MAX_DEPTH: usize = 128;
-/// Ayrıştırıcının bir dosyada üreteceği en çok tanı sayısı.
+/// Maximum number of diagnostics the parser will produce for one file.
 const MAX_DIAGNOSTICS: usize = 64;
 
-/// Ayrıştırma sonucu: ağaç + sözlüksel ve sözdizimsel tanılar.
+/// Parse result: tree plus lexical and syntax diagnostics.
 #[derive(Clone, Debug)]
 pub struct ParseResult {
     pub tree: Tree,
-    /// Sözlüksel (`E00xx`) + sözdizimsel tanılar, konuma göre sıralı.
+    /// Lexical (`E00xx`) and syntax diagnostics, sorted by location.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -29,9 +29,9 @@ impl ParseResult {
     }
 }
 
-/// Tam bir kaynak dosyayı ayrıştırır (öğe dizisi).
+/// Parses a complete source file (a sequence of items).
 ///
-/// Dönen tanılar sözlük çözümleyicinin tanılarını da içerir.
+/// The returned diagnostics also include lexer diagnostics.
 pub fn parse(src: &str, file: &str) -> ParseResult {
     let lexed = cantle_lexer::lex(src);
     let mut diags = lexed.diagnostics;
@@ -42,8 +42,8 @@ pub fn parse(src: &str, file: &str) -> ParseResult {
     ParseResult { tree: Tree { root }, diagnostics: diags }
 }
 
-/// Deyim dizisini (ör. bir fonksiyon gövdesi) ayrıştırır; kök düğüm `block`
-/// türündedir ama süslü parantezleri yoktur.
+/// Parses a sequence of statements (for example, a function body); the root node has kind `block`
+/// but has no braces.
 pub fn parse_fragment(src: &str, file: &str) -> ParseResult {
     let lexed = cantle_lexer::lex(src);
     let mut diags = lexed.diagnostics;
@@ -54,7 +54,7 @@ pub fn parse_fragment(src: &str, file: &str) -> ParseResult {
     ParseResult { tree: Tree { root }, diagnostics: diags }
 }
 
-/// Ayrıştırıcı durumu.
+/// Parser state.
 pub struct Parser<'a> {
     src: &'a str,
     file: &'a str,
@@ -64,12 +64,12 @@ pub struct Parser<'a> {
     depth: usize,
     depth_reported: bool,
     capped: bool,
-    /// Tüketilen son belirtecin bitişi (düğüm aralıklarını kapatmak için).
+    /// End of the last consumed token (used to close node spans).
     last_end: usize,
 }
 
 impl<'a> Parser<'a> {
-    /// Belirteç dizisiyle (sonu `Eof` olmak zorunda) yeni ayrıştırıcı.
+    /// Creates a parser from a token sequence (which must end with `Eof`).
     pub fn new(src: &'a str, file: &'a str, tokens: Vec<Token>) -> Parser<'a> {
         Parser {
             src,
@@ -84,7 +84,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // ------------------------------------------------------------ temel --
+    // ------------------------------------------------------------ core --
 
     fn cur(&self) -> &Token {
         let i = self.pos.min(self.tokens.len().saturating_sub(1));
@@ -112,13 +112,13 @@ impl<'a> Parser<'a> {
         self.kind() == k
     }
 
-    /// Geçerli belirteç, bağlamsal anahtar sözcük `s` mi (`mut`, `borrow`, ...)?
+    /// Is the current token the contextual keyword `s` (`mut`, `borrow`, ...)?
     fn at_ctx(&self, s: &str) -> bool {
         self.kind() == Ident && self.cur_text() == s
     }
 
 
-    /// Geçerli belirteci tüketir ve döndürür (Eof'ta ilerlemez).
+    /// Consumes and returns the current token (does not advance at `Eof`).
     fn bump(&mut self) -> Token {
         let t = self.cur().clone();
         if t.kind != Eof {
@@ -130,7 +130,7 @@ impl<'a> Parser<'a> {
         t
     }
 
-    /// Tüketir ve (NL/Eof değilse) ağaca yaprak olarak ekler.
+    /// Consumes the current token and adds it as a leaf unless it is `NL` or `Eof`.
     fn bump_to(&mut self, kids: &mut Vec<Element>) -> Token {
         let t = self.bump();
         if t.kind != Eof && t.kind != NL {
@@ -154,7 +154,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Düğümü kapatır: başlangıç verilmiş, bitiş son tüketilen belirteçten.
+    /// Finishes a node using the supplied start and the end of the last consumed token.
     fn fin(&self, kind: NodeKind, start: usize, kids: Vec<Element>) -> Node {
         let end = self.last_end.max(start);
         Node::new(kind, Span::new(start, end), kids)
@@ -164,7 +164,7 @@ impl<'a> Parser<'a> {
         kids.first().map(|e| e.span().start).unwrap_or(fallback)
     }
 
-    // ---------------------------------------------------------- tanılar --
+    // ---------------------------------------------------------- diagnostics --
 
     fn push_diag(&mut self, d: Diagnostic) {
         if self.diagnostics.len() >= MAX_DIAGNOSTICS {
@@ -173,7 +173,7 @@ impl<'a> Parser<'a> {
                 self.diagnostics.push(Diagnostic::error(
                     "E0028",
                     d.span,
-                    "çok fazla hata; ayrıştırma durduruldu",
+                    "too many errors; parsing stopped",
                 ));
             }
             return;
@@ -203,13 +203,13 @@ impl<'a> Parser<'a> {
         self.push_diag(d);
     }
 
-    /// `kind` bekleniyordu tanısı; eksikse `None` döner ve ilerlemez.
+    /// Emits an “expected `kind`” diagnostic; returns `None` without advancing if it is missing.
     fn expect(&mut self, kind: TokenKind) -> Option<Token> {
         if self.at(kind) {
             Some(self.bump())
         } else {
             let sp = self.cur_span();
-            let msg = format!("`{}` bekleniyordu", token_display(kind));
+            let msg = format!("expected `{}`", token_display(kind));
             self.diag("E0021", sp, msg);
             None
         }
@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
         Some(t)
     }
 
-    /// Tanımlayıcı bekler; `what` tanı metninde kullanılır ("fonksiyon adı").
+    /// Expects an identifier; `what` is used in the diagnostic text (for example, “a function name”).
     fn expect_name(&mut self, what: &str, kids: &mut Vec<Element>) -> Option<Token> {
         if self.at(Ident) {
             Some(self.bump_to(kids))
@@ -232,7 +232,7 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0021",
                 sp,
-                format!("{} bekleniyordu", what),
+                format!("expected {}", what),
                 None,
                 None,
             );
@@ -248,9 +248,9 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0028",
                     span,
-                    "iç içe geçme çok derin; ayrıştırma burada durduruldu",
-                    Some("özyineleme sınırı aşıldı"),
-                    Some("ifadeyi veya türü daha küçük parçalara bölün"),
+                    "nesting is too deep; parsing stopped here",
+                    Some("recursion limit exceeded"),
+                    Some("split the expression or type into smaller parts"),
                 );
             }
             return false;
@@ -262,10 +262,10 @@ impl<'a> Parser<'a> {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    // --------------------------------------------------------- kurtarma --
+    // --------------------------------------------------------- recovery --
 
-    /// Geçerli konumdan satır sonuna (ya da kapanış ayracına) kadar atlar;
-    /// atlanan belirteçler `kids` içine alınır (hata düğümü için).
+    /// Skips from the current position to a newline (or closing delimiter);
+    /// skipped tokens are added to `kids` (for the error node).
     fn recover_into(&mut self, kids: &mut Vec<Element>) {
         let mut depth = 0i32;
         while !self.at(Eof) {
@@ -300,7 +300,7 @@ impl<'a> Parser<'a> {
         self.recover_into(&mut scratch);
     }
 
-    /// Virgül ya da kapanış ayracına kadar atlar (parametre/alan listeleri).
+    /// Skips to a comma or closing delimiter (in parameter and field lists).
     fn recover_to_comma_or_close(&mut self) {
         let mut depth = 0i32;
         while !self.at(Eof) {
@@ -354,9 +354,9 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0020",
                     sp,
-                    "beklenmeyen `}`",
+                    "unexpected `}`",
                     None,
-                    Some("eşleşmeyen kapanış ayracını kaldırın"),
+                    Some("remove the unmatched closing delimiter"),
                 );
                 let mut ek = Vec::new();
                 self.bump_to(&mut ek);
@@ -383,8 +383,8 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0012",
                     t.span,
-                    "`;` öğe ayırıcı değildir; öğeleri satır sonuyla ayırın",
-                    Some("bu noktalı virgülü kaldırın"),
+                    "`;` is not an item separator; separate items with a newline",
+                    Some("remove this semicolon"),
                     None,
                 );
             }
@@ -393,7 +393,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0030",
                     sp,
-                    "aynı satırda birden çok öğe yazılamaz; her öğeyi yeni satıra alın",
+                    "only one item may start on a line; put each item on its own line",
                     None,
                     None,
                 );
@@ -402,7 +402,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // ----------------------------------------------------------- öğeler --
+    // ----------------------------------------------------------- items --
 
     fn parse_item(&mut self) -> Node {
         let start = self.cur_span().start;
@@ -412,7 +412,7 @@ impl<'a> Parser<'a> {
             kids.push(Element::Node(a));
             self.skip_nls();
         }
-        // Değiştiriciler: [pub] [unsafe] [async] [extern "abi"]
+        // Modifiers: [pub] [unsafe] [async] [extern "abi"]
         loop {
             match self.kind() {
                 KwPub | KwUnsafe | KwAsync => {
@@ -420,7 +420,7 @@ impl<'a> Parser<'a> {
                 }
                 KwExtern if self.nth_kind(1) == StrLit => {
                     if self.nth_kind(2) == LBrace && kids.is_empty() {
-                        // `extern "c" { ... }` bloğu: değiştirici değil.
+                        // An `extern "c" { ... }` block, not a modifier.
                         break;
                     }
                     self.bump_to(&mut kids);
@@ -459,9 +459,9 @@ impl<'a> Parser<'a> {
         self.diag_with(
             "E0025",
             sp,
-            "öğe bekleniyordu",
-            Some("buradan bir öğe başlamıyor"),
-            Some("öğe türleri: fn, struct, enum, interface, impl, const, type, use, mod, extern, test, bench, actor"),
+            "expected an item",
+            Some("no item starts here"),
+            Some("item kinds: fn, struct, enum, interface, impl, const, type, use, mod, extern, test, bench, actor"),
         );
         let start = Self::prefix_start(&kids, start);
         self.recover_into(&mut kids);
@@ -472,7 +472,7 @@ impl<'a> Parser<'a> {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
         self.expect_to(At, &mut kids);
-        self.expect_name("öznitelik adı", &mut kids);
+        self.expect_name("an attribute name", &mut kids);
         if self.at(LParen) {
             self.bump_to(&mut kids);
             self.skip_nls();
@@ -510,7 +510,7 @@ impl<'a> Parser<'a> {
                 self.bump_to(&mut kids);
             } else {
                 let sp = self.cur_span();
-                self.diag("E0021", sp, "tam sayı değişmezi bekleniyordu");
+                self.diag("E0021", sp, "expected an integer literal");
             }
         } else if self.is_literal_start() {
             let lit = self.parse_literal();
@@ -522,21 +522,21 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0020",
                 sp,
-                "öznitelik değişkeni bekleniyordu",
+                "expected an attribute argument",
                 None,
-                Some("öznitelik değişkeni bir ad, bir değişmez ya da `-sayı` olabilir"),
+                Some("an attribute argument may be a name, a literal, or `-number`"),
             );
         }
         self.fin(NodeKind::AttrArg, start, kids)
     }
 
-    // ------------------------------------------------------- fonksiyonlar --
+    // ------------------------------------------------------- functions --
 
-    /// `fn` ile başlayan (değiştiricileri `prefix` içinde toplanmış) fonksiyon.
+    /// A function starting with `fn` (modifiers are collected in `prefix`).
     fn parse_fn_common(&mut self, mut kids: Vec<Element>, kind: NodeKind, require_body: bool) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwFn, &mut kids);
-        self.expect_name("fonksiyon adı", &mut kids);
+        self.expect_name("a function name", &mut kids);
         if self.at(Lt) {
             let g = self.parse_generic_params();
             kids.push(Element::Node(g));
@@ -561,7 +561,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0021",
                     sp,
-                    "fonksiyon gövdesi bekleniyordu (`{`)",
+                    "expected a function body (`{`)",
                     None,
                     None,
                 );
@@ -591,7 +591,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya `)` bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or `)`");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
@@ -605,7 +605,7 @@ impl<'a> Parser<'a> {
     fn parse_param(&mut self) -> Node {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
-        // [let | borrow | inout | sink] — `let` anahtar sözcük, diğerleri bağlamsal.
+        // [let | borrow | inout | sink] — `let` is a keyword; the others are contextual.
         loop {
             let is_mod = self.at(KwLet)
                 || self.at_ctx("borrow")
@@ -676,7 +676,7 @@ impl<'a> Parser<'a> {
         if self.at(KwConst) {
             self.bump_to(&mut kids);
         }
-        self.expect_name("genel parametre adı", &mut kids);
+        self.expect_name("a generic parameter name", &mut kids);
         if self.at(Colon) {
             self.bump_to(&mut kids);
             let b = self.parse_bounds();
@@ -688,10 +688,10 @@ impl<'a> Parser<'a> {
     fn parse_bounds(&mut self) -> Node {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
-        self.expect_name("sınır adı", &mut kids);
+        self.expect_name("a bound name", &mut kids);
         while self.at(Plus) {
             self.bump_to(&mut kids);
-            self.expect_name("sınır adı", &mut kids);
+            self.expect_name("a bound name", &mut kids);
         }
         self.fin(NodeKind::Bounds, start, kids)
     }
@@ -700,26 +700,26 @@ impl<'a> Parser<'a> {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
         self.expect_to(KwWith, &mut kids);
-        self.expect_name("efekt adı", &mut kids);
+        self.expect_name("an effect name", &mut kids);
         while self.at(Plus) {
             self.bump_to(&mut kids);
-            self.expect_name("efekt adı", &mut kids);
+            self.expect_name("an effect name", &mut kids);
         }
         self.fin(NodeKind::EffectClause, start, kids)
     }
 }
 
-/// Belirteç türünün tanı metnindeki görünümü.
+/// Human-readable form of a token kind for diagnostic messages.
 fn token_display(k: TokenKind) -> &'static str {
     match k {
-        NL => "satır sonu",
-        Eof => "dosya sonu",
+        NL => "a newline",
+        Eof => "end of file",
         _ => k.name(),
     }
 }
 
 impl<'a> Parser<'a> {
-    // ------------------------------------------------ yapı, enum, arayüz --
+    // ------------------------------------------------ structs, enums, interfaces --
 
     fn parse_attrs_into(&mut self, kids: &mut Vec<Element>) {
         while self.at(At) {
@@ -732,7 +732,7 @@ impl<'a> Parser<'a> {
     fn parse_struct_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwStruct, &mut kids);
-        self.expect_name("yapı adı", &mut kids);
+        self.expect_name("a struct name", &mut kids);
         if self.at(Lt) {
             let g = self.parse_generic_params();
             kids.push(Element::Node(g));
@@ -755,14 +755,14 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya `}` bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or `}`");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "yapı gövdesi", &mut kids);
+        self.expect_close(RBrace, "struct body", &mut kids);
         self.fin(NodeKind::StructItem, start, kids)
     }
 
@@ -771,7 +771,7 @@ impl<'a> Parser<'a> {
             self.bump_to(kids);
         } else {
             let sp = self.cur_span();
-            let msg = format!("`{}` bekleniyordu; {} kapanmamış", token_display(k), what);
+            let msg = format!("expected `{}`; the {} is not closed", token_display(k), what);
             self.diag("E0021", sp, msg);
         }
     }
@@ -783,7 +783,7 @@ impl<'a> Parser<'a> {
         if self.at(KwPub) {
             self.bump_to(&mut kids);
         }
-        self.expect_name("alan adı", &mut kids);
+        self.expect_name("a field name", &mut kids);
         self.expect_to(Colon, &mut kids);
         let ty = self.parse_type();
         kids.push(Element::Node(ty));
@@ -798,7 +798,7 @@ impl<'a> Parser<'a> {
     fn parse_enum_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwEnum, &mut kids);
-        self.expect_name("enum adı", &mut kids);
+        self.expect_name("an enum name", &mut kids);
         if self.at(Lt) {
             let g = self.parse_generic_params();
             kids.push(Element::Node(g));
@@ -821,14 +821,14 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya `}` bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or `}`");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "enum gövdesi", &mut kids);
+        self.expect_close(RBrace, "enum body", &mut kids);
         self.fin(NodeKind::EnumItem, start, kids)
     }
 
@@ -836,7 +836,7 @@ impl<'a> Parser<'a> {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
         self.parse_attrs_into(&mut kids);
-        self.expect_name("varyant adı", &mut kids);
+        self.expect_name("a variant name", &mut kids);
         if self.at(LParen) {
             let p = self.parse_variant_payload(LParen, RParen);
             kids.push(Element::Node(p));
@@ -865,14 +865,14 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya kapanış ayracı bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or a closing delimiter");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
                 self.bump();
             }
         }
-        self.expect_close(close, "varyant yükü", &mut kids);
+        self.expect_close(close, "variant payload", &mut kids);
         self.fin(NodeKind::VariantPayload, start, kids)
     }
 
@@ -895,7 +895,7 @@ impl<'a> Parser<'a> {
     fn parse_interface_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwInterface, &mut kids);
-        self.expect_name("arayüz adı", &mut kids);
+        self.expect_name("an interface name", &mut kids);
         if self.at(Lt) {
             let g = self.parse_generic_params();
             kids.push(Element::Node(g));
@@ -920,7 +920,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "arayüz gövdesi", &mut kids);
+        self.expect_close(RBrace, "interface body", &mut kids);
         self.fin(NodeKind::InterfaceItem, start, kids)
     }
 
@@ -932,7 +932,7 @@ impl<'a> Parser<'a> {
         match self.kind() {
             KwType => {
                 self.bump_to(&mut kids);
-                self.expect_name("ilişkili tür adı", &mut kids);
+                self.expect_name("an associated type name", &mut kids);
                 if self.at(Colon) {
                     self.bump_to(&mut kids);
                     let b = self.parse_bounds();
@@ -946,7 +946,7 @@ impl<'a> Parser<'a> {
                     self.parse_fn_common(kids, NodeKind::InterfaceFn, false)
                 } else {
                     let sp = self.cur_span();
-                    self.diag("E0021", sp, "`fn` bekleniyordu");
+                    self.diag("E0021", sp, "expected `fn`");
                     self.recover_into(&mut kids);
                     self.fin(NodeKind::Error, base, kids)
                 }
@@ -957,7 +957,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0025",
                     sp,
-                    "arayüz üyesi bekleniyordu (`fn` veya `type`)",
+                    "expected an interface member (`fn` or `type`)",
                     None,
                     None,
                 );
@@ -979,7 +979,7 @@ impl<'a> Parser<'a> {
             kids.push(Element::Node(ty));
         } else {
             let sp = self.cur_span();
-            self.diag("E0024", sp, "tür bekleniyordu (`impl` hangi tür içindir?)");
+            self.diag("E0024", sp, "expected a type (`impl` for which type?)");
         }
         if self.at(KwFor) {
             self.bump_to(&mut kids);
@@ -988,7 +988,7 @@ impl<'a> Parser<'a> {
                 kids.push(Element::Node(ty));
             } else {
                 let sp = self.cur_span();
-                self.diag("E0024", sp, "`for` sonrasında tür bekleniyordu");
+                self.diag("E0024", sp, "expected a type after `for`");
             }
         }
         self.skip_nls();
@@ -1006,7 +1006,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "impl gövdesi", &mut kids);
+        self.expect_close(RBrace, "impl body", &mut kids);
         self.fin(NodeKind::ImplItem, start, kids)
     }
 
@@ -1035,8 +1035,8 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0025",
                 sp,
-                "`fn` bekleniyordu",
-                Some("burada yalnızca fonksiyon öğeleri olabilir"),
+                "expected `fn`",
+                Some("only function items are allowed here"),
                 None,
             );
             self.recover_into(&mut kids);
@@ -1050,12 +1050,12 @@ impl<'a> Parser<'a> {
         self.parse_fn_after_attrs(kids)
     }
 
-    // ------------------------------------------- sabit, takma ad, modül --
+    // ------------------------------------------- constants, aliases, modules --
 
     fn parse_const_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwConst, &mut kids);
-        self.expect_name("sabit adı", &mut kids);
+        self.expect_name("a constant name", &mut kids);
         self.expect_to(Colon, &mut kids);
         let ty = self.parse_type();
         kids.push(Element::Node(ty));
@@ -1068,7 +1068,7 @@ impl<'a> Parser<'a> {
     fn parse_type_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwType, &mut kids);
-        self.expect_name("takma ad", &mut kids);
+        self.expect_name("an alias", &mut kids);
         if self.at(Lt) {
             let g = self.parse_generic_params();
             kids.push(Element::Node(g));
@@ -1086,15 +1086,64 @@ impl<'a> Parser<'a> {
         kids.push(Element::Node(path));
         if self.at_ctx("as") {
             self.bump_to(&mut kids);
-            self.expect_name("takma ad", &mut kids);
+            self.expect_name("an alias", &mut kids);
         }
         self.fin(NodeKind::UseItem, start, kids)
     }
 
+    /// Parses the path of a `use` item.
+    ///
+    /// Paths are either rooted at the project/package namespace (`json.parse`,
+    /// `std.io.print`, `sub.mod.*`) or relative to the importing file
+    /// (`./helpers`, `../shared/util`, `./sub/mod.*`).
     fn parse_use_path(&mut self) -> Node {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
-        self.expect_name("modül adı", &mut kids);
+        if self.at(Dot) || self.at(DotDot) {
+            // Relative path: `./name`, `../name`, `./a/b`, `../../a/b`.
+            while self.at(Dot) || self.at(DotDot) || self.at(Slash) {
+                self.bump_to(&mut kids);
+            }
+            if self.at(Ident) {
+                self.bump_to(&mut kids);
+                loop {
+                    if self.at(Slash) {
+                        self.bump_to(&mut kids);
+                        if self.at(Ident) {
+                            self.bump_to(&mut kids);
+                        } else if self.at(Star) {
+                            self.bump_to(&mut kids);
+                            break;
+                        } else {
+                            let sp = self.cur_span();
+                            self.diag("E0021", sp, "expected a name to import");
+                            break;
+                        }
+                    } else if self.at(Dot) {
+                        // `./util.*` glob form or `./util.item` item import.
+                        self.bump_to(&mut kids);
+                        if self.at(Star) {
+                            self.bump_to(&mut kids);
+                            break;
+                        }
+                        if self.at(Ident) {
+                            self.bump_to(&mut kids);
+                            continue;
+                        }
+                        let sp = self.cur_span();
+                        self.diag("E0021", sp, "expected a name or `*` after `.` in a relative import path");
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+            } else {
+                let sp = self.cur_span();
+                self.diag("E0021", sp, "expected a module name after the relative path");
+            }
+            return self.fin(NodeKind::UsePath, start, kids);
+        }
+        self.expect_name("a module name", &mut kids);
         while self.at(Dot) {
             self.bump_to(&mut kids);
             if self.at(Star) {
@@ -1105,7 +1154,7 @@ impl<'a> Parser<'a> {
                 self.bump_to(&mut kids);
             } else {
                 let sp = self.cur_span();
-                self.diag("E0021", sp, "içe aktarılacak ad bekleniyordu");
+                self.diag("E0021", sp, "expected a name to import");
                 break;
             }
         }
@@ -1115,7 +1164,7 @@ impl<'a> Parser<'a> {
     fn parse_mod_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwMod, &mut kids);
-        self.expect_name("modül adı", &mut kids);
+        self.expect_name("a module name", &mut kids);
         if self.at(LBrace) {
             self.bump_to(&mut kids);
             self.skip_nls();
@@ -1129,12 +1178,12 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
             }
-            self.expect_close(RBrace, "modül gövdesi", &mut kids);
+            self.expect_close(RBrace, "module body", &mut kids);
         }
         self.fin(NodeKind::ModItem, start, kids)
     }
 
-    // ------------------------------------------------------- C FFI, test --
+    // ------------------------------------------------------- C FFI, tests --
 
     fn parse_extern_block(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
@@ -1146,7 +1195,7 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0021",
                 sp,
-                "ABI adı bir metin değişmezi olmalı (ör. \"c\")",
+                "the ABI name must be a string literal (for example \"c\")",
                 None,
                 None,
             );
@@ -1166,7 +1215,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "`extern` bloğu", &mut kids);
+        self.expect_close(RBrace, "`extern` block", &mut kids);
         self.fin(NodeKind::ExternBlock, start, kids)
     }
 
@@ -1177,7 +1226,7 @@ impl<'a> Parser<'a> {
         let base = Self::prefix_start(&kids, start);
         if self.at(KwFn) {
             self.bump_to(&mut kids);
-            self.expect_name("fonksiyon adı", &mut kids);
+            self.expect_name("a function name", &mut kids);
             let params = self.parse_params();
             kids.push(Element::Node(params));
             if self.at(Arrow) {
@@ -1194,7 +1243,7 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0025",
                 sp,
-                "`extern` bloğunda `fn` bekleniyordu",
+                "expected `fn` in the `extern` block",
                 None,
                 None,
             );
@@ -1213,7 +1262,7 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0021",
                 sp,
-                "test adı bir metin değişmezi olmalı",
+                "the test name must be a string literal",
                 None,
                 None,
             );
@@ -1224,17 +1273,17 @@ impl<'a> Parser<'a> {
             kids.push(Element::Node(b));
         } else {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "test gövdesi bekleniyordu (`{`)");
+            self.diag("E0021", sp, "expected a test body (`{`)");
         }
         self.fin(kind, start, kids)
     }
 
-    // --------------------------------------------------------- aktör --
+    // --------------------------------------------------------- actors --
 
     fn parse_actor_item(&mut self, mut kids: Vec<Element>) -> Node {
         let start = Self::prefix_start(&kids, self.cur_span().start);
         self.expect_to(KwActor, &mut kids);
-        self.expect_name("aktör adı", &mut kids);
+        self.expect_name("an actor name", &mut kids);
         self.skip_nls();
         if self.expect_to(LBrace, &mut kids).is_none() {
             return self.fin(NodeKind::ActorItem, start, kids);
@@ -1250,7 +1299,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "aktör gövdesi", &mut kids);
+        self.expect_close(RBrace, "actor body", &mut kids);
         self.fin(NodeKind::ActorItem, start, kids)
     }
 
@@ -1261,7 +1310,7 @@ impl<'a> Parser<'a> {
         let base = Self::prefix_start(&kids, start);
         if self.at(KwLet) || self.at(KwVar) {
             self.bump_to(&mut kids);
-            self.expect_name("alan adı", &mut kids);
+            self.expect_name("a field name", &mut kids);
             self.expect_to(Colon, &mut kids);
             let ty = self.parse_type();
             kids.push(Element::Node(ty));
@@ -1276,7 +1325,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // ------------------------------------------------- deyimler ve blok --
+    // ------------------------------------------------- statements and blocks --
 
     fn parse_block(&mut self) -> Node {
         let start = self.cur_span().start;
@@ -1285,7 +1334,7 @@ impl<'a> Parser<'a> {
             self.bump_to(&mut kids);
         } else {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`{` bekleniyordu");
+            self.diag("E0021", sp, "expected `{`");
             return self.fin(NodeKind::Block, start, kids);
         }
         self.skip_nls();
@@ -1299,7 +1348,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "blok", &mut kids);
+        self.expect_close(RBrace, "block", &mut kids);
         self.fin(NodeKind::Block, start, kids)
     }
 
@@ -1311,8 +1360,8 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0012",
                     t.span,
-                    "`;` Cantle'da deyim ayırıcı değildir; deyimleri satır sonuyla ayırın",
-                    Some("bu noktalı virgülü kaldırın"),
+                    "`;` is not a statement separator in Cantle; separate statements with a newline",
+                    Some("remove this semicolon"),
                     None,
                 );
             }
@@ -1321,7 +1370,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0030",
                     sp,
-                    "aynı satırda birden çok deyim yazılamaz; her deyimi yeni satıra alın",
+                    "only one statement may start on a line; put each statement on its own line",
                     None,
                     None,
                 );
@@ -1370,8 +1419,8 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0026",
                 sp,
-                "deyim bekleniyordu",
-                Some("buradan bir deyim başlamıyor"),
+                "expected a statement",
+                Some("no statement starts here"),
                 None,
             );
             self.recover_into(&mut kids);
@@ -1409,9 +1458,9 @@ impl<'a> Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    // --------------------------------------------------------- ifadeler --
+    // --------------------------------------------------------- expressions --
 
-    /// Bir ifade başlatabilecek belirteç mi (n konum ileride)?
+    /// Can the token at offset `n` start an expression?
     fn starts_expr_at(&self, n: usize) -> bool {
         matches!(
             self.nth_kind(n),
@@ -1456,7 +1505,7 @@ impl<'a> Parser<'a> {
         self.starts_expr_at(0)
     }
 
-    /// Geçerli belirteç bir değişmez mi (sayı, dizge, karakter, `true`/`false`/`null`)?
+    /// Is the current token a literal (number, string, character, `true`/`false`/`null`)?
     fn is_literal_start(&self) -> bool {
         matches!(
             self.kind(),
@@ -1489,16 +1538,16 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0022",
                     sp,
-                    "aralık bitişi bekleniyordu",
+                    "expected the end of a range",
                     None,
-                    Some("`a..<b` biçiminde bir bitiş ifadesi yazın"),
+                    Some("write an end expression as in `a..<b`"),
                 );
             }
             return self.fin(NodeKind::ExprRange, start, kids);
         }
         lhs
     }
-    /// İkili işleç önceliği: (öncelik, karşılaştırma mı?). Büyük sayı daha sıkı bağlar.
+    /// Binary operator precedence: (precedence, is comparison?). Higher values bind more tightly.
     fn bin_prec(kind: TokenKind) -> Option<(u8, bool)> {
         Some(match kind {
             TokenKind::OrOr => (1, false),
@@ -1514,8 +1563,8 @@ impl<'a> Parser<'a> {
             _ => return None,
         })
     }
-    /// Öncelik tırmanmalı ikili işleç ayrıştırması. `min_prec` değerinin altındaki
-    /// işleçler çağırana bırakılır; tüm ikili işleçler sol birleşimlidir.
+    /// Precedence-climbing binary operator parser. Operators below `min_prec`
+    /// are left to the caller; all binary operators are left-associative.
     fn parse_bin_expr(&mut self, allow_struct: bool, min_prec: u8) -> Node {
         let start = self.cur_span().start;
         let mut lhs = self.parse_unary_expr(allow_struct);
@@ -1535,9 +1584,9 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0027",
                     sp,
-                    "karşılaştırma işleçleri zincirlenemez",
-                    Some("ikinci karşılaştırma burada"),
-                    Some("`a < b < c` yerine `a < b && b < c` yazın"),
+                    "comparison operators cannot be chained",
+                    Some("the second comparison is here"),
+                    Some("write `a < b && b < c` instead of `a < b < c`"),
                 );
                 while matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge) {
                     let mut kids: Vec<Element> = vec![Element::Node(lhs)];
@@ -1552,7 +1601,7 @@ impl<'a> Parser<'a> {
         }
         lhs
     }
-    /// İşleçten sonra satır sonu (bastırılmadıysa) atlanır: `a +` ardından satır sonu `b`.
+    /// Skips a newline after an operator (unless suppressed): `a +` followed by a newline and `b`.
     fn skip_nls_after_op(&mut self) {
         self.skip_nls();
     }
@@ -1572,7 +1621,7 @@ impl<'a> Parser<'a> {
         let mut kids: Vec<Element> = Vec::new();
         self.bump_to(&mut kids);
         if self.at_ctx("mut") && matches!(self.nth_kind(1), Ident | LParen | LBracket | Star) {
-            // `&mut x` (bağlamsal `mut`)
+            // `&mut x` (contextual `mut`)
             self.bump_to(&mut kids);
         }
         let operand = self.parse_unary_expr(allow_struct);
@@ -1606,7 +1655,7 @@ impl<'a> Parser<'a> {
                         self.diag_with(
                             "E0021",
                             sp,
-                            "`.` sonrasında alan adı ya da demet indeksi bekleniyordu",
+                            "expected a field name or tuple index after `.`",
                             None,
                             None,
                         );
@@ -1637,7 +1686,7 @@ impl<'a> Parser<'a> {
                         self.diag_with(
                             "E0021",
                             sp,
-                            "`::` sonrasında ad ya da `<` bekleniyordu",
+                            "expected a name or `<` after `::`",
                             None,
                             None,
                         );
@@ -1650,7 +1699,7 @@ impl<'a> Parser<'a> {
                     kids.push(Element::Node(args));
                     base = self.fin(NodeKind::ExprCall, start, kids);
                     if allow_struct && self.at(LBrace) {
-                        // Çağrıdan sonra gelen blok: sondaki kapanış (ör. Column(...) { ... })
+                        // A block after a call: a trailing closure (for example, `Column(...) { ... }`).
                         let b = self.parse_block();
                         base.push_node(b);
                     }
@@ -1713,7 +1762,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya `)` bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or `)`");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
@@ -1769,9 +1818,9 @@ impl<'a> Parser<'a> {
         self.diag_with(
             "E0020",
             sp,
-            "yapı değişmezi alanı bekleniyordu",
+            "expected a struct literal field",
             None,
-            Some("`alan: değer`, `alan` ya da `..taban` yazın"),
+            Some("write `field: value`, `field`, or `..base`"),
         );
         self.fin(NodeKind::StructLitField, start, kids)
     }
@@ -1784,7 +1833,31 @@ impl<'a> Parser<'a> {
             }
             Ident if self.cur_text() == "null" => self.parse_literal(),
             Ident => {
-                let path = self.parse_path_expr();
+                let mut path = self.parse_path_expr();
+                if allow_struct && self.at(Dot) {
+                    // `module.Type { .. }`: a `.`-separated path followed by `{`.
+                    let mut n = 0usize;
+                    loop {
+                        if self.nth_kind(n) == Dot && self.nth_kind(n + 1) == Ident {
+                            n += 2;
+                        } else {
+                            break;
+                        }
+                    }
+                    if n > 0 && self.nth_kind(n) == LBrace {
+                        let mut kids = std::mem::take(&mut path.children);
+                        let mut end = path.span.end;
+                        for _ in 0..(n / 2) {
+                            let dot = self.bump();
+                            kids.push(Element::Token(dot));
+                            let seg = self.parse_path_seg(false);
+                            end = seg.span.end;
+                            kids.push(Element::Node(seg));
+                        }
+                        path.children = kids;
+                        path.span.end = end;
+                    }
+                }
                 if allow_struct && self.at(LBrace) {
                     let mut kids: Vec<Element> = vec![Element::Node(path)];
                     self.bump_to(&mut kids);
@@ -1802,14 +1875,14 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         let sp = self.cur_span();
-                        self.diag("E0021", sp, "`,` veya `}` bekleniyordu");
+                        self.diag("E0021", sp, "expected `,` or `}`");
                         self.recover_to_comma_or_close();
                         self.skip_nls();
                         if self.pos == before {
                             self.bump();
                         }
                     }
-                    self.expect_close(RBrace, "yapı değişmezi", &mut kids);
+                    self.expect_close(RBrace, "struct literal", &mut kids);
                     self.fin(NodeKind::ExprStructLit, start, kids)
                 } else {
                     path
@@ -1818,7 +1891,7 @@ impl<'a> Parser<'a> {
             Dot => {
                 let mut kids: Vec<Element> = Vec::new();
                 self.bump_to(&mut kids);
-                self.expect_name("varyant adı", &mut kids);
+                self.expect_name("a variant name", &mut kids);
                 self.fin(NodeKind::EnumShorthand, start, kids)
             }
             LParen => self.parse_paren_expr(),
@@ -1848,7 +1921,7 @@ impl<'a> Parser<'a> {
             KwRegion => {
                 let mut kids: Vec<Element> = Vec::new();
                 self.bump_to(&mut kids);
-                self.expect_name("bölge adı", &mut kids);
+                self.expect_name("a region name", &mut kids);
                 self.skip_nls();
                 let b = self.parse_block();
                 kids.push(Element::Node(b));
@@ -1893,8 +1966,8 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0022",
                     sp,
-                    format!("ifade bekleniyordu; `{}` burada bir ifade başlatamaz", self.cur_text()),
-                    Some("burada bir ifade bekleniyordu"),
+                    format!("expected an expression; `{}` cannot start an expression here", self.cur_text()),
+                    Some("expected an expression here"),
                     None,
                 );
                 Node::new(NodeKind::Error, Span::new(sp.start, sp.start), Vec::new())
@@ -1980,9 +2053,9 @@ impl<'a> Parser<'a> {
         self.fin(NodeKind::ExprPath, start, kids)
     }
 
-    /// Yol kesimi. İfade konumunda genel argümanlar yalnızca `::` sonrasında
-    /// (`allow_generic`) yazılabilir; aksi hâlde `a < b` karşılaştırmasıyla
-    /// karışırdı.
+    /// Parses a path segment. In expression position, generic arguments are allowed only after `::`
+    /// (`allow_generic`); otherwise they could be confused with the comparison
+    /// `a < b`.
     fn parse_path_seg(&mut self, allow_generic: bool) -> Node {
         let start = self.cur_span().start;
         let mut kids: Vec<Element> = Vec::new();
@@ -1990,7 +2063,7 @@ impl<'a> Parser<'a> {
             self.bump_to(&mut kids);
         } else {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "ad bekleniyordu");
+            self.diag("E0021", sp, "expected a name");
         }
         if allow_generic && self.at(Lt) {
             let g = self.parse_generic_args();
@@ -2026,7 +2099,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0022",
                     sp,
-                    "değişmez bekleniyordu",
+                    "expected a literal",
                     None,
                     None,
                 );
@@ -2052,7 +2125,7 @@ impl<'a> Parser<'a> {
         self.fin(NodeKind::LitStr, start, kids)
     }
 
-    /// Dize enterpolasyonundaki ifadeyi ana kaynak üzerinden ayrıştırır.
+    /// Parses an interpolated string expression against the main source.
     fn parse_interp(
         &mut self,
         span: Span,
@@ -2075,9 +2148,9 @@ impl<'a> Parser<'a> {
                 sub.diag_with(
                     "E0020",
                     sp,
-                    "enterpolasyon ifadesinde beklenmeyen belirteç",
+                    "unexpected token in an interpolation expression",
                     None,
-                    Some("`{ifade}` içinde tek bir ifade olmalı"),
+                    Some("`{expression}` must contain a single expression"),
                 );
                 sub.recover_into(&mut kids);
             }
@@ -2167,7 +2240,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        self.expect_close(RBrace, "`match` gövdesi", &mut kids);
+        self.expect_close(RBrace, "`match` body", &mut kids);
         self.fin(NodeKind::ExprMatch, start, kids)
     }
 
@@ -2247,7 +2320,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0021",
                     sp,
-                    "etiketli döngü bekleniyordu (`while`, `for` veya `loop`)",
+                    "expected a labeled loop (`while`, `for`, or `loop`)",
                     None,
                     None,
                 );
@@ -2293,7 +2366,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0021",
                     sp,
-                    "`reduce` sonrasında atama işleci bekleniyordu (`=`, `+=`, ...)",
+                    "expected an assignment operator after `reduce` (`=`, `+=`, ...)",
                     None,
                     None,
                 );
@@ -2308,7 +2381,7 @@ impl<'a> Parser<'a> {
             self.diag_with(
                 "E0021",
                 sp,
-                "`{` veya `reduce` bekleniyordu",
+                "expected `{` or `reduce`",
                 None,
                 None,
             );
@@ -2366,7 +2439,7 @@ impl<'a> Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    // --------------------------------------------------------- desenler --
+    // --------------------------------------------------------- patterns --
 
     fn parse_pattern(&mut self, allow_or: bool) -> Node {
         if !self.enter(self.cur_span()) {
@@ -2420,7 +2493,7 @@ impl<'a> Parser<'a> {
                     self.bump_to(&mut kids);
                 } else {
                     let sp = self.cur_span();
-                    self.diag("E0021", sp, "tam sayı değişmezi bekleniyordu");
+                    self.diag("E0021", sp, "expected an integer literal");
                 }
                 self.fin(NodeKind::PatNegInt, start, kids)
             }
@@ -2431,8 +2504,8 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0023",
                     sp,
-                    format!("desen bekleniyordu; `{}` burada bir desen başlatamaz", self.cur_text()),
-                    Some("burada bir desen bekleniyordu"),
+                    format!("expected a pattern; `{}` cannot start a pattern here", self.cur_text()),
+                    Some("expected a pattern here"),
                     None,
                 );
                 Node::new(NodeKind::Error, Span::new(sp.start, sp.start), Vec::new())
@@ -2463,7 +2536,7 @@ impl<'a> Parser<'a> {
             self.bump_to(&mut kids);
         } else {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "ad bekleniyordu");
+            self.diag("E0021", sp, "expected a name");
         }
         if self.at(Lt) {
             let g = self.parse_generic_args();
@@ -2506,14 +2579,14 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 let sp = self.cur_span();
-                self.diag("E0021", sp, "`,` veya `)` bekleniyordu");
+                self.diag("E0021", sp, "expected `,` or `)`");
                 self.recover_to_comma_or_close();
                 self.skip_nls();
                 if self.pos == before {
                     self.bump();
                 }
             }
-            self.expect_close(RParen, "varyant deseni", &mut pk);
+            self.expect_close(RParen, "variant pattern", &mut pk);
             let payload = self.fin(NodeKind::PatPayload, pstart, pk);
             kids.push(Element::Node(payload));
             self.fin(NodeKind::PatPath, start, kids)
@@ -2533,14 +2606,14 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 let sp = self.cur_span();
-                self.diag("E0021", sp, "`,` veya `}` bekleniyordu");
+                self.diag("E0021", sp, "expected `,` or `}`");
                 self.recover_to_comma_or_close();
                 self.skip_nls();
                 if self.pos == before {
                     self.bump();
                 }
             }
-            self.expect_close(RBrace, "yapı deseni", &mut kids);
+            self.expect_close(RBrace, "struct pattern", &mut kids);
             self.fin(NodeKind::PatStruct, start, kids)
         } else {
             self.fin(NodeKind::PatPath, start, kids)
@@ -2569,9 +2642,9 @@ impl<'a> Parser<'a> {
         self.diag_with(
             "E0020",
             sp,
-            "alan deseni bekleniyordu",
+            "expected a field pattern",
             None,
-            Some("`alan`, `alan: desen` ya da `..` yazın"),
+            Some("write `field`, `field: pattern`, or `..`"),
         );
         self.fin(NodeKind::FieldPattern, start, kids)
     }
@@ -2606,7 +2679,7 @@ impl<'a> Parser<'a> {
             }
             break;
         }
-        self.expect_close(RParen, "demet deseni", &mut kids);
+        self.expect_close(RParen, "tuple pattern", &mut kids);
         self.fin(NodeKind::PatTuple, start, kids)
     }
 
@@ -2637,11 +2710,11 @@ impl<'a> Parser<'a> {
             }
             break;
         }
-        self.expect_close(RBracket, "dilim deseni", &mut kids);
+        self.expect_close(RBracket, "slice pattern", &mut kids);
         self.fin(NodeKind::PatSlice, start, kids)
     }
 
-    // ----------------------------------------------------------- türler --
+    // ----------------------------------------------------------- types --
 
     fn starts_type(&self) -> bool {
         self.starts_type_at(0)
@@ -2726,8 +2799,8 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0024",
                     sp,
-                    format!("tür bekleniyordu; `{}` burada bir tür başlatamaz", self.cur_text()),
-                    Some("burada bir tür bekleniyordu"),
+                    format!("expected a type; `{}` cannot start a type here", self.cur_text()),
+                    Some("a type is expected here"),
                     None,
                 );
                 Node::new(NodeKind::Error, Span::new(sp.start, sp.start), Vec::new())
@@ -2744,7 +2817,7 @@ impl<'a> Parser<'a> {
                 self.bump_to(&mut kids);
             } else {
                 let sp = self.cur_span();
-                self.diag("E0021", sp, "ABI adı bir metin değişmezi olmalı (ör. \"c\")");
+                self.diag("E0021", sp, "the ABI name must be a string literal (for example \"c\")");
             }
         }
         self.expect_to(KwFn, &mut kids);
@@ -2763,7 +2836,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`,` veya `)` bekleniyordu");
+            self.diag("E0021", sp, "expected `,` or `)`");
             self.recover_to_comma_or_close();
             self.skip_nls();
             if self.pos == before {
@@ -2804,7 +2877,7 @@ impl<'a> Parser<'a> {
             self.bump_to(&mut kids);
         } else {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "tür adı bekleniyordu");
+            self.diag("E0021", sp, "expected a type name");
         }
         if self.at(Lt) {
             let g = self.parse_generic_args();
@@ -2813,12 +2886,12 @@ impl<'a> Parser<'a> {
         self.fin(NodeKind::PathSeg, start, kids)
     }
 
-    /// Kapanış `>` bekleniyor mu? `>>` belirteci iki `>` olarak bölünebilir.
+    /// Is a closing `>` expected? The `>>` token can be split into two `>` tokens.
     fn at_gt(&self) -> bool {
         matches!(self.kind(), Gt | Shr)
     }
 
-    /// `>` tüketir; `>>` ise ilk `>` alınır, kalan `>` yerinde bırakılır.
+    /// Consumes `>`; for `>>`, consumes the first `>` and leaves the second in place.
     fn take_gt(&mut self, kids: &mut Vec<Element>) -> bool {
         match self.kind() {
             Gt => {
@@ -2855,7 +2928,7 @@ impl<'a> Parser<'a> {
         let mut kids: Vec<Element> = Vec::new();
         if !self.at(Lt) {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`<` bekleniyordu");
+            self.diag("E0021", sp, "expected `<`");
             return self.fin(NodeKind::GenericArgs, start, kids);
         }
         self.bump_to(&mut kids);
@@ -2879,7 +2952,7 @@ impl<'a> Parser<'a> {
         }
         if !self.take_gt(&mut kids) {
             let sp = self.cur_span();
-            self.diag("E0021", sp, "`>` bekleniyordu (genel argüman listesi kapanmadı)");
+            self.diag("E0021", sp, "expected `>` (generic argument list is not closed)");
         }
         self.fin(NodeKind::GenericArgs, start, kids)
     }
@@ -2915,7 +2988,7 @@ impl<'a> Parser<'a> {
                     self.bump_to(&mut kids);
                 } else {
                     let sp = self.cur_span();
-                    self.diag("E0021", sp, "tam sayı değişmezi bekleniyordu");
+                    self.diag("E0021", sp, "expected an integer literal");
                 }
                 self.fin(NodeKind::LitInt, start, kids)
             }
@@ -2939,7 +3012,7 @@ impl<'a> Parser<'a> {
                 self.diag_with(
                     "E0020",
                     sp,
-                    "biçim boyutu bekleniyordu (ad, tam sayı ya da `?`)",
+                    "expected a format size (name, integer, or `?`)",
                     None,
                     None,
                 );
@@ -2962,7 +3035,7 @@ mod tests {
         r.diagnostics.iter().map(|d| d.code.clone()).collect()
     }
 
-    /// Ağaçta ilk `kind` düğümünü derinlemesine arar.
+    /// Recursively finds the first node of `kind` in the tree.
     fn find<'n>(n: &'n Node, kind: NodeKind) -> Option<&'n Node> {
         if n.kind == kind {
             return Some(n);
@@ -3003,14 +3076,14 @@ mod tests {
     #[test]
     fn tur_example_parses_clean() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/tur.cnt");
-        let src = std::fs::read_to_string(path).expect("examples/tur.cnt okunamalı");
+        let src = std::fs::read_to_string(path).expect("examples/tur.cnt must be readable");
         let r = p(&src);
         assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
         assert_eq!(count(&r.tree.root, NodeKind::StructItem), 1);
         assert_eq!(count(&r.tree.root, NodeKind::EnumItem), 1);
         assert_eq!(count(&r.tree.root, NodeKind::ImplItem), 1);
         assert!(count(&r.tree.root, NodeKind::MatchArm) >= 2);
-        // `Nokta(x: 0.0, y: 0.0)` adlandırılmış argümanlı çağrıdır (yapı değişmezi değil).
+        // `Nokta(x: 0.0, y: 0.0)` is a call with named arguments, not a struct literal.
         assert!(count(&r.tree.root, NodeKind::ExprCall) >= 4);
         assert_eq!(count(&r.tree.root, NodeKind::ExprStructLit), 0);
     }
@@ -3019,9 +3092,9 @@ mod tests {
     fn multiplication_binds_tighter_than_addition() {
         let r = p("fn f() -> Int { 1 + 2 * 3 }");
         assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
-        let ret = find(&r.tree.root, NodeKind::ExprStmt).expect("deyim");
+        let ret = find(&r.tree.root, NodeKind::ExprStmt).expect("statement");
         let bin = ret.child_node(NodeKind::ExprBinary).expect("ikili");
-        // Kök `+`; sağ çocuk `*`.
+        // The root is `+`; the right child is `*`.
         let toks: Vec<&str> = bin
             .children
             .iter()
@@ -3030,7 +3103,7 @@ mod tests {
             .collect();
         assert_eq!(toks, vec!["+"]);
         let rhs = bin.child_nodes(NodeKind::ExprBinary);
-        assert_eq!(rhs.len(), 1, "sağda tek `*` düğümü olmalı");
+        assert_eq!(rhs.len(), 1, "there must be a single `*` node on the right");
     }
 
     #[test]
@@ -3038,7 +3111,7 @@ mod tests {
         let r = p("fn f(x: List<List<Int>>) -> Map<Str, List<Int>> { x }");
         assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
         assert_eq!(count(&r.tree.root, NodeKind::GenericArgs), 4);
-        // `>>` bölündüğünde iki ayrı `>` belirteci ağaçta görünür.
+        // Splitting `>>` leaves two distinct `>` tokens in the tree.
         let mut gts = 0;
         fn walk(n: &Node, gts: &mut usize) {
             for c in &n.children {
@@ -3058,7 +3131,7 @@ mod tests {
         let ok = p("fn f() { let p = Nokta { x: 1.0, y: 2.0 } }");
         assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
         assert_eq!(count(&ok.tree.root, NodeKind::ExprStructLit), 1);
-        // `if x { }` bir yapı değişmezi değildir.
+        // `if x { }` is not a struct literal.
         let cond = p("fn f() { if x { y() } }");
         assert!(cond.diagnostics.is_empty(), "{:?}", cond.diagnostics);
         assert_eq!(count(&cond.tree.root, NodeKind::ExprStructLit), 0);
@@ -3077,8 +3150,8 @@ mod tests {
     fn trailing_closure_after_call() {
         let r = p("fn f() {\n    Column(gap: 12, style: .kart) {\n        Text(\"a\")\n    }\n}");
         assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
-        let call = find(&r.tree.root, NodeKind::ExprCall).expect("çağrı");
-        assert!(call.child_node(NodeKind::Block).is_some(), "çağrıdan sonra blok");
+        let call = find(&r.tree.root, NodeKind::ExprCall).expect("call");
+        assert!(call.child_node(NodeKind::Block).is_some(), "block after the call");
     }
 
     #[test]
@@ -3094,7 +3167,7 @@ mod tests {
         let src = "fn f() { let s = \"x {a + 1} y\" }";
         let r = p(src);
         assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
-        let interp = find(&r.tree.root, NodeKind::StrInterp).expect("enterpolasyon");
+        let interp = find(&r.tree.root, NodeKind::StrInterp).expect("interpolation");
         let text = interp.span.slice(src);
         assert_eq!(text, "a + 1");
     }
@@ -3110,7 +3183,7 @@ mod tests {
     fn semicolon_is_rejected_with_helpful_code() {
         let r = p("fn f() {\n    let a = 1;\n    let b = 2\n}");
         assert_eq!(codes(&r), vec!["E0012"]);
-        // Hata sonrası ayrıştırma sürer.
+        // Parsing continues after the error.
         assert_eq!(count(&r.tree.root, NodeKind::LetStmt), 2);
     }
 
@@ -3124,7 +3197,7 @@ mod tests {
     fn missing_expression_recovers_at_next_line() {
         let r = p("fn f() {\n    let a =\n    let b = 2\n    let c = 3\n}");
         assert!(r.diagnostics.iter().any(|d| d.code == "E0022"), "{:?}", r.diagnostics);
-        // Hatalı satırdan sonra ayrıştırma toparlanır ve sonraki satırlar işlenir.
+        // Parsing recovers after the malformed line and processes subsequent lines.
         assert!(count(&r.tree.root, NodeKind::LetStmt) >= 2, "{:?}", r.diagnostics);
         assert_eq!(count(&r.tree.root, NodeKind::FnItem), 1);
     }
@@ -3146,7 +3219,7 @@ mod tests {
         let depth = 600;
         let src = format!("fn f() -> Int {{ {}1{} }}", "(".repeat(depth), ")".repeat(depth));
         let r = p(&src);
-        assert!(r.diagnostics.iter().any(|d| d.code == "E0028"), "derinlik tanısı beklenir");
+        assert!(r.diagnostics.iter().any(|d| d.code == "E0028"), "a depth diagnostic is expected");
     }
 
     #[test]
@@ -3193,7 +3266,7 @@ fn tipler(a: any Show + Clone, b: impl Show) -> fn(Int) -> Int {
         assert_eq!(count(&r.tree.root, NodeKind::TypeImpl), 1);
         assert_eq!(count(&r.tree.root, NodeKind::TypeFn), 1);
         assert_eq!(count(&r.tree.root, NodeKind::EffectClause), 1);
-        // `with io + grad`: iki etki de yan tümce düğümünün içinde.
+        // `with io + grad`: both effects are inside the clause node.
         let ec = find(&r.tree.root, NodeKind::EffectClause).unwrap();
         let toks: Vec<&str> = ec.children.iter().filter_map(|e| e.as_token()).map(|t| t.text(src)).collect();
         assert!(toks.contains(&"io") && toks.contains(&"grad"), "{:?}", toks);
@@ -3228,10 +3301,10 @@ extern \"c\" fn carp(a: Int, b: Int) -> Int { a * b }
         let src = "fn main() {\n    print(\"Merhaba, {ad}!\")\n}\n";
         let r = p(src);
         let json = r.tree.dump_json(src);
-        assert!(json.starts_with("{\"tur\":\"program\""));
+        assert!(json.starts_with("{\"kind\":\"program\""));
         assert!(json.ends_with("]}"));
-        assert!(json.contains("\"çocuklar\""));
-        // Dengeli parantez ve tırnak denetimi (kaba ama işe yarar).
+        assert!(json.contains("\"children\""));
+        // Check balanced parentheses and quotes (rough but useful).
         let mut depth = 0i32;
         let mut in_str = false;
         let mut esc = false;

@@ -1,28 +1,35 @@
-//! `cantle` komut satırı aracı — Cantle 0.1 derleyici iskeleti.
+//! `cantle` command line tool: run, test and inspect Cantle programs, manage
+//! projects and packages, and use the interactive REPL.
 //!
-//! Komutlar: `lex`, `parse`, `check`, `help`/`--help`, `version`/`--version`.
-//! 0.1 iskeleti yalnızca sözlük çözümleme ve sözdizimi denetimi yapar; anlam
-//! çözümlemesi, tür denetimi ve kod üretimi henüz yoktur.
+//! Commands: `run`, `eval`, `test`, `repl`, `lex`, `parse`, `check`, `new`,
+//! `init`, `add`, `remove`, `install`, `list`, `search`, `update`, `info`,
+//! `publish`, `help`, `version`.
+
+mod json;
+mod pkg;
+mod project;
+mod repl;
+mod sha256;
+mod toml;
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use cantle_diag::{json_string, Diagnostic, LineIndex, Renderer};
-use cantle_interp::{show, show_nested, Interpreter, Program, RunError, Value};
+use cantle_interp::{show, show_nested, Interpreter, LoadFailure, ModuleEnv, ModuleHost, RunError, Value};
 use cantle_lexer::lex;
-use cantle_parser::{parse, parse_fragment, Node, NodeKind};
-use cantle_diag::Span;
+use cantle_parser::{parse, parse_fragment};
 
-const SURUM: &str = env!("CARGO_PKG_VERSION");
+use project::{DepSpec, Lock, Manifest, Project};
 
-/// Runs an interpreter command (`run`, `eval`, `test`) on a worker thread
-/// with a large stack. A tree-walking interpreter uses the host stack for
-/// every Cantle call and a debug build needs tens of kilobytes per call, so
-/// the large stack lets deeply recursive Cantle programs reach the
-/// interpreter's own call-depth limit and report a clean runtime error
-/// instead of aborting the process with a stack overflow.
+/// Toolchain version (from Cargo.toml).
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
+// small output / process helpers
+// ---------------------------------------------------------------------------
+
 /// Prints one line to standard output, ignoring a closed pipe (`cantle ... |
 /// head`). `println!` would panic in that case.
 fn outln(line: &str) {
@@ -32,6 +39,11 @@ fn outln(line: &str) {
     let _ = h.write_all(b"\n");
 }
 
+/// Runs an interpreter command on a worker thread with a large stack. A
+/// tree-walking interpreter uses the host stack for every Cantle call, so the
+/// large stack lets deeply recursive Cantle programs reach the interpreter's
+/// own call-depth limit and report a clean runtime error instead of aborting
+/// the process with a stack overflow.
 fn with_big_stack<F>(work: F) -> ExitCode
 where
     F: FnOnce() -> ExitCode + Send + 'static,
@@ -56,148 +68,197 @@ where
     }
 }
 
+fn clamp_exit(code: i32) -> u8 {
+    if code < 0 {
+        1
+    } else if code > 255 {
+        255
+    } else {
+        code as u8
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("{} {}", n, word)
+    } else {
+        format!("{} {}s", n, word)
+    }
+}
+
+pub(crate) fn version_line() -> String {
+    format!(
+        "cantle {} — Cantle language toolchain (lexer, parser, interpreter, modules, packages)",
+        VERSION
+    )
+}
+
+// ---------------------------------------------------------------------------
+// help
+// ---------------------------------------------------------------------------
+
+fn help_text() -> String {
+    format!(
+        "\
+cantle {version} — Cantle language toolchain
+
+USAGE
+    cantle <command> [options] [arguments]
+
+COMMANDS
+    Programs
+        run [file.cnt] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        eval \"<source>\"               Evaluate a source fragment or module and print the last value
+        test [file.cnt|dir]           Run `test \"name\" {{ ... }}` blocks (default: tests/ or the package entry)
+        repl                          Start the interactive REPL
+    Source tools
+        lex <file>                    Tokenize a file and list the tokens
+        parse <file>                  Parse a file and dump the syntax tree
+        check <file>                  Report lexical and syntax diagnostics
+    Projects and packages
+        new <name>                    Create a new Cantle project
+        init [dir]                    Add Cantle.toml to an existing directory
+        add <name>[@<version>]        Add a dependency to Cantle.toml and install it
+        remove <name>                 Remove a dependency
+        install                       Install the dependencies listed in Cantle.toml
+        list                          List the project's dependencies
+        search [query]                Search the package registry
+        update [name]                 Update dependencies to the newest matching versions
+        info <name>                   Show registry information about a package
+        publish [dir]                 Validate a package and register it in the registry index
+    Other
+        help                          Print this help
+        version                       Print the version
+
+OPTIONS
+    --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
+    --registry <dir|url>    Use this package registry for the command
+    -h, --help              Print help
+    -V, --version           Print the version
+
+FILES
+    A path, or `-` to read from standard input
+
+EXIT CODES
+    0   success, no error diagnostics
+    1   error diagnostics in the source / runtime error / failed test
+    2   usage error, or a file could not be read
+    70  `panic` (runtime panic)
+
+EXAMPLES
+    cantle new hello && cd hello && cantle run
+    cantle add json && cantle run
+    cantle repl
+    cantle check examples/merhaba.cnt
+    cantle parse --json examples/tur.cnt
+    cantle eval \"1 + 2 * 3\"
+    cantle test examples
+",
+        version = VERSION
+    )
+}
+
+// ---------------------------------------------------------------------------
+// main dispatch
+// ---------------------------------------------------------------------------
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprint!("{}", yardim_metni());
+        eprint!("{}", help_text());
         return ExitCode::from(2);
     }
     match args[0].as_str() {
-        "run" | "eval" | "test" => {
+        "-h" | "--help" | "help" => {
+            print!("{}", help_text());
+            return ExitCode::SUCCESS;
+        }
+        "-V" | "--version" | "version" => {
+            println!("{}", version_line());
+            return ExitCode::SUCCESS;
+        }
+        "run" | "eval" | "test" | "repl" => {
             let cmd = args[0].clone();
+            let rest = args[1..].to_vec();
             return with_big_stack(move || match cmd.as_str() {
-                "run" => cmd_run(&args[1..]),
-                "eval" => cmd_eval(&args[1..]),
-                _ => cmd_test(&args[1..]),
+                "run" => cmd_run(&rest),
+                "eval" => cmd_eval(&rest),
+                "test" => cmd_test(&rest),
+                _ => repl::cmd_repl(&rest),
             });
         }
         _ => {}
     }
-    if args
-        .iter()
-        .any(|a| a == "-h" || a == "--help" || a == "help" || a == "yardım")
-    {
-        print!("{}", yardim_metni());
-        return ExitCode::SUCCESS;
-    }
-    if args
-        .iter()
-        .any(|a| a == "-V" || a == "--version" || a == "version" || a == "sürüm")
-    {
-        println!("{}", surum_satiri());
-        return ExitCode::SUCCESS;
-    }
     let mut json = false;
+    let mut registry: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
-    for a in &args {
-        match a.as_str() {
-            "--json" => json = true,
-            "-" => positional.push(a.clone()),
-            s if s.starts_with('-') => {
-                eprintln!("hata: bilinmeyen seçenek `{}`", s);
-                eprintln!("kullanım için `cantle --help` yazın");
-                return ExitCode::from(2);
-            }
-            _ => positional.push(a.clone()),
+    let mut after_dd = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if after_dd {
+            positional.push(a.to_string());
+            i += 1;
+            continue;
         }
-    }
-    if positional.is_empty() {
-        eprintln!("hata: komut bekleniyordu (lex, parse veya check)");
-        eprintln!("kullanım için `cantle --help` yazın");
-        return ExitCode::from(2);
-    }
-    let cmd = positional[0].as_str();
-    match cmd {
-        "lex" | "parse" | "check" => {
-            if positional.len() < 2 {
-                eprintln!("hata: `cantle {}` için bir dosya yolu gerekli", cmd);
-                eprintln!("kullanım için `cantle --help` yazın");
-                return ExitCode::from(2);
-            }
-            if positional.len() > 2 {
-                eprintln!("hata: `cantle {}` tek seferde tek dosya alır", cmd);
-                return ExitCode::from(2);
-            }
-            let file = &positional[1];
-            let src = match read_source(file) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("hata: `{}` okunamadı: {}", file, e);
+        match a {
+            "--" => after_dd = true,
+            "--json" => json = true,
+            "--registry" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: `--registry` needs a directory or URL");
+                    eprintln!("run `cantle --help` for usage");
                     return ExitCode::from(2);
                 }
-            };
-            let display = if file == "-" { "<stdin>".to_string() } else { file.clone() };
-            match cmd {
-                "lex" => cmd_lex(&src, &display, json),
-                "parse" => cmd_parse(&src, &display, json),
-                _ => cmd_check(&src, &display, json),
+                registry = Some(args[i].clone());
             }
+            "-" => positional.push(a.to_string()),
+            s if s.starts_with("--registry=") => {
+                registry = Some(s["--registry=".len()..].to_string());
+            }
+            // `cantle <command> --help`: hand the flag to the command so it
+            // can print its own help text.
+            "-h" | "--help" if !positional.is_empty() => positional.push(a.to_string()),
+            s if s.starts_with('-') => {
+                eprintln!("error: unknown option `{}`", s);
+                eprintln!("run `cantle --help` for usage");
+                return ExitCode::from(2);
+            }
+            _ => positional.push(a.to_string()),
         }
+        i += 1;
+    }
+    if positional.is_empty() {
+        eprintln!("error: a command is expected");
+        eprintln!("run `cantle --help` for usage");
+        return ExitCode::from(2);
+    }
+    let cmd = positional[0].clone();
+    let rest = positional[1..].to_vec();
+    match cmd.as_str() {
+        "lex" | "parse" | "check" => cmd_source_tool(&cmd, &rest, json),
+        "new" => cmd_new(&rest),
+        "init" => cmd_init(&rest),
+        "add" => cmd_add(&rest, registry.as_deref()),
+        "remove" => cmd_remove(&rest),
+        "install" => cmd_install(&rest, registry.as_deref()),
+        "list" => cmd_list(&rest, json),
+        "search" => cmd_search(&rest, json, registry.as_deref()),
+        "update" => cmd_update(&rest, registry.as_deref()),
+        "info" => cmd_info(&rest, json, registry.as_deref()),
+        "publish" => cmd_publish(&rest, registry.as_deref()),
         other => {
-            eprintln!("hata: bilinmeyen komut `{}`", other);
-            eprintln!("komutlar: lex, parse, check, run, eval, test, help, version");
+            eprintln!("error: unknown command `{}`", other);
+            eprintln!("commands: run, eval, test, repl, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
             ExitCode::from(2)
         }
     }
 }
 
-fn surum_satiri() -> String {
-    format!(
-        "cantle {} — Cantle derleyici iskeleti (sözlük + ayrıştırma; anlam çözümlemesi henüz yok)",
-        SURUM
-    )
-}
-
-fn yardim_metni() -> String {
-    format!(
-        "\
-cantle {surum} — Cantle derleyici iskeleti
-
-KULLANIM
-    cantle <komut> [--json] <dosya>
-    cantle run <dosya> [-- argümanlar...]
-    cantle eval \"<kaynak>\"
-    cantle test [dosya|dizin]
-
-KOMUTLAR
-    lex <dosya>      Kaynağı belirteçlere ayırır ve belirteçleri listeler
-    parse <dosya>    Kaynağı ayrıştırır ve sözdizimi ağacını döker
-    check <dosya>    Sözlüksel ve sözdizimsel tanıları raporlar (0.1: anlam
-                     çözümlemesi ve tür denetimi henüz yok)
-    run <dosya> [-- argümanlar...]
-                     Programı ağaç yürüyen yorumlayıcıyla çalıştırır
-                     (çıkış 0 başarı, 1 çalışma zamanı hatası, 70 panic)
-    eval \"<kaynak>\"  Kaynağı değerlendirir ve son ifadenin değerini yazar
-    test [dosya|dizin]
-                     `test \"ad\" {{ ... }}` bloklarını çalıştırır ve sonucu bildirir
-    help             Bu yardım metnini yazdırır
-    version          Sürüm bilgisini yazdırır
-
-SEÇENEKLER
-    --json           Çıktıyı tek bir JSON belgesi olarak stdout'a yazar
-    -h, --help       Yardımı yazdırır
-    -V, --version    Sürümü yazdırır
-
-DOSYA
-    Bir yol ya da standart girdi için `-`
-
-ÇIKIŞ KODLARI
-    0   başarılı, hata tanısı yok
-    1   kaynakta hata tanısı bulundu / çalışma zamanı hatası / başarısız test
-    2   kullanım hatası ya da dosya okunamadı
-    70  `panic` (çalışma zamanı paniği)
-
-ÖRNEKLER
-    cantle check examples/merhaba.cnt
-    cantle parse --json examples/tur.cnt
-    cantle lex examples/merhaba.cnt
-    cantle run examples/tur.cnt
-    cantle eval \"1 + 2 * 3\"
-    cantle test examples
-",
-        surum = SURUM
-    )
-}
+// ---------------------------------------------------------------------------
+// lex / parse / check
+// ---------------------------------------------------------------------------
 
 fn read_source(file: &str) -> Result<String, String> {
     if file == "-" {
@@ -211,8 +272,8 @@ fn read_source(file: &str) -> Result<String, String> {
     }
 }
 
-/// Belirteç metnini tek satırda gösterilecek biçime getirir.
-fn goster(text: &str) -> String {
+/// Shortens token text to one printable line.
+fn show_token_text(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
@@ -232,6 +293,48 @@ fn goster(text: &str) -> String {
     }
 }
 
+fn cmd_source_tool(cmd: &str, rest: &[String], json: bool) -> ExitCode {
+    if rest.iter().any(|a| a == "-h" || a == "--help") {
+        let what = match cmd {
+            "lex" => "tokenize a file and list the tokens",
+            "parse" => "parse a file and dump the syntax tree",
+            _ => "report lexical and syntax diagnostics",
+        };
+        print!(
+            "cantle {} — {}\n\nUSAGE\n    cantle {} [--json] <file>\n\nA file of `-` reads the source from standard input. `--json` writes one JSON\ndocument to stdout; in text mode the result goes to stdout and the diagnostics\nto stderr.\n",
+            cmd, what, cmd
+        );
+        return ExitCode::SUCCESS;
+    }
+    if rest.is_empty() {
+        eprintln!("error: `cantle {}` needs a file path", cmd);
+        eprintln!("run `cantle --help` for usage");
+        return ExitCode::from(2);
+    }
+    if rest.len() > 1 {
+        eprintln!("error: `cantle {}` takes a single file", cmd);
+        return ExitCode::from(2);
+    }
+    let file = &rest[0];
+    let src = match read_source(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read `{}`: {}", file, e);
+            return ExitCode::from(2);
+        }
+    };
+    let display = if file == "-" {
+        "<stdin>".to_string()
+    } else {
+        file.clone()
+    };
+    match cmd {
+        "lex" => cmd_lex(&src, &display, json),
+        "parse" => cmd_parse(&src, &display, json),
+        _ => cmd_check(&src, &display, json),
+    }
+}
+
 fn cmd_lex(src: &str, file: &str, json: bool) -> ExitCode {
     let r = lex(src);
     let index = LineIndex::new(src);
@@ -239,16 +342,16 @@ fn cmd_lex(src: &str, file: &str, json: bool) -> ExitCode {
     let has_error = r.diagnostics.iter().any(|d| d.is_error());
     if json {
         let mut out = String::new();
-        out.push_str("{\"dosya\":");
+        out.push_str("{\"file\":");
         out.push_str(&json_string(file));
-        out.push_str(",\"belirteçler\":[");
+        out.push_str(",\"tokens\":[");
         for (i, t) in r.tokens.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             let (line, col) = index.line_col(src, t.span.start);
             out.push_str(&format!(
-                "{{\"tur\":{},\"metin\":{},\"baş\":{},\"son\":{},\"satır\":{},\"sütun\":{}}}",
+                "{{\"kind\":{},\"text\":{},\"start\":{},\"end\":{},\"line\":{},\"column\":{}}}",
                 json_string(t.kind.name()),
                 json_string(t.text(src)),
                 t.span.start,
@@ -257,7 +360,7 @@ fn cmd_lex(src: &str, file: &str, json: bool) -> ExitCode {
                 col
             ));
         }
-        out.push_str("],\"tanılar\":");
+        out.push_str("],\"diagnostics\":");
         out.push_str(&renderer.render_json_all(&r.diagnostics));
         out.push('}');
         println!("{}", out);
@@ -271,7 +374,7 @@ fn cmd_lex(src: &str, file: &str, json: bool) -> ExitCode {
                 line,
                 col,
                 t.kind.name(),
-                goster(t.text(src))
+                show_token_text(t.text(src))
             );
         }
         let _ = stdout.flush();
@@ -292,11 +395,11 @@ fn cmd_parse(src: &str, file: &str, json: bool) -> ExitCode {
     let has_error = r.diagnostics.iter().any(|d| d.is_error());
     if json {
         let mut out = String::new();
-        out.push_str("{\"dosya\":");
+        out.push_str("{\"file\":");
         out.push_str(&json_string(file));
-        out.push_str(",\"ağaç\":");
+        out.push_str(",\"tree\":");
         out.push_str(&r.tree.dump_json(src));
-        out.push_str(",\"tanılar\":");
+        out.push_str(",\"diagnostics\":");
         out.push_str(&renderer.render_json_all(&r.diagnostics));
         out.push('}');
         println!("{}", out);
@@ -320,24 +423,29 @@ fn cmd_check(src: &str, file: &str, json: bool) -> ExitCode {
     let warnings = r.diagnostics.len() - errors;
     if json {
         let mut out = String::new();
-        out.push_str("{\"dosya\":");
+        out.push_str("{\"file\":");
         out.push_str(&json_string(file));
-        out.push_str(",\"tanılar\":");
+        out.push_str(",\"diagnostics\":");
         out.push_str(&renderer.render_json_all(&r.diagnostics));
-        out.push_str(&format!(",\"hata\":{},\"uyarı\":{}}}", errors, warnings));
+        out.push_str(&format!(",\"errors\":{},\"warnings\":{}}}", errors, warnings));
         println!("{}", out);
     } else {
         if !r.diagnostics.is_empty() {
             eprint!("{}", renderer.render_all(&r.diagnostics));
         }
         if errors == 0 && warnings == 0 {
-            println!("{}: hata yok", file);
+            println!("{}: no errors", file);
         } else if errors == 0 {
-            println!("{}: hata yok ({} uyarı)", file, warnings);
+            println!("{}: no errors ({})", file, plural(warnings, "warning"));
         } else if warnings == 0 {
-            println!("{}: {} hata", file, errors);
+            println!("{}: {}", file, plural(errors, "error"));
         } else {
-            println!("{}: {} hata, {} uyarı", file, errors, warnings);
+            println!(
+                "{}: {}, {}",
+                file,
+                plural(errors, "error"),
+                plural(warnings, "warning")
+            );
         }
     }
     if errors > 0 {
@@ -347,56 +455,13 @@ fn cmd_check(src: &str, file: &str, json: bool) -> ExitCode {
     }
 }
 
-
 // ---------------------------------------------------------------------------
-// run / eval / test
+// shared rendering / environment helpers
 // ---------------------------------------------------------------------------
 
-fn clamp_exit(code: i32) -> u8 {
-    if code < 0 {
-        1
-    } else if code > 255 {
-        255
-    } else {
-        code as u8
-    }
-}
-
-fn run_yardim() -> &'static str {
-    "cantle run — execute a Cantle program with the tree-walking interpreter\n\n\
-USAGE\n    \
-    cantle run <file.cnt> [-- args...]\n\n\
-A file of `-` reads the program from standard input. Everything after `--` is\n\
-passed to the program as a list of strings, read with `std.env.args()`.\n\n\
-EXIT CODES\n    \
-    0   the program finished successfully\n    \
-    1   syntax error or runtime error\n    \
-    2   usage error, or the file could not be read\n    \
-    70  panic (`panic(...)`, failed assert, out-of-bounds index, division by zero, ...)\n"
-}
-
-fn eval_yardim() -> &'static str {
-    "cantle eval — evaluate a Cantle source fragment and print the value of the last expression\n\n\
-USAGE\n    \
-    cantle eval \"<source>\"\n\n\
-Statements are allowed; the value of the final expression is printed (nothing is\n\
-printed when the fragment ends in a statement). `print`/`println`/`eprintln` are\n\
-available without an import. `-` reads the source from standard input.\n"
-}
-
-fn test_yardim() -> &'static str {
-    "cantle test — run `test \"name\" { ... }` blocks\n\n\
-USAGE\n    \
-    cantle test [file.cnt|dir]\n\n\
-Without an argument the `tests/` directory of the current directory is used.\n\
-A directory is searched recursively for `.cnt` files. Each test prints `ok` or\n\
-`FAILED` with the failure message, followed by a `N passed, M failed` summary.\n\
-The exit code is 1 when any test failed or any file had syntax errors.\n"
-}
-
-/// Renders syntax diagnostics in English layout (`error[Exxxx]: ...` + location
-/// and source snippet). The message text itself comes from the parser.
-fn render_syntax_errors(file: &str, src: &str, diags: &[Diagnostic]) -> String {
+/// Renders syntax diagnostics as `error[Exxxx]: ...` with location, source
+/// snippet, label and help.
+pub(crate) fn render_syntax_errors(file: &str, src: &str, diags: &[Diagnostic]) -> String {
     let index = LineIndex::new(src);
     let mut out = String::new();
     for d in diags.iter().filter(|d| d.is_error()) {
@@ -421,11 +486,77 @@ fn render_syntax_errors(file: &str, src: &str, diags: &[Diagnostic]) -> String {
     out
 }
 
-fn show_eval(v: &Value) -> String {
+/// Renders a module loading failure (syntax errors or an import error).
+pub(crate) fn render_load_failure(failure: &LoadFailure) -> String {
+    match failure {
+        LoadFailure::Parse {
+            file,
+            source,
+            diagnostics,
+        } => render_syntax_errors(file, source, diagnostics),
+        LoadFailure::Module(e) => e.render(),
+    }
+}
+
+pub(crate) fn show_eval(v: &Value) -> String {
     match v {
         Value::Str(_) | Value::Char(_) => show_nested(v),
         other => show(other),
     }
+}
+
+fn cwd() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Module search environment for a source file: the project that contains it
+/// (nearest `Cantle.toml`), or an empty environment.
+fn env_for_file(path: &Path) -> Result<ModuleEnv, String> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    match project::load_project(&dir)? {
+        Some(p) => p.module_env(),
+        None => Ok(ModuleEnv::empty()),
+    }
+}
+
+/// Module search environment for the current directory.
+fn env_for_cwd() -> Result<ModuleEnv, String> {
+    match project::load_project(&cwd())? {
+        Some(p) => p.module_env(),
+        None => Ok(ModuleEnv::empty()),
+    }
+}
+
+fn project_root_or_error() -> Result<PathBuf, ExitCode> {
+    match project::find_project_root(&cwd()) {
+        Some(root) => Ok(root),
+        None => {
+            eprintln!("error: not inside a Cantle project (no Cantle.toml found)");
+            eprintln!("create one with `cantle new <name>` or `cantle init`");
+            Err(ExitCode::from(1))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// run
+// ---------------------------------------------------------------------------
+
+fn run_help() -> &'static str {
+    "cantle run — execute a Cantle program with the tree-walking interpreter\n\n\
+USAGE\n    \
+    cantle run [file.cnt] [-- args...]\n\n\
+Without a file, the `entry` of the nearest Cantle.toml is run. A file of `-`\n\
+reads the program from standard input. Everything after `--` is passed to the\n\
+program as a list of strings, read with `std.env.args()`.\n\n\
+EXIT CODES\n    \
+    0   the program finished successfully\n    \
+    1   syntax error, import error or runtime error\n    \
+    2   usage error, or the file could not be read\n    \
+    70  panic (`panic(...)`, failed assert, out-of-bounds index, division by zero, ...)\n"
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
@@ -440,56 +571,93 @@ fn cmd_run(args: &[String]) -> ExitCode {
         match a.as_str() {
             "--" => after = true,
             "-h" | "--help" => {
-                print!("{}", run_yardim());
+                print!("{}", run_help());
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') && s != "-" => {
                 eprintln!("error: unknown option `{}` for `cantle run`", s);
-                eprintln!("usage: cantle run <file.cnt> [-- args...]");
+                eprintln!("usage: cantle run [file.cnt] [-- args...]");
                 return ExitCode::from(2);
             }
             _ => {
                 if file.is_some() {
                     eprintln!("error: `cantle run` takes a single file");
-                    eprintln!("usage: cantle run <file.cnt> [-- args...]");
+                    eprintln!("usage: cantle run [file.cnt] [-- args...]");
                     return ExitCode::from(2);
                 }
                 file = Some(a.clone());
             }
         }
     }
-    let Some(file) = file else {
-        eprintln!("error: `cantle run` needs a file path");
-        eprintln!("usage: cantle run <file.cnt> [-- args...]");
-        return ExitCode::from(2);
+    let cwd = cwd();
+    let file = match file {
+        Some(f) => f,
+        None => {
+            let proj = match project::load_project(&cwd) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    eprintln!("error: `cantle run` needs a file path");
+                    eprintln!("usage: cantle run [file.cnt] [-- args...]");
+                    return ExitCode::from(2);
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            let entry = proj.entry_path();
+            if !entry.is_file() {
+                eprintln!(
+                    "error: entry file `{}` not found; set `entry` in Cantle.toml or pass a file",
+                    proj.manifest.entry
+                );
+                return ExitCode::from(1);
+            }
+            entry.display().to_string()
+        }
     };
-    let src = match read_source(&file) {
-        Ok(s) => s,
-        Err(e) => {
+    let loaded = if file == "-" {
+        let src = match read_source("-") {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read standard input: {}", e);
+                return ExitCode::from(2);
+            }
+        };
+        let env = match env_for_cwd() {
+            Ok(e) => e,
+            Err(msg) => {
+                eprintln!("error: {}", msg);
+                return ExitCode::from(2);
+            }
+        };
+        ModuleHost::load_source("<stdin>", &cwd, src, env)
+    } else {
+        let path = PathBuf::from(&file);
+        if let Err(e) = std::fs::read_to_string(&path) {
             eprintln!("error: cannot read `{}`: {}", file, e);
             return ExitCode::from(2);
         }
+        let env = match env_for_file(&path) {
+            Ok(e) => e,
+            Err(msg) => {
+                eprintln!("error: {}", msg);
+                return ExitCode::from(2);
+            }
+        };
+        ModuleHost::load(&path, env)
     };
-    let display = if file == "-" {
-        "<stdin>".to_string()
-    } else {
-        file.clone()
+    let loaded = match loaded {
+        Ok(l) => l,
+        Err(f) => {
+            eprint!("{}", render_load_failure(&f));
+            return ExitCode::from(1);
+        }
     };
-    let parsed = parse(&src, &display);
-    if parsed.has_errors() {
-        eprint!("{}", render_syntax_errors(&display, &src, &parsed.diagnostics));
-        return ExitCode::from(1);
-    }
-    let program = Program::build(&parsed.tree.root, &src);
-    let mut interp = Interpreter::new(
-        Rc::new(program),
-        &display,
-        Rc::from(src.as_str()),
-        prog_args,
-    );
-    for w in interp.warnings() {
+    for w in &loaded.warnings {
         eprintln!("warning: {}", w);
     }
+    let mut interp = Interpreter::with_host(loaded.host.clone(), loaded.entry, prog_args);
     match interp.run_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(RunError::Runtime(e)) => {
@@ -500,12 +668,39 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
 }
 
+// ---------------------------------------------------------------------------
+// eval
+// ---------------------------------------------------------------------------
+
+fn eval_help() -> &'static str {
+    "cantle eval — evaluate a Cantle source fragment and print the value of the last expression\n\n\
+USAGE\n    \
+    cantle eval \"<source>\"\n\n\
+Statements are allowed and `use` lines import modules; the value of the final\n\
+expression is printed (nothing is printed when the fragment ends in a statement).\n\
+When the source is a whole module with a `main` function, it is run instead.\n\
+`print`/`println`/`eprintln` are available without an import. `-` reads the\n\
+source from standard input.\n"
+}
+
+/// True when the source starts like a module item (so module diagnostics are
+/// the useful ones).
+fn looks_like_module(src: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "fn ", "pub ", "struct ", "enum ", "impl ", "test ", "bench ", "const ", "type ", "mod ",
+        "use ", "extern ", "actor ", "interface ", "#[",
+    ];
+    src.lines()
+        .map(|l| l.trim_start())
+        .any(|l| STARTS.iter().any(|s| l.starts_with(s)))
+}
+
 fn cmd_eval(args: &[String]) -> ExitCode {
     let mut source: Option<String> = None;
     for a in args {
         match a.as_str() {
             "-h" | "--help" => {
-                print!("{}", eval_yardim());
+                print!("{}", eval_help());
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') && s != "-" => {
@@ -538,19 +733,39 @@ fn cmd_eval(args: &[String]) -> ExitCode {
     } else {
         source
     };
-    let frag = parse_fragment(&src, "<eval>");
+    let cwd = cwd();
+    let env = match env_for_cwd() {
+        Ok(e) => e,
+        Err(msg) => {
+            eprintln!("error: {}", msg);
+            return ExitCode::from(2);
+        }
+    };
+    let masked = cantle_interp::mask_uses(&src);
+    let frag = parse_fragment(&masked, "<eval>");
     let full = parse(&src, "<eval>");
-    if !frag.has_errors() {
-        let empty = Node::new(NodeKind::Program, Span::new(0, 0), Vec::new());
-        let program = Program::build(&empty, &src);
-        let mut interp = Interpreter::new(
-            Rc::new(program),
-            "<eval>",
-            Rc::from(src.as_str()),
-            Vec::new(),
-        )
-        .with_io_prelude();
-        match interp.eval_fragment(&frag.tree) {
+    let module_mode = if !frag.has_errors() {
+        false
+    } else if !full.has_errors() {
+        true
+    } else {
+        looks_like_module(&src)
+    };
+    if !module_mode {
+        if frag.has_errors() {
+            eprint!("{}", render_syntax_errors("<eval>", &src, &frag.diagnostics));
+            return ExitCode::from(1);
+        }
+        let loaded = match ModuleHost::load_eval("<eval>", &cwd, src.clone(), env) {
+            Ok(l) => l,
+            Err(f) => {
+                eprint!("{}", render_load_failure(&f));
+                return ExitCode::from(1);
+            }
+        };
+        let mut interp = Interpreter::with_host(loaded.host.clone(), loaded.entry, Vec::new())
+            .with_io_prelude();
+        return match interp.eval_fragment(&frag.tree) {
             Ok(Some(v)) if !v.is_unit() => {
                 outln(&show_eval(&v));
                 ExitCode::SUCCESS
@@ -561,38 +776,53 @@ fn cmd_eval(args: &[String]) -> ExitCode {
                 ExitCode::from(e.exit_code())
             }
             Err(RunError::Exit(code)) => ExitCode::from(clamp_exit(code)),
-        }
-    } else if !full.has_errors() {
-        let program = Program::build(&full.tree.root, &src);
-        if program.fns.contains_key("main") {
-            let mut interp = Interpreter::new(
-                Rc::new(program),
-                "<eval>",
-                Rc::from(src.as_str()),
-                Vec::new(),
-            )
-            .with_io_prelude();
-            match interp.run_main() {
-                Ok(()) => return ExitCode::SUCCESS,
-                Err(RunError::Runtime(e)) => {
-                    eprint!("{}", interp.render_error(&e));
-                    return ExitCode::from(e.exit_code());
-                }
-                Err(RunError::Exit(code)) => return ExitCode::from(clamp_exit(code)),
-            }
-        }
-        let diags = &frag.diagnostics;
-        eprint!("{}", render_syntax_errors("<eval>", &src, diags));
-        ExitCode::from(1)
-    } else {
-        let diags = if full.diagnostics.iter().any(|d| d.is_error()) {
-            &full.diagnostics
-        } else {
-            &frag.diagnostics
         };
-        eprint!("{}", render_syntax_errors("<eval>", &src, diags));
-        ExitCode::from(1)
     }
+    if full.has_errors() {
+        eprint!("{}", render_syntax_errors("<eval>", &src, &full.diagnostics));
+        return ExitCode::from(1);
+    }
+    let loaded = match ModuleHost::load_eval("<eval>", &cwd, src.clone(), env) {
+        Ok(l) => l,
+        Err(f) => {
+            eprint!("{}", render_load_failure(&f));
+            return ExitCode::from(1);
+        }
+    };
+    let has_main = loaded.host.borrow().modules[loaded.entry]
+        .prog
+        .fns
+        .contains_key("main");
+    if !has_main {
+        eprintln!("error: no `main` function found in `<eval>`");
+        return ExitCode::from(1);
+    }
+    let mut interp =
+        Interpreter::with_host(loaded.host.clone(), loaded.entry, Vec::new()).with_io_prelude();
+    match interp.run_main() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(RunError::Runtime(e)) => {
+            eprint!("{}", interp.render_error(&e));
+            ExitCode::from(e.exit_code())
+        }
+        Err(RunError::Exit(code)) => ExitCode::from(clamp_exit(code)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// test
+// ---------------------------------------------------------------------------
+
+fn test_help() -> &'static str {
+    "cantle test — run `test \"name\" { ... }` blocks\n\n\
+USAGE\n    \
+    cantle test [file.cnt|dir]\n\n\
+Without an argument the `tests/` directory of the current directory is used, or\n\
+the package entry when the project has no `tests/` directory. A directory is\n\
+searched recursively for `.cnt` files. Each test prints `ok` or `FAILED` with the\n\
+failure message, followed by a `N passed, M failed` summary. Tests of modules\n\
+imported by a file are prefixed with the module name (`json::parses numbers`).\n\
+The exit code is 1 when any test failed or any file could not be loaded.\n"
 }
 
 fn collect_cnt_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -615,7 +845,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     for a in args {
         match a.as_str() {
             "-h" | "--help" => {
-                print!("{}", test_yardim());
+                print!("{}", test_help());
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') => {
@@ -632,15 +862,25 @@ fn cmd_test(args: &[String]) -> ExitCode {
             }
         }
     }
+    let cwd = cwd();
     let target = match target {
         Some(t) => t,
         None => {
             if Path::new("tests").is_dir() {
                 "tests".to_string()
             } else {
-                eprintln!("error: `cantle test` needs a file or directory (no `tests/` directory in the current directory)");
-                eprintln!("usage: cantle test [file.cnt|dir]");
-                return ExitCode::from(2);
+                match project::load_project(&cwd) {
+                    Ok(Some(p)) if p.entry_path().is_file() => p.entry_path().display().to_string(),
+                    Ok(_) => {
+                        eprintln!("error: `cantle test` needs a file or directory (no `tests/` directory and no Cantle.toml entry in the current directory)");
+                        eprintln!("usage: cantle test [file.cnt|dir]");
+                        return ExitCode::from(2);
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return ExitCode::from(2);
+                    }
+                }
             }
         }
     };
@@ -664,32 +904,35 @@ fn cmd_test(args: &[String]) -> ExitCode {
     let mut broken_files = 0usize;
     for f in &files {
         let display = f.display().to_string();
-        let src = match std::fs::read_to_string(f) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: cannot read `{}`: {}", display, e);
+        let env = match env_for_file(f) {
+            Ok(e) => e,
+            Err(msg) => {
+                eprintln!("error: {}", msg);
+                eprintln!("test file {} ... FAILED (load error)", display);
                 broken_files += 1;
                 continue;
             }
         };
-        let parsed = parse(&src, &display);
-        if parsed.has_errors() {
-            eprint!("{}", render_syntax_errors(&display, &src, &parsed.diagnostics));
-            eprintln!("test file {} ... FAILED (syntax errors)", display);
-            broken_files += 1;
-            continue;
-        }
-        let program = Program::build(&parsed.tree.root, &src);
-        let interp = Interpreter::new(
-            Rc::new(program),
-            &display,
-            Rc::from(src.as_str()),
-            Vec::new(),
-        );
-        for w in interp.warnings() {
+        let loaded = match ModuleHost::load(f, env) {
+            Ok(l) => l,
+            Err(fail) => {
+                eprint!("{}", render_load_failure(&fail));
+                match &fail {
+                    LoadFailure::Parse { .. } => {
+                        eprintln!("test file {} ... FAILED (syntax errors)", display)
+                    }
+                    LoadFailure::Module(_) => {
+                        eprintln!("test file {} ... FAILED (load error)", display)
+                    }
+                }
+                broken_files += 1;
+                continue;
+            }
+        };
+        for w in &loaded.warnings {
             eprintln!("warning: {}", w);
         }
-        let outcomes = interp.run_tests();
+        let outcomes = ModuleHost::run_all_tests(&loaded.host);
         for o in outcomes {
             match &o.failure {
                 None => {
@@ -709,7 +952,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     outln("");
     outln(&format!("{} passed, {} failed", passed, failed));
     if broken_files > 0 {
-        eprintln!("{} file(s) failed to parse or could not be read", broken_files);
+        eprintln!("{} file(s) failed to load", broken_files);
     }
     if failed > 0 || broken_files > 0 {
         ExitCode::from(1)
@@ -717,3 +960,702 @@ fn cmd_test(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     }
 }
+
+// ---------------------------------------------------------------------------
+// new / init
+// ---------------------------------------------------------------------------
+
+fn usage_err(msg: &str, usage: &str) -> ExitCode {
+    eprintln!("error: {}", msg);
+    eprintln!("usage: {}", usage);
+    ExitCode::from(2)
+}
+
+fn cmd_new(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle new — create a new Cantle project\n\nUSAGE\n    cantle new <name>\n\nCreates `<name>/` with Cantle.toml, src/main.cnt and tests/main_test.cnt.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle new`", bad), "cantle new <name>");
+    }
+    if args.len() != 1 {
+        return usage_err("`cantle new` needs a package name", "cantle new <name>");
+    }
+    let name = &args[0];
+    if !project::valid_package_name(name) {
+        eprintln!(
+            "error: invalid package name `{}` (use lowercase letters, digits and `_`, starting with a letter)",
+            name
+        );
+        return ExitCode::from(2);
+    }
+    let dir = cwd().join(name);
+    if dir.exists() {
+        eprintln!("error: `{}` already exists", dir.display());
+        return ExitCode::from(1);
+    }
+    if let Err(e) = create_project(&dir, name, &format!("The {} package", name), true) {
+        eprintln!("error: {}", e);
+        return ExitCode::from(1);
+    }
+    println!("Created package `{}` in ./{}", name, name);
+    println!("  Cantle.toml");
+    println!("  src/main.cnt");
+    println!("  tests/main_test.cnt");
+    println!();
+    println!("Next steps:");
+    println!("  cd {}", name);
+    println!("  cantle run");
+    println!("  cantle test");
+    ExitCode::SUCCESS
+}
+
+fn create_project(dir: &Path, name: &str, description: &str, with_tests: bool) -> Result<(), String> {
+    std::fs::create_dir_all(dir.join("src"))
+        .map_err(|e| format!("cannot create `{}`: {}", dir.join("src").display(), e))?;
+    let manifest_path = dir.join(project::MANIFEST_FILE);
+    if !manifest_path.exists() {
+        std::fs::write(&manifest_path, pkg::new_manifest(name, description))
+            .map_err(|e| format!("cannot write `{}`: {}", manifest_path.display(), e))?;
+    }
+    let main_path = dir.join("src").join("main.cnt");
+    if !main_path.exists() {
+        std::fs::write(&main_path, pkg::new_main_source(name))
+            .map_err(|e| format!("cannot write `{}`: {}", main_path.display(), e))?;
+    }
+    if with_tests {
+        std::fs::create_dir_all(dir.join("tests"))
+            .map_err(|e| format!("cannot create `{}`: {}", dir.join("tests").display(), e))?;
+        let test_path = dir.join("tests").join("main_test.cnt");
+        if !test_path.exists() {
+            std::fs::write(&test_path, pkg::new_test_source(name))
+                .map_err(|e| format!("cannot write `{}`: {}", test_path.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_init(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle init — add Cantle.toml to an existing directory\n\nUSAGE\n    cantle init [dir]\n\nUses the directory name as the package name and creates src/main.cnt when\nit is missing.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle init`", bad), "cantle init [dir]");
+    }
+    if args.len() > 1 {
+        return usage_err("`cantle init` takes at most one directory", "cantle init [dir]");
+    }
+    let dir = match args.first() {
+        Some(d) => cwd().join(d),
+        None => cwd(),
+    };
+    if !dir.is_dir() {
+        eprintln!("error: `{}` is not a directory", dir.display());
+        return ExitCode::from(1);
+    }
+    if dir.join(project::MANIFEST_FILE).exists() {
+        eprintln!(
+            "error: `{}` already contains a {}",
+            dir.display(),
+            project::MANIFEST_FILE
+        );
+        return ExitCode::from(1);
+    }
+    let raw = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("package")
+        .to_lowercase();
+    let mut name: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' })
+        .collect();
+    if !name.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+        name = format!("pkg_{}", name);
+    }
+    let desc = format!("The {} package", name);
+    match create_project(&dir, &name, &desc, false) {
+        Ok(()) => {
+            println!("Initialized package `{}` in {}", name, dir.display());
+            println!("  Cantle.toml");
+            println!("  src/main.cnt");
+            println!();
+            println!("Next steps:");
+            println!("  cantle run");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// add / remove / install / update
+// ---------------------------------------------------------------------------
+
+fn print_outcome(o: &pkg::InstallOutcome) {
+    match &o.path {
+        Some(p) => println!(
+            "  {:<9} {} {} ({}, path: {})",
+            o.status, o.name, o.version, o.source, p
+        ),
+        None => {
+            let short = o
+                .checksum
+                .strip_prefix("sha256:")
+                .map(|h| h.chars().take(12).collect::<String>())
+                .unwrap_or_default();
+            if short.is_empty() {
+                println!("  {:<9} {} {} ({})", o.status, o.name, o.version, o.source);
+            } else {
+                println!(
+                    "  {:<9} {} {} ({}, sha256:{})",
+                    o.status, o.name, o.version, o.source, short
+                );
+            }
+        }
+    }
+}
+
+fn cmd_add(args: &[String], registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle add — add a dependency and install it\n\nUSAGE\n    cantle add <name>[@<version>]\n\nWithout a version the newest registry version is used as `^<version>`.\nExamples:\n    cantle add json\n    cantle add json@^1.0.0\n    cantle add text@1.2.0\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle add`", bad), "cantle add <name>[@<version>]");
+    }
+    if args.len() != 1 {
+        return usage_err("`cantle add` needs a package name", "cantle add <name>[@<version>]");
+    }
+    let root = match project_root_or_error() {
+        Ok(r) => r,
+        Err(c) => return c,
+    };
+    let (name, requested) = match args[0].split_once('@') {
+        Some((n, v)) => (n.to_string(), Some(v.to_string())),
+        None => (args[0].clone(), None),
+    };
+    if !project::valid_package_name(&name) {
+        eprintln!(
+            "error: invalid package name `{}` (use lowercase letters, digits and `_`, starting with a letter)",
+            name
+        );
+        return ExitCode::from(2);
+    }
+    let reg = pkg::resolve_registry(registry);
+    let index = match pkg::Index::load(&reg) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let req = match requested {
+        Some(r) => r,
+        None => match index.latest(&name) {
+            Some(e) => format!("^{}", e.version),
+            None => {
+                eprintln!(
+                    "error: package `{}` was not found in the registry `{}`",
+                    name,
+                    reg.describe()
+                );
+                return ExitCode::from(1);
+            }
+        },
+    };
+    if index.find(&name, &req).is_none() {
+        if index.versions(&name).is_empty() {
+            eprintln!(
+                "error: package `{}` was not found in the registry `{}`",
+                name,
+                reg.describe()
+            );
+        } else {
+            eprintln!(
+                "error: no version of `{}` matches `{}` in the registry `{}` (available: {})",
+                name,
+                req,
+                reg.describe(),
+                index
+                    .versions(&name)
+                    .iter()
+                    .map(|e| e.version.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        return ExitCode::from(1);
+    }
+    if let Err(e) = pkg::add_dependency(&root, &name, DepSpec::Registry(req.clone())) {
+        eprintln!("error: {}", e);
+        return ExitCode::from(1);
+    }
+    println!("Added `{}` {} to Cantle.toml", name, req);
+    let mut proj = match Project::load(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    match pkg::install(&mut proj, &reg, Some(&name), false) {
+        Ok(outcomes) => {
+            for o in &outcomes {
+                print_outcome(o);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: added `{}` to Cantle.toml but installation failed: {}", name, e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_remove(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle remove — remove a dependency\n\nUSAGE\n    cantle remove <name>\n\nRemoves the dependency from Cantle.toml and Cantle.lock. Cached packages stay\nin the package cache.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle remove`", bad), "cantle remove <name>");
+    }
+    if args.len() != 1 {
+        return usage_err("`cantle remove` needs a package name", "cantle remove <name>");
+    }
+    let root = match project_root_or_error() {
+        Ok(r) => r,
+        Err(c) => return c,
+    };
+    match pkg::remove_dependency(&root, &args[0]) {
+        Ok(true) => {
+            println!("Removed `{}` from Cantle.toml and Cantle.lock", args[0]);
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            eprintln!("error: `{}` is not a dependency of this project", args[0]);
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_install(args: &[String], registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle install — install the dependencies listed in Cantle.toml\n\nUSAGE\n    cantle install\n\nRegistry packages are downloaded into $CANTLE_HOME/packages/<name>/<version>\n(default ~/.cantle) and verified against the checksum in the registry index.\nResolved versions are written to Cantle.lock.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle install`", bad), "cantle install");
+    }
+    if !args.is_empty() {
+        return usage_err("`cantle install` takes no arguments", "cantle install");
+    }
+    let root = match project_root_or_error() {
+        Ok(r) => r,
+        Err(c) => return c,
+    };
+    let mut proj = match Project::load(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let reg = pkg::resolve_registry(registry);
+    match pkg::install(&mut proj, &reg, None, false) {
+        Ok(outcomes) => {
+            if outcomes.is_empty() {
+                println!("No dependencies to install");
+            } else {
+                for o in &outcomes {
+                    print_outcome(o);
+                }
+                println!("Wrote {}", proj.lock_path().display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cmd_update(args: &[String], registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle update — update dependencies to the newest matching versions\n\nUSAGE\n    cantle update [name]\n\nRe-resolves registry dependencies against the registry index (ignoring the\nversions recorded in Cantle.lock), installs the new versions and rewrites\nCantle.lock. Path dependencies are always re-linked.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle update`", bad), "cantle update [name]");
+    }
+    if args.len() > 1 {
+        return usage_err("`cantle update` takes at most one package name", "cantle update [name]");
+    }
+    let root = match project_root_or_error() {
+        Ok(r) => r,
+        Err(c) => return c,
+    };
+    let mut proj = match Project::load(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let reg = pkg::resolve_registry(registry);
+    let only = args.first().map(|s| s.as_str());
+    let before = proj.lock.clone();
+    match pkg::install(&mut proj, &reg, only, true) {
+        Ok(outcomes) => {
+            if outcomes.is_empty() {
+                println!("No dependencies to update");
+            } else {
+                for o in &outcomes {
+                    let prev = before.as_ref().and_then(|l| l.get(&o.name)).map(|p| p.version.clone());
+                    match prev {
+                        Some(v) if v != o.version => {
+                            println!("  updated   {} {} -> {}", o.name, v, o.version)
+                        }
+                        _ => print_outcome(o),
+                    }
+                }
+                println!("Wrote {}", proj.lock_path().display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// list / search / info / publish
+// ---------------------------------------------------------------------------
+
+fn cmd_list(args: &[String], json: bool) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle list — list the project's dependencies\n\nUSAGE\n    cantle list [--json]\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle list`", bad), "cantle list");
+    }
+    let root = match project_root_or_error() {
+        Ok(r) => r,
+        Err(c) => return c,
+    };
+    let proj = match Project::load(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    if json {
+        let mut items = Vec::new();
+        for (name, spec) in &proj.manifest.dependencies {
+            let locked = proj.lock.as_ref().and_then(|l| l.get(name));
+            let (source, version, installed) = match spec {
+                DepSpec::Path(rel) => {
+                    let dir = project::normalize_path(&root.join(rel));
+                    (
+                        "path".to_string(),
+                        locked.map(|p| p.version.clone()).unwrap_or_default(),
+                        dir.join(project::MANIFEST_FILE).is_file(),
+                    )
+                }
+                DepSpec::Registry(_) => {
+                    let v = locked.map(|p| p.version.clone()).unwrap_or_default();
+                    let installed = !v.is_empty()
+                        && project::package_cache_dir(name, &v)
+                            .join(project::MANIFEST_FILE)
+                            .is_file();
+                    ("registry".to_string(), v, installed)
+                }
+            };
+            items.push(json::Json::Obj(vec![
+                ("name".into(), json::Json::Str(name.clone())),
+                ("requirement".into(), json::Json::Str(spec.describe())),
+                ("locked".into(), json::Json::Str(version)),
+                ("source".into(), json::Json::Str(source)),
+                ("installed".into(), json::Json::Bool(installed)),
+            ]));
+        }
+        let doc = json::Json::Obj(vec![
+            ("package".into(), json::Json::Str(proj.manifest.name.clone())),
+            ("version".into(), json::Json::Str(proj.manifest.version.clone())),
+            ("dependencies".into(), json::Json::Arr(items)),
+        ]);
+        println!("{}", doc.render());
+        return ExitCode::SUCCESS;
+    }
+    if proj.manifest.dependencies.is_empty() {
+        println!("No dependencies in {}", project::MANIFEST_FILE);
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "dependencies of `{}` {}:",
+        proj.manifest.name, proj.manifest.version
+    );
+    for (name, spec) in &proj.manifest.dependencies {
+        let locked = proj.lock.as_ref().and_then(|l| l.get(name));
+        match spec {
+            DepSpec::Path(rel) => {
+                let dir = project::normalize_path(&root.join(rel));
+                let ok = dir.join(project::MANIFEST_FILE).is_file();
+                println!(
+                    "  {:<10} {:<14} {} (path: {})",
+                    name,
+                    format!("path:{}", rel),
+                    locked.map(|p| p.version.clone()).unwrap_or_else(|| "-".into()),
+                    if ok { "linked" } else { "missing" }
+                );
+            }
+            DepSpec::Registry(req) => {
+                let v = locked.map(|p| p.version.clone());
+                let installed = v
+                    .as_ref()
+                    .map(|v| {
+                        project::package_cache_dir(name, v)
+                            .join(project::MANIFEST_FILE)
+                            .is_file()
+                    })
+                    .unwrap_or(false);
+                println!(
+                    "  {:<10} {:<14} {} ({})",
+                    name,
+                    req,
+                    v.as_deref().unwrap_or("-"),
+                    if v.is_none() {
+                        "not locked"
+                    } else if installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    }
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_search(args: &[String], json: bool, registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle search — search the package registry\n\nUSAGE\n    cantle search [query]\n\nMatches package names, descriptions and tags (case-insensitive).\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle search`", bad), "cantle search [query]");
+    }
+    if args.len() > 1 {
+        return usage_err("`cantle search` takes at most one query", "cantle search [query]");
+    }
+    let query = args.first().map(|s| s.as_str()).unwrap_or("");
+    let reg = pkg::resolve_registry(registry);
+    let index = match pkg::Index::load(&reg) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let results = pkg::search(&index, query);
+    if json {
+        let items = results
+            .iter()
+            .map(|e| {
+                json::Json::Obj(vec![
+                    ("name".into(), json::Json::Str(e.name.clone())),
+                    ("version".into(), json::Json::Str(e.version.clone())),
+                    ("description".into(), json::Json::Str(e.description.clone())),
+                    (
+                        "tags".into(),
+                        json::Json::Arr(e.tags.iter().map(|t| json::Json::Str(t.clone())).collect()),
+                    ),
+                ])
+            })
+            .collect();
+        let doc = json::Json::Obj(vec![
+            ("registry".into(), json::Json::Str(reg.describe())),
+            ("query".into(), json::Json::Str(query.to_string())),
+            ("packages".into(), json::Json::Arr(items)),
+        ]);
+        println!("{}", doc.render());
+        return ExitCode::SUCCESS;
+    }
+    if results.is_empty() {
+        println!("No packages match `{}` in {}", query, reg.describe());
+        return ExitCode::SUCCESS;
+    }
+    println!("{:<12} {:<8} {}", "NAME", "VERSION", "DESCRIPTION");
+    for e in &results {
+        println!("{:<12} {:<8} {}", e.name, e.version, e.description);
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_info(args: &[String], json: bool, registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle info — show registry information about a package\n\nUSAGE\n    cantle info <name>\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle info`", bad), "cantle info <name>");
+    }
+    if args.len() != 1 {
+        return usage_err("`cantle info` needs a package name", "cantle info <name>");
+    }
+    let name = &args[0];
+    let reg = pkg::resolve_registry(registry);
+    let index = match pkg::Index::load(&reg) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let versions = index.versions(name);
+    if versions.is_empty() {
+        eprintln!(
+            "error: package `{}` was not found in the registry `{}`",
+            name,
+            reg.describe()
+        );
+        return ExitCode::from(1);
+    }
+    let latest = versions[0].clone();
+    // Project status, when run inside a project that depends on the package.
+    let status = project::find_project_root(&cwd())
+        .and_then(|root| Project::load(&root).ok())
+        .and_then(|p| {
+            p.manifest.dependencies.get(name).cloned().map(|spec| {
+                let locked = p.lock.as_ref().and_then(|l| l.get(name)).cloned();
+                (spec, locked)
+            })
+        });
+    if json {
+        let doc = json::Json::Obj(vec![
+            ("name".into(), json::Json::Str(latest.name.clone())),
+            ("description".into(), json::Json::Str(latest.description.clone())),
+            (
+                "tags".into(),
+                json::Json::Arr(latest.tags.iter().map(|t| json::Json::Str(t.clone())).collect()),
+            ),
+            ("latest".into(), json::Json::Str(latest.version.clone())),
+            (
+                "versions".into(),
+                json::Json::Arr(versions.iter().map(|v| json::Json::Str(v.version.clone())).collect()),
+            ),
+            ("registry".into(), json::Json::Str(reg.describe())),
+            ("checksum".into(), json::Json::Str(latest.checksum.clone())),
+            (
+                "files".into(),
+                json::Json::Arr(latest.files.iter().map(|f| json::Json::Str(f.clone())).collect()),
+            ),
+        ]);
+        println!("{}", doc.render());
+        return ExitCode::SUCCESS;
+    }
+    println!("{} {}", latest.name, latest.version);
+    if !latest.description.is_empty() {
+        println!("  {}", latest.description);
+    }
+    if !latest.tags.is_empty() {
+        println!("  tags: {}", latest.tags.join(", "));
+    }
+    println!(
+        "  versions: {}",
+        versions
+            .iter()
+            .map(|v| v.version.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!("  registry: {}", reg.describe());
+    if !latest.checksum.is_empty() {
+        println!("  checksum: {}", latest.checksum);
+    }
+    if let Some((spec, locked)) = status {
+        match (&spec, &locked) {
+            (DepSpec::Path(rel), _) => println!("  this project: path dependency `{}`", rel),
+            (DepSpec::Registry(req), Some(l)) => {
+                let installed = project::package_cache_dir(name, &l.version)
+                    .join(project::MANIFEST_FILE)
+                    .is_file();
+                println!(
+                    "  this project: requires `{}`, locked to {} ({})",
+                    req,
+                    l.version,
+                    if installed { "installed" } else { "not installed" }
+                );
+            }
+            (DepSpec::Registry(req), None) => {
+                println!("  this project: requires `{}` (not locked; run `cantle install`)", req)
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_publish(args: &[String], registry: Option<&str>) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("cantle publish — validate a package and register it in the registry index\n\nUSAGE\n    cantle publish [dir]\n\nChecks Cantle.toml, the entry file and the file list, computes the package\nchecksum and updates `index.json` when the package lives inside a local registry\ndirectory. For a remote registry the index entry is printed so it can be added\nto the repository's `packages/index.json`.\n");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(bad) = args.iter().find(|a| a.starts_with('-')) {
+        return usage_err(&format!("unknown option `{}` for `cantle publish`", bad), "cantle publish [dir]");
+    }
+    if args.len() > 1 {
+        return usage_err("`cantle publish` takes at most one directory", "cantle publish [dir]");
+    }
+    let dir = match args.first() {
+        Some(d) => cwd().join(d),
+        None => cwd(),
+    };
+    let reg = pkg::resolve_registry(registry);
+    match pkg::publish(&dir, &reg) {
+        Ok(outcome) => {
+            let e = &outcome.entry;
+            match &outcome.index_path {
+                Some(index_path) => {
+                    println!("Published {} {} to the registry `{}`", e.name, e.version, outcome.registry);
+                    println!("  checksum: {}", e.checksum);
+                    println!("  files: {}", e.files.len());
+                    println!("  updated: {}", index_path.display());
+                }
+                None => {
+                    println!("Package {} {} is ready for the registry `{}`", e.name, e.version, outcome.registry);
+                    println!("  checksum: {}", e.checksum);
+                    println!("  files: {}", e.files.len());
+                    println!();
+                    println!("Copy the package directory to `packages/{}` and add this entry to `packages/index.json`:", e.name);
+                    println!("{}", e.to_json().render());
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+// Keep the `Lock` and `Manifest` imports used by helper functions above even
+// when the code paths that touch them change.
+#[allow(dead_code)]
+fn _type_anchors(_: Option<Lock>, _: Option<Manifest>) {}

@@ -1,0 +1,7 @@
+[package]
+name = "term"
+version = "1.0.0"
+entry = "src/term.cnt"
+description = "Terminal text styling: ANSI colors, boxes, tables, progress bars and width helpers"
+license = "MIT"
+authors = ["Cantle contributors"]

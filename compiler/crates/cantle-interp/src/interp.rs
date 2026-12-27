@@ -15,6 +15,7 @@ use cantle_parser::{Element, Node, NodeKind, Tree};
 use crate::builtins::{builtin_const, is_builtin_fn, prelude_builtin};
 use crate::error::{EvalResult, RtError, RunError, Signal};
 use crate::format::format_with_spec;
+use crate::modules::{Imported, ModuleCtx, ModuleHost};
 use crate::program::{
     first_ident_token, first_node, first_token, is_type_node, node_after_token, parse_fn_def,
     plain_single_path,
@@ -25,6 +26,13 @@ use crate::value::*;
 /// Maximum number of nested Cantle function calls. Deeper recursion is
 /// reported as a runtime error instead of exhausting the host stack.
 pub const MAX_CALL_DEPTH: usize = 1000;
+/// Result of walking an import path through module exports.
+enum Walked {
+    /// The path resolved to an imported item.
+    Item(Imported),
+    /// A member access on an imported type (`mod.Point.new`, `Color.Red`).
+    Member(usize, Rc<str>, Rc<str>),
+}
 /// A place expression: something assignable or passable as `inout`.
 #[derive(Clone, Debug)]
 pub enum Place {
@@ -475,14 +483,21 @@ enum Callee {
     User {
         def: Rc<FnDef>,
         self_type: Option<Rc<str>>,
+        /// Module that defines the function.
+        module: usize,
     },
     Closure(Rc<ClosureVal>),
     Builtin(Rc<str>),
     Variant {
         enum_name: Rc<str>,
         variant: Rc<str>,
+        /// Module that defines the enum.
+        module: usize,
     },
-    Struct(Rc<StructDef>),
+    Struct {
+        def: Rc<StructDef>,
+        module: usize,
+    },
 }
 
 /// Result of a built-in method call: the returned value and, for mutating
@@ -512,9 +527,15 @@ pub struct Interpreter {
     prelude_io: bool,
     consts_ready: bool,
     line_index: LineIndex,
+    /// Module graph when the program is loaded from files (`cantle run`,
+    /// `cantle test`, `cantle eval`). `None` for single-file embedding.
+    pub host: Option<Rc<RefCell<ModuleHost>>>,
+    /// Id of the module whose context is active in this interpreter.
+    pub current_module: usize,
 }
 
 impl Interpreter {
+    /// Creates an interpreter for a single-file program (no module graph).
     pub fn new(
         prog: Rc<Program>,
         file: &str,
@@ -534,7 +555,84 @@ impl Interpreter {
             prelude_io: false,
             consts_ready: false,
             line_index,
+            host: None,
+            current_module: 0,
         }
+    }
+
+    /// Creates an interpreter that runs module `module` of a loaded program.
+    pub fn with_host(
+        host: Rc<RefCell<ModuleHost>>,
+        module: usize,
+        args: Vec<String>,
+    ) -> Interpreter {
+        let (prog, source, file, globals, consts_ready, line_index) = {
+            let mut h = host.borrow_mut();
+            let md = &mut h.modules[module];
+            let prog = md.prog.clone();
+            match md.ctx.take() {
+                Some(c) => (prog, c.source, c.file, c.globals, c.consts_ready, c.line_index),
+                None => (
+                    prog,
+                    md.source.clone(),
+                    md.file.clone(),
+                    HashMap::new(),
+                    false,
+                    LineIndex::new(&md.source),
+                ),
+            }
+        };
+        Interpreter {
+            prog,
+            source,
+            file,
+            args,
+            scopes: Vec::new(),
+            globals,
+            current_self_type: Vec::new(),
+            fn_depth: 0,
+            prelude_io: false,
+            consts_ready,
+            line_index,
+            host: Some(host),
+            current_module: module,
+        }
+    }
+
+    /// Makes module `target` the active module and returns the previous one.
+    ///
+    /// The active module's state lives in `self`; every other module keeps its
+    /// state in the shared [`ModuleHost`], so switching is a cheap swap.
+    pub(crate) fn switch_module(&mut self, target: usize) -> usize {
+        let prev = self.current_module;
+        if prev == target {
+            return prev;
+        }
+        let Some(host) = self.host.clone() else {
+            return prev;
+        };
+        let mut h = host.borrow_mut();
+        let cur = ModuleCtx {
+            source: self.source.clone(),
+            file: std::mem::take(&mut self.file),
+            line_index: std::mem::replace(&mut self.line_index, LineIndex::new("")),
+            globals: std::mem::take(&mut self.globals),
+            consts_ready: std::mem::replace(&mut self.consts_ready, false),
+        };
+        h.modules[prev].ctx = Some(cur);
+        let tgt_prog = h.modules[target].prog.clone();
+        let tgt = h.modules[target]
+            .ctx
+            .take()
+            .expect("module context is already active");
+        self.prog = tgt_prog;
+        self.source = tgt.source;
+        self.file = tgt.file;
+        self.line_index = tgt.line_index;
+        self.globals = tgt.globals;
+        self.consts_ready = tgt.consts_ready;
+        self.current_module = target;
+        prev
     }
 
     /// Makes `print` and `println` available without an import (used by `eval`).
@@ -555,23 +653,22 @@ impl Interpreter {
             None => out.push_str(&format!("{}: {}\n", err.label(), err.message)),
         }
         if let Some(span) = err.span {
-            let (line, col) = self.line_index.line_col(&self.source, span.start);
-            out.push_str(&format!("  --> {}:{}:{}\n", self.file, line, col));
-            let text = self.line_index.line_text(&self.source, line - 1);
+            let (file, source, line_index) = self.error_context(err);
+            let (line, col) = line_index.line_col(&source, span.start);
+            out.push_str(&format!("  --> {}:{}:{}\n", file, line, col));
+            let text = line_index.line_text(&source, line - 1);
             let line_str = line.to_string();
             let pad = " ".repeat(line_str.len());
             out.push_str(&format!("{} |\n", pad));
             out.push_str(&format!("{} | {}\n", line_str, text));
-            let start_col = self
-                .line_index
-                .line_col(&self.source, self.line_index.line_start(line - 1))
+            let start_col = line_index
+                .line_col(&source, line_index.line_start(line - 1))
                 .1;
             let caret_col = col.saturating_sub(start_col);
             let width = {
-                let (_, end_col) = self
-                    .line_index
-                    .line_col(&self.source, span.end.min(self.source.len()));
-                let end_line = self.line_index.line_of(span.end.min(self.source.len()));
+                let end = span.end.min(source.len());
+                let (_, end_col) = line_index.line_col(&source, end);
+                let end_line = line_index.line_of(end);
                 if end_line == line - 1 && end_col > col {
                     end_col - col
                 } else {
@@ -589,6 +686,22 @@ impl Interpreter {
         out
     }
 
+    /// File name, source text and line index a diagnostic refers to. Errors
+    /// raised in another module carry that module's id.
+    fn error_context(&self, err: &RtError) -> (String, Rc<str>, LineIndex) {
+        if let (Some(m), Some(host)) = (err.module, &self.host) {
+            let h = host.borrow();
+            if let Some(md) = h.modules.get(m) {
+                return (md.file.clone(), md.source.clone(), LineIndex::new(&md.source));
+            }
+        }
+        (
+            self.file.clone(),
+            self.source.clone(),
+            LineIndex::new(&self.source),
+        )
+    }
+
     /// Evaluates all `const` items once.
     pub fn init_consts(&mut self) -> Result<(), RtError> {
         if self.consts_ready {
@@ -602,7 +715,9 @@ impl Interpreter {
                 Ok(v) => v,
                 Err(sig) => {
                     self.scopes = saved_scopes;
-                    return Err(sig.into_runtime_error());
+                    let mut e = sig.into_runtime_error();
+                    e.tag_module(self.current_module);
+                    return Err(e);
                 }
             };
             self.scopes = saved_scopes;
@@ -629,13 +744,14 @@ impl Interpreter {
                 Some(main.span),
             )));
         }
-        match self.call_user_fn_values(&main, None, None, Vec::new(), main.span) {
+        let module = self.current_module;
+        match self.call_user_fn_values(&main, None, module, None, Vec::new(), main.span) {
             Ok(_) => Ok(()),
             Err(sig) => Err(RunError::from_signal(sig)),
         }
     }
 
-    /// Runs all `test` blocks in isolated interpreter states.
+    /// Runs all `test` blocks of the active module in isolated interpreter states.
     pub fn run_tests(&self) -> Vec<TestOutcome> {
         let mut out = Vec::new();
         for tb in &self.prog.tests {
@@ -644,14 +760,9 @@ impl Interpreter {
         out
     }
 
-    fn run_one_test(&self, tb: &TestBlock) -> TestOutcome {
-        let mut interp = Interpreter::new(
-            self.prog.clone(),
-            &self.file,
-            self.source.clone(),
-            self.args.clone(),
-        );
-        interp.prelude_io = self.prelude_io;
+    /// Runs one `test` block in a fresh interpreter state for the same module.
+    pub(crate) fn run_one_test(&self, tb: &TestBlock) -> TestOutcome {
+        let mut interp = self.fresh_same_module();
         let result = (|| -> Result<(), RtError> {
             interp.init_consts()?;
             match interp.eval_block(&tb.block) {
@@ -665,17 +776,13 @@ impl Interpreter {
         })();
         let failure = match result {
             Ok(()) => None,
-            Err(e) => {
-                let (line, col) = match e.span {
-                    Some(sp) => {
-                        let (l, c) = interp.line_index.line_col(&interp.source, sp.start);
-                        (Some(l), Some(c))
-                    }
-                    None => (None, None),
-                };
+            Err(mut e) => {
+                e.tag_module(interp.current_module);
+                let (file, source, line_index) = interp.error_context(&e);
                 let mut msg = e.message.clone();
-                if let (Some(l), Some(c)) = (line, col) {
-                    msg = format!("{} ({}:{}:{})", msg, self.file, l, c);
+                if let Some(sp) = e.span {
+                    let (l, c) = line_index.line_col(&source, sp.start);
+                    msg = format!("{} ({}:{}:{})", msg, file, l, c);
                 }
                 Some(msg)
             }
@@ -683,6 +790,25 @@ impl Interpreter {
         TestOutcome {
             name: tb.name.clone(),
             failure,
+        }
+    }
+
+    /// A fresh interpreter for the active module (used to isolate tests).
+    fn fresh_same_module(&self) -> Interpreter {
+        Interpreter {
+            prog: self.prog.clone(),
+            source: self.source.clone(),
+            file: self.file.clone(),
+            args: self.args.clone(),
+            scopes: Vec::new(),
+            globals: HashMap::new(),
+            current_self_type: Vec::new(),
+            fn_depth: 0,
+            prelude_io: self.prelude_io,
+            consts_ready: false,
+            line_index: LineIndex::new(&self.source),
+            host: self.host.clone(),
+            current_module: self.current_module,
         }
     }
 
@@ -708,6 +834,64 @@ impl Interpreter {
         })();
         self.scopes.pop();
         result.map_err(RunError::from_signal)
+    }
+
+    /// Evaluates a REPL line: like [`Interpreter::eval_fragment`], but `let`
+    /// and `var` bindings stay alive for the following lines.
+    pub fn eval_repl(&mut self, tree: &Tree, src: &str) -> Result<Option<Value>, RunError> {
+        self.init_consts().map_err(RunError::Runtime)?;
+        if self.scopes.is_empty() {
+            self.scopes.push(Vec::new());
+        }
+        let saved_source = std::mem::replace(&mut self.source, Rc::from(src));
+        let saved_index = std::mem::replace(&mut self.line_index, LineIndex::new(src));
+        let result = (|| -> Result<Option<Value>, Signal> {
+            let stmts: Vec<&Node> = tree.root.children.iter().filter_map(|e| e.as_node()).collect();
+            let mut last_value = None;
+            for (i, st) in stmts.iter().enumerate() {
+                let is_last = i + 1 == stmts.len();
+                if is_last && st.kind == NodeKind::ExprStmt {
+                    let expr = first_node(st)
+                        .ok_or_else(|| Signal::error("empty expression statement", Some(st.span)))?;
+                    last_value = Some(self.eval_expr(expr)?);
+                } else {
+                    self.eval_stmt(st)?;
+                }
+            }
+            Ok(last_value)
+        })();
+        match result {
+            Ok(v) => {
+                self.source = saved_source;
+                self.line_index = saved_index;
+                Ok(v)
+            }
+            // Keep the text that was just evaluated so the caller can render
+            // the error with the line the user typed it on.
+            Err(sig) => Err(RunError::from_signal(sig)),
+        }
+    }
+
+    /// Refreshes the indexed program and the source text after the REPL
+    /// added new items (`fn`, `struct`, `enum`, `impl`, `const`, ...) to the
+    /// active module with [`ModuleHost::repl_add_items`].
+    pub fn repl_reload_program(&mut self) {
+        let host = self.host.clone();
+        let Some(host) = host else {
+            return;
+        };
+        let (prog, source, line_index) = {
+            let h = host.borrow();
+            let md = &h.modules[self.current_module];
+            (md.prog.clone(), md.source.clone(), md.line_index.clone())
+        };
+        if prog.consts.len() > self.prog.consts.len() {
+            // New constants must be evaluated before the next expression.
+            self.consts_ready = false;
+        }
+        self.prog = prog;
+        self.source = source;
+        self.line_index = line_index;
     }
 
     // ------------------------------------------------------------------
@@ -1223,6 +1407,8 @@ impl Interpreter {
                     body: Rc::new(body.clone()),
                     captured: self.scopes.clone(),
                     span: node.span,
+                    module: self.current_module,
+                    source: self.source.clone(),
                 })))
             }
             NodeKind::ExprReturn => {
@@ -1617,25 +1803,17 @@ impl Interpreter {
                     Some(segs)
                 }
             }
-            NodeKind::ExprField => {
+            NodeKind::ExprField | NodeKind::ExprPathAccess => {
                 let base = first_node(node)?;
                 let mut segs = self.flatten_path(base)?;
+                // A member name may be spelled like a keyword: `std.env.var` is
+                // the standard library's environment lookup, and fields such as
+                // `.type` or `.in` are legal names in path position.
                 let name = node
                     .children
                     .iter()
                     .filter_map(|e| e.as_token())
-                    .find(|t| t.kind == TokenKind::Ident)?;
-                segs.push(name.text(&src).to_string());
-                Some(segs)
-            }
-            NodeKind::ExprPathAccess => {
-                let base = first_node(node)?;
-                let mut segs = self.flatten_path(base)?;
-                let name = node
-                    .children
-                    .iter()
-                    .filter_map(|e| e.as_token())
-                    .find(|t| t.kind == TokenKind::Ident)?;
+                    .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())?;
                 segs.push(name.text(&src).to_string());
                 Some(segs)
             }
@@ -1689,6 +1867,26 @@ impl Interpreter {
                 span,
             ));
         }
+        // Names imported from other modules (`use json`, `use json.parse`,
+        // `use ./helpers.clean`).
+        if self.host.is_some()
+            && !self.prog.structs.contains_key(&first)
+            && !self.prog.enums.contains_key(&first)
+        {
+            if let Some(target) = self.imported(&first) {
+                let display = segs.join(".");
+                if segs.len() == 1 {
+                    return self.imported_to_value(target, &display, span);
+                }
+                let rest = segs[1..].to_vec();
+                return match self.walk_import(target, &rest, span)? {
+                    Walked::Item(t) => self.imported_to_value(t, &display, span),
+                    Walked::Member(m, t, member) => {
+                        self.imported_type_member_value(m, &t, &member, span)
+                    }
+                };
+            }
+        }
         if segs.len() == 1 {
             let name = &segs[0];
             if let Some(def) = self.prog.fns.get(name) {
@@ -1696,6 +1894,7 @@ impl Interpreter {
                 return Ok(Value::Fn(Rc::new(FnVal {
                     name: Rc::from(name.as_str()),
                     self_type: None,
+                    module: self.current_module,
                 })));
             }
             if let Some(v) = self.variant_value_checked(name, None, span)? {
@@ -1716,8 +1915,10 @@ impl Interpreter {
                     span,
                 ));
             }
-            if let Some(v) = self.resolve_use_name(name, span)? {
-                return Ok(v);
+            if self.host.is_none() {
+                if let Some(v) = self.resolve_use_name(name, span)? {
+                    return Ok(v);
+                }
             }
             if let Some(b) = prelude_builtin(name) {
                 return Ok(Value::Builtin(Rc::from(b)));
@@ -1748,9 +1949,10 @@ impl Interpreter {
                     .unwrap_or(false)
                 {
                     return Ok(Value::Fn(Rc::new(FnVal {
-                        name: Rc::from(b.as_str()),
-                        self_type: Some(Rc::from(a.as_str())),
-                    })));
+                    name: Rc::from(b.as_str()),
+                    self_type: Some(Rc::from(a.as_str())),
+                    module: self.current_module,
+                })));
                 }
                 return Err(Signal::error(
                     format!(
@@ -1769,9 +1971,10 @@ impl Interpreter {
                     .unwrap_or(false)
                 {
                     return Ok(Value::Fn(Rc::new(FnVal {
-                        name: Rc::from(b.as_str()),
-                        self_type: Some(Rc::from(a.as_str())),
-                    })));
+                    name: Rc::from(b.as_str()),
+                    self_type: Some(Rc::from(a.as_str())),
+                    module: self.current_module,
+                })));
                 }
                 return Err(Signal::error(
                     format!("type `{}` has no associated function `{}`", a, b),
@@ -1818,9 +2021,10 @@ impl Interpreter {
             if let Some(last) = u.path.last() {
                 if self.prog.fns.contains_key(last) {
                     return Ok(Some(Value::Fn(Rc::new(FnVal {
-                        name: Rc::from(last.as_str()),
-                        self_type: None,
-                    }))));
+                    name: Rc::from(last.as_str()),
+                    self_type: None,
+                    module: self.current_module,
+                }))));
                 }
             }
             return Err(Signal::error(
@@ -1829,6 +2033,425 @@ impl Interpreter {
             ));
         }
         Ok(None)
+    }
+
+    // ------------------------------------------------------------------
+    // Module support
+    // ------------------------------------------------------------------
+
+    /// Looks up `name` in the import table of the active module.
+    /// Source text of module `m` (the active module's own source when `m` is
+    /// the active one).
+    pub(crate) fn module_source(&self, m: usize) -> Rc<str> {
+        if m == self.current_module {
+            return self.source.clone();
+        }
+        if let Some(host) = &self.host {
+            let h = host.borrow();
+            if let Some(md) = h.modules.get(m) {
+                return md.source.clone();
+            }
+        }
+        self.source.clone()
+    }
+
+    /// Runs `f` with `src` as the active source text (for reading names out of
+    /// another module's syntax tree).
+    fn with_source<R>(&mut self, src: Rc<str>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = std::mem::replace(&mut self.source, src);
+        let r = f(self);
+        self.source = saved;
+        r
+    }
+
+    pub(crate) fn imported(&self, name: &str) -> Option<Imported> {
+        let host = self.host.as_ref()?;
+        let h = host.borrow();
+        h.modules[self.current_module].imports.get(name).cloned()
+    }
+
+    /// Runs `f` on the indexed program of module `m`.
+    fn with_module_prog<R>(&self, m: usize, f: impl FnOnce(&Program) -> R) -> Option<R> {
+        match &self.host {
+            Some(host) => {
+                let h = host.borrow();
+                h.modules.get(m).map(|md| f(&md.prog))
+            }
+            None => Some(f(&self.prog)),
+        }
+    }
+
+    fn module_has_enum(&self, m: usize, name: &str) -> bool {
+        self.with_module_prog(m, |p| p.enums.contains_key(name))
+            .unwrap_or(false)
+    }
+
+    fn module_has_struct(&self, m: usize, name: &str) -> bool {
+        self.with_module_prog(m, |p| p.structs.contains_key(name))
+            .unwrap_or(false)
+    }
+
+    fn module_fn(&self, m: usize, name: &str) -> Option<Rc<FnDef>> {
+        self.with_module_prog(m, |p| p.fns.get(name).cloned()).flatten()
+    }
+
+    fn module_struct(&self, m: usize, name: &str) -> Option<Rc<StructDef>> {
+        self.with_module_prog(m, |p| p.structs.get(name).cloned()).flatten()
+    }
+
+    fn module_assoc(&self, m: usize, type_name: &str, name: &str) -> Option<Rc<FnDef>> {
+        self.with_module_prog(m, |p| {
+            p.assoc.get(type_name).and_then(|mm| mm.get(name)).cloned()
+        })
+        .flatten()
+    }
+
+    /// Walks `segs` through module exports, starting at an imported target.
+    fn walk_import(
+        &mut self,
+        mut target: Imported,
+        segs: &[String],
+        span: Option<Span>,
+    ) -> Result<Walked, Signal> {
+        for (i, seg) in segs.iter().enumerate() {
+            match target.clone() {
+                Imported::Module(m) => {
+                    let found = {
+                        let host = self.host.as_ref().expect("module host");
+                        let h = host.borrow();
+                        h.modules[m].exports.get(seg).cloned()
+                    };
+                    match found {
+                        Some(t) => target = t,
+                        None => {
+                            let mname = {
+                                let host = self.host.as_ref().expect("module host");
+                                let h = host.borrow();
+                                h.modules[m].name.clone()
+                            };
+                            let mut msg =
+                                format!("module `{}` has no public item `{}`", mname, seg);
+                            let is_private = self
+                                .with_module_prog(m, |p| {
+                                    (p.fns.contains_key(seg) && !p.pub_fns.contains(seg))
+                                        || (p.structs.contains_key(seg)
+                                            && !p.pub_structs.contains(seg))
+                                        || (p.enums.contains_key(seg)
+                                            && !p.pub_enums.contains(seg))
+                                        || (p.consts
+                                            .iter()
+                                            .any(|(n, _, _)| &**n == seg.as_str())
+                                            && !p.pub_consts.contains(seg))
+                                })
+                                .unwrap_or(false);
+                            if is_private {
+                                msg = format!(
+                                    "`{}` is private in module `{}`; declare it with `pub` to export it",
+                                    seg, mname
+                                );
+                            }
+                            return Err(Signal::error(msg, span));
+                        }
+                    }
+                }
+                Imported::Type(m, t) => {
+                    if i + 1 == segs.len() {
+                        return Ok(Walked::Member(m, t, Rc::from(seg.as_str())));
+                    }
+                    return Err(Signal::error(
+                        format!(
+                            "cannot look up `{}` on type `{}`; only one member may follow a type",
+                            segs[i + 1..].join("."),
+                            t
+                        ),
+                        span,
+                    ));
+                }
+                other => {
+                    let what = match other {
+                        Imported::Fn(..) => "a function",
+                        Imported::Const(..) => "a constant",
+                        Imported::Type(..) => "a type",
+                        Imported::Builtin(..) | Imported::BuiltinConst(..) => "a built-in item",
+                        Imported::Module(..) => "a module",
+                    };
+                    return Err(Signal::error(
+                        format!("`{}` is {}, not a module", segs[..i].join("."), what),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(Walked::Item(target))
+    }
+
+    /// Converts an imported name to a value in expression position.
+    fn imported_to_value(
+        &mut self,
+        target: Imported,
+        display: &str,
+        span: Option<Span>,
+    ) -> EvalResult {
+        match target {
+            Imported::Fn(m, name) => Ok(Value::Fn(Rc::new(FnVal {
+                name,
+                self_type: None,
+                module: m,
+            }))),
+            Imported::Const(m, name) => self.module_const_value(m, &name, span),
+            Imported::Builtin(name) => Ok(Value::Builtin(name)),
+            Imported::BuiltinConst(v) => Ok(v),
+            Imported::Module(_) => Err(Signal::error(
+                format!("`{}` is a module, not a value", display),
+                span,
+            )),
+            Imported::Type(m, name) => {
+                if self.module_has_struct(m, &name) {
+                    Err(Signal::error(
+                        format!(
+                            "`{}` is a type; construct a value with `{} {{ ... }}` or `{}(...)`",
+                            name, name, name
+                        ),
+                        span,
+                    ))
+                } else {
+                    Err(Signal::error(
+                        format!("`{}` is an enum type; use one of its variants", name),
+                        span,
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Converts an imported name to a callable target.
+    fn imported_to_callee(
+        &mut self,
+        target: Imported,
+        display: &str,
+        span: Span,
+    ) -> Result<Callee, Signal> {
+        match target {
+            Imported::Fn(m, name) => match self.module_fn(m, &name) {
+                Some(def) => Ok(Callee::User {
+                    def,
+                    self_type: None,
+                    module: m,
+                }),
+                None => Err(Signal::error(
+                    format!("undefined function `{}`", display),
+                    Some(span),
+                )),
+            },
+            Imported::Builtin(name) => Ok(Callee::Builtin(name)),
+            Imported::BuiltinConst(_) | Imported::Const(..) => Err(Signal::error(
+                format!("`{}` is a constant, not a function", display),
+                Some(span),
+            )),
+            Imported::Module(_) => Err(Signal::error(
+                format!("`{}` is a module, not a function", display),
+                Some(span),
+            )),
+            Imported::Type(m, name) => {
+                if self.module_has_struct(m, &name) {
+                    match self.module_struct(m, &name) {
+                        Some(def) => Ok(Callee::Struct { def, module: m }),
+                        None => Err(Signal::error(
+                            format!("undefined type `{}`", name),
+                            Some(span),
+                        )),
+                    }
+                } else {
+                    Err(Signal::error(
+                        format!("enum `{}` is not callable; call one of its variants", name),
+                        Some(span),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Reads a constant from module `m`, evaluating that module's constants first.
+    pub(crate) fn module_const_value(
+        &mut self,
+        m: usize,
+        name: &str,
+        span: Option<Span>,
+    ) -> EvalResult {
+        self.ensure_module_consts(m).map_err(Signal::Throw)?;
+        if m == self.current_module {
+            if let Some(b) = self.globals.get(name) {
+                return Ok(b.read());
+            }
+        } else if let Some(host) = &self.host {
+            let h = host.borrow();
+            if let Some(v) = h.modules[m]
+                .ctx
+                .as_ref()
+                .and_then(|c| c.globals.get(name).map(|b| b.read()))
+            {
+                return Ok(v);
+            }
+        }
+        Err(Signal::error(
+            format!("constant `{}` is not defined", name),
+            span,
+        ))
+    }
+
+    /// Like [`Interpreter::ensure_module_consts`] but returns a runtime signal.
+    fn activate_module_consts(&mut self, m: usize) -> Result<(), Signal> {
+        self.ensure_module_consts(m).map_err(Signal::Throw)
+    }
+
+    /// Evaluates the `const` items of module `m` once.
+    pub(crate) fn ensure_module_consts(&mut self, m: usize) -> Result<(), RtError> {
+        if self.host.is_none() || m == self.current_module {
+            return self.init_consts();
+        }
+        let ready = {
+            let host = self.host.as_ref().expect("module host");
+            let h = host.borrow();
+            h.modules[m]
+                .ctx
+                .as_ref()
+                .map(|c| c.consts_ready)
+                .unwrap_or(true)
+        };
+        if ready {
+            return Ok(());
+        }
+        let prev = self.switch_module(m);
+        let res = self.init_consts();
+        self.switch_module(prev);
+        res
+    }
+
+    /// Finds a `self` method for `type_name`: active module first, then every
+    /// loaded module.
+    fn find_method(&self, type_name: &str, name: &str) -> Option<(usize, Rc<FnDef>)> {
+        if let Some(def) = self.prog.methods.get(type_name).and_then(|m| m.get(name)) {
+            return Some((self.current_module, def.clone()));
+        }
+        let host = self.host.as_ref()?;
+        let h = host.borrow();
+        for md in &h.modules {
+            if md.id == self.current_module {
+                continue;
+            }
+            if let Some(def) = md.prog.methods.get(type_name).and_then(|m| m.get(name)) {
+                return Some((md.id, def.clone()));
+            }
+        }
+        None
+    }
+
+    /// Finds an associated function for `type_name`: active module first, then
+    /// every loaded module.
+    fn find_assoc(&self, type_name: &str, name: &str) -> Option<(usize, Rc<FnDef>)> {
+        if let Some(def) = self.prog.assoc.get(type_name).and_then(|m| m.get(name)) {
+            return Some((self.current_module, def.clone()));
+        }
+        let host = self.host.as_ref()?;
+        let h = host.borrow();
+        for md in &h.modules {
+            if md.id == self.current_module {
+                continue;
+            }
+            if let Some(def) = md.prog.assoc.get(type_name).and_then(|m| m.get(name)) {
+                return Some((md.id, def.clone()));
+            }
+        }
+        None
+    }
+
+    /// `Enum::Variant` (or `Type::assoc`) where `Enum` is an imported type.
+    fn imported_type_member_value(
+        &mut self,
+        m: usize,
+        type_name: &str,
+        member: &str,
+        span: Option<Span>,
+    ) -> EvalResult {
+        if self.module_has_enum(m, type_name) {
+            let vdef = self
+                .with_module_prog(m, |p| p.find_variant(type_name, member).cloned())
+                .flatten();
+            return match vdef {
+                Some(vd) => match vd.kind {
+                    VariantKind::Unit => Ok(Value::enum_value(type_name, member, EnumPayload::Unit)),
+                    _ => Err(Signal::error(
+                        format!(
+                            "variant `{}::{}` requires arguments; construct it with `{}::{}(...)` or `{}::{}({{ ... }})`",
+                            type_name, member, type_name, member, type_name, member
+                        ),
+                        span,
+                    )),
+                },
+                None => Err(Signal::error(
+                    format!("enum `{}` has no variant `{}`", type_name, member),
+                    span,
+                )),
+            };
+        }
+        if self.module_assoc(m, type_name, member).is_some() {
+            return Ok(Value::Fn(Rc::new(FnVal {
+                name: Rc::from(member),
+                self_type: Some(Rc::from(type_name)),
+                module: m,
+            })));
+        }
+        Err(Signal::error(
+            format!("type `{}` has no associated function `{}`", type_name, member),
+            span,
+        ))
+    }
+
+    /// `Enum::Variant(...)` (or `Type::assoc(...)`) where `Enum` is imported.
+    fn imported_type_member_callee(
+        &mut self,
+        m: usize,
+        type_name: &str,
+        member: &str,
+        span: Span,
+    ) -> Result<Callee, Signal> {
+        if self.module_has_enum(m, type_name) {
+            let has = self
+                .with_module_prog(m, |p| p.find_variant(type_name, member).is_some())
+                .unwrap_or(false);
+            if has {
+                return Ok(Callee::Variant {
+                    enum_name: Rc::from(type_name),
+                    variant: Rc::from(member),
+                    module: m,
+                });
+            }
+            if let Some(def) = self.module_assoc(m, type_name, member) {
+                return Ok(Callee::User {
+                    def,
+                    self_type: Some(Rc::from(type_name)),
+                    module: m,
+                });
+            }
+            return Err(Signal::error(
+                format!(
+                    "enum `{}` has no variant or associated function `{}`",
+                    type_name, member
+                ),
+                Some(span),
+            ));
+        }
+        if let Some(def) = self.module_assoc(m, type_name, member) {
+            return Ok(Callee::User {
+                def,
+                self_type: Some(Rc::from(type_name)),
+                module: m,
+            });
+        }
+        Err(Signal::error(
+            format!("type `{}` has no associated function `{}`", type_name, member),
+            Some(span),
+        ))
     }
 
     fn variant_value_checked(
@@ -1887,6 +2510,7 @@ impl Interpreter {
                     return Ok(Callee::User {
                         def,
                         self_type: None,
+                        module: self.current_module,
                     });
                 }
             }
@@ -1913,28 +2537,25 @@ impl Interpreter {
             Value::Closure(c) => Ok(Callee::Closure(c)),
             Value::Fn(f) => {
                 if let Some(t) = &f.self_type {
-                    if let Some(def) = self
-                        .prog
-                        .assoc
-                        .get(&**t)
-                        .and_then(|m| m.get(&*f.name))
-                        .cloned()
-                    {
+                    if let Some(def) = self.module_assoc(f.module, t, &f.name) {
                         return Ok(Callee::User {
                             def,
                             self_type: Some(t.clone()),
+                            module: f.module,
                         });
                     }
-                    if let Some(def) = self
-                        .prog
-                        .methods
-                        .get(&**t)
-                        .and_then(|m| m.get(&*f.name))
-                        .cloned()
-                    {
+                    if let Some((module, def)) = self.find_assoc(t, &f.name) {
                         return Ok(Callee::User {
                             def,
                             self_type: Some(t.clone()),
+                            module,
+                        });
+                    }
+                    if let Some((module, def)) = self.find_method(t, &f.name) {
+                        return Ok(Callee::User {
+                            def,
+                            self_type: Some(t.clone()),
+                            module,
                         });
                     }
                     return Err(Signal::error(
@@ -1942,10 +2563,11 @@ impl Interpreter {
                         Some(span),
                     ));
                 }
-                if let Some(def) = self.prog.fns.get(&*f.name).cloned() {
+                if let Some(def) = self.module_fn(f.module, &f.name) {
                     return Ok(Callee::User {
                         def,
                         self_type: None,
+                        module: f.module,
                     });
                 }
                 Err(Signal::error(
@@ -1991,6 +2613,24 @@ impl Interpreter {
                 Some(span),
             ));
         }
+        if self.host.is_some()
+            && !self.prog.structs.contains_key(&first)
+            && !self.prog.enums.contains_key(&first)
+        {
+            if let Some(target) = self.imported(&first) {
+                let display = segs.join(".");
+                if segs.len() == 1 {
+                    return self.imported_to_callee(target, &display, span);
+                }
+                let rest = segs[1..].to_vec();
+                return match self.walk_import(target, &rest, Some(span))? {
+                    Walked::Item(t) => self.imported_to_callee(t, &display, span),
+                    Walked::Member(m, t, member) => {
+                        self.imported_type_member_callee(m, &t, &member, span)
+                    }
+                };
+            }
+        }
         if segs.len() == 1 {
             let name = &segs[0];
             if self.prog.fns.contains_key(name) {
@@ -1998,6 +2638,7 @@ impl Interpreter {
                 return Ok(Callee::User {
                     def,
                     self_type: None,
+                    module: self.current_module,
                 });
             }
             // use aliases
@@ -2023,9 +2664,10 @@ impl Interpreter {
                 if let Some(last) = target.rsplit('.').next() {
                     if let Some(def) = self.prog.fns.get(last).cloned() {
                         return Ok(Callee::User {
-                            def,
-                            self_type: None,
-                        });
+                        def,
+                        self_type: None,
+                        module: self.current_module,
+                    });
                     }
                 }
             }
@@ -2038,7 +2680,10 @@ impl Interpreter {
             }
             if self.prog.structs.contains_key(name) {
                 let def = self.prog.structs.get(name).cloned().unwrap();
-                return Ok(Callee::Struct(def));
+                return Ok(Callee::Struct {
+                    def,
+                    module: self.current_module,
+                });
             }
             if let Some(entries) = self.prog.variant_index.get(name) {
                 if entries.len() > 1 {
@@ -2054,6 +2699,7 @@ impl Interpreter {
                     return Ok(Callee::Variant {
                         enum_name: enum_name.clone(),
                         variant: var_name.clone(),
+                        module: self.current_module,
                     });
                 }
             }
@@ -2079,6 +2725,7 @@ impl Interpreter {
                     return Ok(Callee::Variant {
                         enum_name: Rc::from(a.as_str()),
                         variant: Rc::from(b.as_str()),
+                        module: self.current_module,
                     });
                 }
                 if let Some(def) = self
@@ -2091,6 +2738,7 @@ impl Interpreter {
                     return Ok(Callee::User {
                         def,
                         self_type: Some(Rc::from(a.as_str())),
+                        module: self.current_module,
                     });
                 }
                 return Err(Signal::error(
@@ -2109,6 +2757,7 @@ impl Interpreter {
                     return Ok(Callee::User {
                         def,
                         self_type: Some(Rc::from(a.as_str())),
+                        module: self.current_module,
                     });
                 }
                 return Err(Signal::error(
@@ -2226,8 +2875,12 @@ impl Interpreter {
         }
         let target = self.resolve_callee(callee)?;
         match target {
-            Callee::User { def, self_type } => {
-                self.call_user_fn_exprs(&def, self_type, None, &args, node.span)
+            Callee::User {
+                def,
+                self_type,
+                module,
+            } => {
+                self.call_user_fn_exprs(&def, self_type, module, None, &args, node.span)
             }
             Callee::Closure(c) => self.call_closure_exprs(&c, &args, node.span),
             Callee::Builtin(name) => {
@@ -2237,8 +2890,11 @@ impl Interpreter {
             Callee::Variant {
                 enum_name,
                 variant,
-            } => self.construct_variant(&enum_name, &variant, &args, node.span),
-            Callee::Struct(def) => self.construct_struct(&def, &args, node.span),
+                module,
+            } => self.construct_variant(&enum_name, &variant, module, &args, node.span),
+            Callee::Struct { def, module } => {
+                self.construct_struct(&def, module, &args, node.span)
+            }
         }
     }
 
@@ -2251,13 +2907,7 @@ impl Interpreter {
         span: Span,
     ) -> EvalResult {
         let type_name = recv.type_name().to_string();
-        if let Some(def) = self
-            .prog
-            .methods
-            .get(&type_name)
-            .and_then(|m| m.get(name))
-            .cloned()
-        {
+        if let Some((module, def)) = self.find_method(&type_name, name) {
             let mode = def.self_mode.unwrap_or(ParamMode::Read);
             let self_arg = match mode {
                 ParamMode::Read => SelfArg::Value(recv.clone()),
@@ -2281,6 +2931,7 @@ impl Interpreter {
             return self.call_user_fn_exprs(
                 &def,
                 Some(Rc::from(type_name.as_str())),
+                module,
                 Some(self_arg),
                 args,
                 span,
@@ -2294,12 +2945,14 @@ impl Interpreter {
         Ok(out.value)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind_params(
         &mut self,
         params: &[ParamDef],
         args: &[ArgSpec],
         fn_name: &str,
         span: Span,
+        pat_src: Rc<str>,
         writebacks: &mut Vec<(Rc<RefCell<Value>>, Place)>,
         moved_places: &mut Vec<Place>,
     ) -> Result<(), Signal> {
@@ -2357,6 +3010,17 @@ impl Interpreter {
                 ));
             }
         }
+        // Phase 1: evaluate every argument in the caller's scope, before any
+        // parameter binding is installed. Binding lazily (one parameter at a
+        // time) would let the callee's parameter names shadow the caller's
+        // variables inside later arguments: `concat(xs, first(xs, 2))` would
+        // read the callee's `xs` instead of the caller's `xs`.
+        enum Plan {
+            Inout { place: Place, value: Value },
+            Sink { value: Value, place: Option<Place> },
+            Read { value: Value },
+        }
+        let mut plans: Vec<Plan> = Vec::with_capacity(n);
         for (i, p) in params.iter().enumerate() {
             let a = slots[i].unwrap();
             match p.mode {
@@ -2368,8 +3032,27 @@ impl Interpreter {
                             Some(a.node.span),
                         )
                     })?;
-                    let v = place.read().map_err(Signal::Throw)?;
-                    let cell = Rc::new(RefCell::new(v));
+                    let value = place.read().map_err(Signal::Throw)?;
+                    plans.push(Plan::Inout { place, value });
+                }
+                ParamMode::Sink => {
+                    let value = self.eval_arg_value(a)?;
+                    let place = match self.place_of(unwrap_borrow(a.node)) {
+                        Ok(Some(pl)) => Some(pl),
+                        _ => None,
+                    };
+                    plans.push(Plan::Sink { value, place });
+                }
+                ParamMode::Read => {
+                    let value = self.eval_arg_value(a)?;
+                    plans.push(Plan::Read { value });
+                }
+            }
+        }
+        // Phase 2: install the bindings into the callee's frame.
+        for (i, p) in params.iter().enumerate() {
+            match &plans[i] {
+                Plan::Inout { place, value } => {
                     let Some(name) = &p.name else {
                         return Err(Signal::unsupported(
                             "E0503",
@@ -2377,30 +3060,31 @@ impl Interpreter {
                             Some(p.pattern.span),
                         ));
                     };
+                    let cell = Rc::new(RefCell::new(value.clone()));
                     self.scopes
                         .last_mut()
                         .unwrap()
                         .push((name.clone(), Binding { slot: cell.clone(), mutable: true }));
-                    writebacks.push((cell, place));
+                    writebacks.push((cell, place.clone()));
                 }
-                ParamMode::Sink => {
-                    let v = self.eval_arg_value(a)?;
+                Plan::Sink { value, place } => {
                     let mut binds = Vec::new();
-                    if !self.match_pattern(&p.pattern, &v, &mut binds)? {
+                    let pat_src = pat_src.clone();
+                    if !self.with_source(pat_src, |this| this.match_pattern(&p.pattern, value, &mut binds))? {
                         return Err(Signal::error(
                             format!("pattern for parameter of `{}` did not match", fn_name),
                             Some(p.pattern.span),
                         ));
                     }
                     self.install_binds(binds, true);
-                    if let Ok(Some(pl)) = self.place_of(unwrap_borrow(a.node)) {
-                        moved_places.push(pl);
+                    if let Some(pl) = place {
+                        moved_places.push(pl.clone());
                     }
                 }
-                ParamMode::Read => {
-                    let v = self.eval_arg_value(a)?;
+                Plan::Read { value } => {
                     let mut binds = Vec::new();
-                    if !self.match_pattern(&p.pattern, &v, &mut binds)? {
+                    let pat_src = pat_src.clone();
+                    if !self.with_source(pat_src, |this| this.match_pattern(&p.pattern, value, &mut binds))? {
                         return Err(Signal::error(
                             format!("pattern for parameter of `{}` did not match", fn_name),
                             Some(p.pattern.span),
@@ -2434,11 +3118,13 @@ impl Interpreter {
         &mut self,
         def: &Rc<FnDef>,
         self_type: Option<Rc<str>>,
+        module: usize,
         self_arg: Option<SelfArg>,
         args: &[ArgSpec],
         span: Span,
     ) -> EvalResult {
         self.check_call_depth(span)?;
+        self.activate_module_consts(module)?;
         self.scopes.push(Vec::new());
         let mut writebacks: Vec<(Rc<RefCell<Value>>, Place)> = Vec::new();
         let mut moved_places: Vec<Place> = Vec::new();
@@ -2462,11 +3148,13 @@ impl Interpreter {
                 }
             }
         }
+        let pat_src = self.module_source(module);
         let bind_result = self.bind_params(
             &def.params,
             args,
             &def.name,
             span,
+            pat_src,
             &mut writebacks,
             &mut moved_places,
         );
@@ -2479,12 +3167,17 @@ impl Interpreter {
             self.current_self_type.push(t.clone());
         }
         self.fn_depth += 1;
-        let result = self.eval_block(&body);
+        let prev_module = self.switch_module(module);
+        let mut result = self.eval_block(&body);
+        self.switch_module(prev_module);
         self.fn_depth -= 1;
         if self_type.is_some() {
             self.current_self_type.pop();
         }
         self.scopes.pop();
+        if let Err(Signal::Throw(e)) = &mut result {
+            e.tag_module(module);
+        }
         for (cell, place) in writebacks {
             let v = cell.borrow().clone();
             place.write(v).map_err(Signal::Throw)?;
@@ -2505,11 +3198,13 @@ impl Interpreter {
         &mut self,
         def: &Rc<FnDef>,
         self_type: Option<Rc<str>>,
+        module: usize,
         self_val: Option<Value>,
         values: Vec<Value>,
         span: Span,
     ) -> EvalResult {
         self.check_call_depth(span)?;
+        self.activate_module_consts(module)?;
         if values.len() != def.params.len() {
             return Err(Signal::error(
                 format!(
@@ -2526,23 +3221,26 @@ impl Interpreter {
             self.define(Rc::from("self"), v, false);
         }
         let mut bind_err = None;
-        for (p, v) in def.params.iter().zip(values.into_iter()) {
-            let mut binds = Vec::new();
-            match self.match_pattern(&p.pattern, &v, &mut binds) {
-                Ok(true) => self.install_binds(binds, false),
-                Ok(false) => {
-                    bind_err = Some(Signal::error(
-                        format!("pattern for parameter of `{}` did not match", def.name),
-                        Some(p.pattern.span),
-                    ));
-                    break;
-                }
-                Err(e) => {
-                    bind_err = Some(e);
-                    break;
+        let pat_src = self.module_source(module);
+        self.with_source(pat_src, |this| {
+            for (p, v) in def.params.iter().zip(values.into_iter()) {
+                let mut binds = Vec::new();
+                match this.match_pattern(&p.pattern, &v, &mut binds) {
+                    Ok(true) => this.install_binds(binds, false),
+                    Ok(false) => {
+                        bind_err = Some(Signal::error(
+                            format!("pattern for parameter of `{}` did not match", def.name),
+                            Some(p.pattern.span),
+                        ));
+                        break;
+                    }
+                    Err(e) => {
+                        bind_err = Some(e);
+                        break;
+                    }
                 }
             }
-        }
+        });
         if let Some(e) = bind_err {
             self.scopes.pop();
             return Err(e);
@@ -2552,12 +3250,17 @@ impl Interpreter {
             self.current_self_type.push(t.clone());
         }
         self.fn_depth += 1;
-        let result = self.eval_block(&body);
+        let prev_module = self.switch_module(module);
+        let mut result = self.eval_block(&body);
+        self.switch_module(prev_module);
         self.fn_depth -= 1;
         if self_type.is_some() {
             self.current_self_type.pop();
         }
         self.scopes.pop();
+        if let Err(Signal::Throw(e)) = &mut result {
+            e.tag_module(module);
+        }
         match result {
             Ok(v) => Ok(v),
             Err(Signal::Return(v)) => Ok(v),
@@ -2610,7 +3313,26 @@ impl Interpreter {
                 Some(span),
             ));
         }
+        self.activate_module_consts(closure.module)?;
         let saved = std::mem::replace(&mut self.scopes, closure.captured.clone());
+        let prev_module = self.switch_module(closure.module);
+        let src = closure.source.clone();
+        let result = self.with_source(src, |this| this.call_closure_body(closure, values));
+        self.switch_module(prev_module);
+        self.scopes = saved;
+        let mut result = result;
+        if let Err(Signal::Throw(e)) = &mut result {
+            e.tag_module(closure.module);
+        }
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+    /// Binds closure parameters and evaluates the body in the closure's
+    /// module and source (caller already switched module and scope).
+    fn call_closure_body(&mut self, closure: &Rc<ClosureVal>, values: Vec<Value>) -> EvalResult {
         self.scopes.push(Vec::new());
         let mut bind_err = None;
         for (p, v) in closure.params.iter().zip(values.into_iter()) {
@@ -2631,21 +3353,14 @@ impl Interpreter {
             }
         }
         if let Some(e) = bind_err {
-            self.scopes = saved;
             return Err(e);
         }
         let body = closure.body.clone();
         self.fn_depth += 1;
         let result = self.eval_expr(&body);
         self.fn_depth -= 1;
-        self.scopes = saved;
-        match result {
-            Ok(v) => Ok(v),
-            Err(Signal::Return(v)) => Ok(v),
-            Err(e) => Err(e),
-        }
+        result
     }
-
     /// Calls any callable value (closure, named function, builtin) with
     /// positional values.
     pub(crate) fn call_callable(&mut self, callee: Value, values: Vec<Value>, span: Span) -> EvalResult {
@@ -2653,49 +3368,55 @@ impl Interpreter {
             Value::Closure(c) => self.call_closure_values(&c, values, span),
             Value::Fn(f) => {
                 if let Some(t) = &f.self_type {
-                    if let Some(def) = self
-                        .prog
-                        .assoc
-                        .get(&**t)
-                        .and_then(|m| m.get(&*f.name))
-                        .cloned()
-                    {
-                        return self.call_user_fn_values(&def, Some(t.clone()), None, values, span);
+                    if let Some(def) = self.module_assoc(f.module, t, &f.name) {
+                        return self.call_user_fn_values(
+                            &def,
+                            Some(t.clone()),
+                            f.module,
+                            None,
+                            values,
+                            span,
+                        );
                     }
-                    if let Some(def) = self
-                        .prog
-                        .methods
-                        .get(&**t)
-                        .and_then(|m| m.get(&*f.name))
-                        .cloned()
-                    {
-                        if def.self_mode.is_some() {
-                            if values.is_empty() {
-                                return Err(Signal::error(
-                                    format!("method `{}::{}` needs a receiver", t, f.name),
-                                    Some(span),
-                                ));
-                            }
-                            let mut it = values.into_iter();
-                            let recv = it.next().unwrap();
-                            let rest: Vec<Value> = it.collect();
-                            return self.call_user_fn_values(
-                                &def,
-                                Some(t.clone()),
-                                Some(recv),
-                                rest,
-                                span,
-                            );
+                    let found = self
+                        .find_assoc(t, &f.name)
+                        .or_else(|| self.find_method(t, &f.name));
+                    let Some((module, def)) = found else {
+                        return Err(Signal::error(
+                            format!("`{}::{}` is not defined", t, f.name),
+                            Some(span),
+                        ));
+                    };
+                    if def.self_mode.is_some() {
+                        if values.is_empty() {
+                            return Err(Signal::error(
+                                format!("method `{}::{}` needs a receiver", t, f.name),
+                                Some(span),
+                            ));
                         }
-                        return self.call_user_fn_values(&def, Some(t.clone()), None, values, span);
+                        let mut it = values.into_iter();
+                        let recv = it.next().unwrap();
+                        let rest: Vec<Value> = it.collect();
+                        return self.call_user_fn_values(
+                            &def,
+                            Some(t.clone()),
+                            module,
+                            Some(recv),
+                            rest,
+                            span,
+                        );
                     }
-                    return Err(Signal::error(
-                        format!("`{}::{}` is not defined", t, f.name),
-                        Some(span),
-                    ));
+                    return self.call_user_fn_values(
+                        &def,
+                        Some(t.clone()),
+                        module,
+                        None,
+                        values,
+                        span,
+                    );
                 }
-                if let Some(def) = self.prog.fns.get(&*f.name).cloned() {
-                    return self.call_user_fn_values(&def, None, None, values, span);
+                if let Some(def) = self.module_fn(f.module, &f.name) {
+                    return self.call_user_fn_values(&def, None, f.module, None, values, span);
                 }
                 Err(Signal::error(
                     format!("undefined function `{}`", f.name),
@@ -2717,6 +3438,7 @@ impl Interpreter {
     fn construct_struct(
         &mut self,
         def: &Rc<StructDef>,
+        module: usize,
         args: &[ArgSpec],
         span: Span,
     ) -> EvalResult {
@@ -2761,36 +3483,51 @@ impl Interpreter {
             }
             values[idx] = Some(self.eval_arg_value(a)?);
         }
-        let mut fields = Vec::new();
-        for (i, f) in def.fields.iter().enumerate() {
-            let v = match values[i].take() {
-                Some(v) => v,
-                None => match &f.default {
-                    Some(expr) => self.eval_expr(expr)?,
-                    None => {
-                        return Err(Signal::error(
-                            format!("missing field `{}` in `{}`", f.name, def.name),
-                            Some(span),
-                        ))
-                    }
-                },
-            };
-            fields.push((f.name.clone(), v));
+        self.activate_module_consts(module)?;
+        let prev_module = self.switch_module(module);
+        let defaults = (|| -> EvalResult {
+            let mut fields = Vec::new();
+            for (i, f) in def.fields.iter().enumerate() {
+                let v = match values[i].take() {
+                    Some(v) => v,
+                    None => match &f.default {
+                        Some(expr) => self.eval_expr(expr)?,
+                        None => {
+                            return Err(Signal::error(
+                                format!("missing field `{}` in `{}`", f.name, def.name),
+                                Some(span),
+                            ))
+                        }
+                    },
+                };
+                fields.push((f.name.clone(), v));
+            }
+            Ok(Value::Struct(Rc::new(StructVal {
+                name: def.name.clone(),
+                fields,
+            })))
+        })();
+        self.switch_module(prev_module);
+        match defaults {
+            Ok(v) => Ok(v),
+            Err(Signal::Throw(mut e)) => {
+                e.tag_module(module);
+                Err(Signal::Throw(e))
+            }
+            Err(e) => Err(e),
         }
-        Ok(Value::Struct(Rc::new(StructVal {
-            name: def.name.clone(),
-            fields,
-        })))
     }
 
     fn construct_variant(
         &mut self,
         enum_name: &str,
         variant: &str,
+        module: usize,
         args: &[ArgSpec],
         span: Span,
     ) -> EvalResult {
-        let Some(vdef) = self.prog.find_variant(enum_name, variant).cloned() else {
+        let found = self.with_module_prog(module, |p| p.find_variant(enum_name, variant).cloned());
+        let Some(vdef) = found.flatten() else {
             return Err(Signal::error(
                 format!("enum `{}` has no variant `{}`", enum_name, variant),
                 Some(span),
@@ -2934,8 +3671,29 @@ impl Interpreter {
             .flatten_path(path_node)
             .ok_or_else(|| Signal::error("malformed struct literal path", Some(path_node.span)))?;
         let init_nodes = node.child_nodes(NodeKind::StructLitField);
+        // Imported struct types: `Point { .. }` after `use json.Point`, or
+        // `json.Point { .. }` after `use json`.
+        let mut imported_struct: Option<(usize, Rc<StructDef>)> = None;
+        if segs.len() == 1
+            && !self.prog.structs.contains_key(&segs[0])
+            && !self.prog.variant_index.contains_key(&segs[0])
+        {
+            if let Some(Imported::Type(m, name)) = self.imported(&segs[0]) {
+                if let Some(def) = self.module_struct(m, &name) {
+                    imported_struct = Some((m, def));
+                }
+            }
+        } else if segs.len() == 2 {
+            if let Some(Imported::Module(m)) = self.imported(&segs[0]) {
+                if let Some(def) = self.module_struct(m, &segs[1]) {
+                    imported_struct = Some((m, def));
+                }
+            }
+        }
         // Determine whether this is a struct or an enum struct variant.
-        let enum_variant: Option<(Rc<str>, Rc<str>)> = if segs.len() == 2 {
+        let enum_variant: Option<(Rc<str>, Rc<str>)> = if imported_struct.is_some() {
+            None
+        } else if segs.len() == 2 {
             Some((Rc::from(segs[0].as_str()), Rc::from(segs[1].as_str())))
         } else if segs.len() == 1 {
             if self.prog.structs.contains_key(&segs[0]) {
@@ -3058,11 +3816,18 @@ impl Interpreter {
         }
         // Plain struct
         let sname = &segs[0];
-        let Some(sdef) = self.prog.structs.get(sname).cloned() else {
-            return Err(Signal::error(
-                format!("undefined struct `{}`", sname),
-                Some(node.span),
-            ));
+        let (smod, sdef) = if let Some((m, def)) = imported_struct {
+            (m, def)
+        } else {
+            match self.prog.structs.get(sname).cloned() {
+                Some(def) => (self.current_module, def),
+                None => {
+                    return Err(Signal::error(
+                        format!("undefined struct `{}`", sname),
+                        Some(node.span),
+                    ))
+                }
+            }
         };
         let mut values: Vec<Option<Value>> = vec![None; sdef.fields.len()];
         let mut base: Option<Value> = None;
@@ -3120,26 +3885,39 @@ impl Interpreter {
                 }
             }
         }
-        let mut fields = Vec::new();
-        for (i, fd) in sdef.fields.iter().enumerate() {
-            let v = match values[i].take() {
-                Some(v) => v,
-                None => match &fd.default {
-                    Some(expr) => self.eval_expr(expr)?,
-                    None => {
-                        return Err(Signal::error(
-                            format!("missing field `{}` in `{}`", fd.name, sdef.name),
-                            Some(node.span),
-                        ))
-                    }
-                },
-            };
-            fields.push((fd.name.clone(), v));
+        self.activate_module_consts(smod)?;
+        let prev_module = self.switch_module(smod);
+        let built = (|| -> EvalResult {
+            let mut fields = Vec::new();
+            for (i, fd) in sdef.fields.iter().enumerate() {
+                let v = match values[i].take() {
+                    Some(v) => v,
+                    None => match &fd.default {
+                        Some(expr) => self.eval_expr(expr)?,
+                        None => {
+                            return Err(Signal::error(
+                                format!("missing field `{}` in `{}`", fd.name, sdef.name),
+                                Some(node.span),
+                            ))
+                        }
+                    },
+                };
+                fields.push((fd.name.clone(), v));
+            }
+            Ok(Value::Struct(Rc::new(StructVal {
+                name: sdef.name.clone(),
+                fields,
+            })))
+        })();
+        self.switch_module(prev_module);
+        match built {
+            Ok(v) => Ok(v),
+            Err(Signal::Throw(mut e)) => {
+                e.tag_module(smod);
+                Err(Signal::Throw(e))
+            }
+            Err(e) => Err(e),
         }
-        Ok(Value::Struct(Rc::new(StructVal {
-            name: sdef.name.clone(),
-            fields,
-        })))
     }
 
     fn eval_struct_field_value(&mut self, f: &Node, _src: &str, name: &str) -> EvalResult {

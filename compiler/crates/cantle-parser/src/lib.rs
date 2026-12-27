@@ -1,18 +1,18 @@
-//! Cantle 0.1 ayrıştırıcısı.
+//! Cantle 0.1 parser.
 //!
-//! `cantle-parser`, sözlük çözümleyicinin belirteçlerini özyinelemeli inişle
-//! betikli bir ağaca ([`ast::Tree`]) dönüştürür. Ayrıştırıcı 0.1 iskeletinde
-//! *yalnızca* sözdizimi tanıları üretir (`E00xx`); ileri sürüm yapıları
+//! `cantle-parser` converts lexer tokens into a concrete syntax tree
+//! ([`ast::Tree`]) using recursive descent. In the 0.1 skeleton, the parser
+//! produces *only* syntax diagnostics (`E00xx`); future-version constructs
 //! (`actor`, `region`, `par for`, `with`, `async`/`await`, `any`, `impl`
-//! sınırları) dilbilgisine göre ayrıştırılır ve tanı üretmez — sürüm
-//! denetimleri `cantle check` katmanının işidir.
+//! bounds) are parsed according to the grammar and produce no diagnostics — version
+//! checks are handled by the `cantle check` layer.
 //!
-//! Giriş noktaları:
-//! - [`parse`]: tam bir kaynak dosyayı (öğe dizisi) ayrıştırır,
-//! - [`parse_fragment`]: deyim dizisini (ör. `fn` gövdesi) ayrıştırır.
+//! Entry points:
+//! - [`parse`]: parses a complete source file (a sequence of items),
+//! - [`parse_fragment`]: parses a sequence of statements (for example, a `fn` body).
 //!
-//! Dönen [`ParseResult::diagnostics`] sözlüksel tanıları da içerir ve konuma
-//! göre sıralıdır.
+//! The returned [`ParseResult::diagnostics`] also includes lexical diagnostics and is
+//! sorted by location.
 
 pub mod ast;
 pub mod parser;

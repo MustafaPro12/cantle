@@ -1,0 +1,7 @@
+[package]
+name = "collections"
+version = "1.0.0"
+entry = "src/collections.cnt"
+description = "List and map utilities: ranges, chunks, windows, zipping, frequencies, searching and merging"
+license = "MIT"
+authors = ["Cantle contributors"]

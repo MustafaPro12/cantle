@@ -1,0 +1,7 @@
+[package]
+name = "strings"
+version = "1.0.0"
+entry = "src/strings.cnt"
+description = "Text helpers: case conversion, padding, wrapping, truncation, search and cleanup"
+license = "MIT"
+authors = ["Cantle contributors"]

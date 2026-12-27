@@ -1,0 +1,305 @@
+// mathx — practical math helpers built on top of the std.math builtins.
+// Every function here is pure: same input, same output, no hidden state.
+use std.math.sqrt
+use std.math.floor
+use std.math.pow
+
+/// Archimedes' constant (π).
+pub const PI: Float = std.math.PI
+
+/// The full circle constant (2π).
+pub const TAU: Float = std.math.TAU
+
+/// Euler's number.
+pub const E: Float = std.math.E
+
+/// Greatest common divisor of two integers (always non-negative).
+pub fn gcd(a: Int, b: Int) -> Int {
+    var x = a
+    var y = b
+    if x < 0 { x = -x }
+    if y < 0 { y = -y }
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+/// Least common multiple of two integers (0 when either is 0).
+pub fn lcm(a: Int, b: Int) -> Int {
+    if a == 0 || b == 0 { return 0 }
+    let g = gcd(a, b)
+    var x = a / g
+    if x < 0 { x = -x }
+    var y = b
+    if y < 0 { y = -y }
+    x * y
+}
+
+/// True when `n` is a prime number.
+pub fn is_prime(n: Int) -> Bool {
+    if n < 2 { return false }
+    if n == 2 || n == 3 { return true }
+    if n % 2 == 0 || n % 3 == 0 { return false }
+    var i = 5
+    while i * i <= n {
+        if n % i == 0 || n % (i + 2) == 0 { return false }
+        i = i + 6
+    }
+    true
+}
+
+/// All prime numbers up to `limit` (inclusive), using a sieve of Eratosthenes.
+pub fn primes_up_to(limit: Int) -> List<Int> {
+    var primes = List::new()
+    if limit < 2 { return primes }
+    var sieve = List::filled(true, limit + 1)
+    sieve[0] = false
+    sieve[1] = false
+    var i = 2
+    while i * i <= limit {
+        if sieve[i] {
+            var j = i * i
+            while j <= limit {
+                sieve[j] = false
+                j = j + i
+            }
+        }
+        i = i + 1
+    }
+    var k = 2
+    while k <= limit {
+        if sieve[k] { primes.push(k) }
+        k = k + 1
+    }
+    primes
+}
+
+/// Prime factorization of `n` as a list of factors in ascending order.
+/// Returns an empty list for `n < 2`.
+pub fn prime_factors(n: Int) -> List<Int> {
+    var factors = List::new()
+    var x = n
+    if x < 0 { x = -x }
+    var d = 2
+    while d * d <= x {
+        while x % d == 0 {
+            factors.push(d)
+            x = x / d
+        }
+        d = d + 1
+    }
+    if x > 1 { factors.push(x) }
+    factors
+}
+
+/// `n!` for `n >= 0`. Panics on a negative input.
+pub fn factorial(n: Int) -> Int {
+    if n < 0 { panic("factorial of a negative number: {n}") }
+    var result = 1
+    var i = 2
+    while i <= n {
+        result = result * i
+        i = i + 1
+    }
+    result
+}
+
+/// The n-th Fibonacci number (0, 1, 1, 2, 3, 5, ...), computed iteratively.
+pub fn fib(n: Int) -> Int {
+    if n < 0 { panic("fib of a negative number: {n}") }
+    var a = 0
+    var b = 1
+    var i = 0
+    while i < n {
+        let next = a + b
+        a = b
+        b = next
+        i = i + 1
+    }
+    a
+}
+
+/// Integer square root: the largest `r` with `r * r <= n`.
+pub fn isqrt(n: Int) -> Int {
+    if n < 0 { panic("isqrt of a negative number: {n}") }
+    if n < 2 { return n }
+    var x = n
+    var y = (x + 1) / 2
+    while y < x {
+        x = y
+        y = (x + n / x) / 2
+    }
+    x
+}
+
+/// `base` raised to a non-negative integer power, by repeated squaring.
+pub fn pow_int(base: Int, exp: Int) -> Int {
+    if exp < 0 { panic("pow_int needs a non-negative exponent, got {exp}") }
+    var result = 1
+    var b = base
+    var e = exp
+    while e > 0 {
+        if e % 2 == 1 { result = result * b }
+        e = e / 2
+        if e > 0 { b = b * b }
+    }
+    result
+}
+
+/// Sum of the decimal digits of `n` (the sign is ignored).
+pub fn digit_sum(n: Int) -> Int {
+    var x = n
+    if x < 0 { x = -x }
+    var total = 0
+    while x > 0 {
+        total = total + x % 10
+        x = x / 10
+    }
+    total
+}
+
+/// Number of decimal digits of `n`.
+pub fn digit_count(n: Int) -> Int {
+    var x = n
+    if x < 0 { x = -x }
+    if x == 0 { return 1 }
+    var count = 0
+    while x > 0 {
+        count = count + 1
+        x = x / 10
+    }
+    count
+}
+
+/// Reverses the decimal digits of `n`, keeping its sign.
+pub fn reverse_int(n: Int) -> Int {
+    var x = n
+    if x < 0 { x = -x }
+    var result = 0
+    while x > 0 {
+        result = result * 10 + x % 10
+        x = x / 10
+    }
+    if n < 0 { -result } else { result }
+}
+
+/// Clamps `value` into the range `[low, high]`.
+pub fn clamp(value: Float, low: Float, high: Float) -> Float {
+    if value < low { return low }
+    if value > high { return high }
+    value
+}
+
+/// Clamps an integer into the range `[low, high]`.
+pub fn clamp_int(value: Int, low: Int, high: Int) -> Int {
+    if value < low { return low }
+    if value > high { return high }
+    value
+}
+
+/// Linear interpolation: `t = 0` returns `a`, `t = 1` returns `b`.
+/// Values of `t` outside `[0, 1]` extrapolate.
+pub fn lerp(a: Float, b: Float, t: Float) -> Float {
+    a + (b - a) * t
+}
+
+/// Inverse of `lerp`: where `value` sits between `a` and `b`.
+pub fn inverse_lerp(a: Float, b: Float, value: Float) -> Float {
+    if a == b { return 0.0 }
+    (value - a) / (b - a)
+}
+
+/// Converts degrees to radians.
+pub fn to_radians(degrees: Float) -> Float {
+    degrees * PI / 180.0
+}
+
+/// Converts radians to degrees.
+pub fn to_degrees(radians: Float) -> Float {
+    radians * 180.0 / PI
+}
+
+/// Length of the hypotenuse of a right triangle with legs `a` and `b`.
+pub fn hypot(a: Float, b: Float) -> Float {
+    sqrt(a * a + b * b)
+}
+
+/// Rounds `value` to the nearest integer, halves away from zero.
+pub fn round_half_up(value: Float) -> Float {
+    if value >= 0.0 { floor(value + 0.5) } else { 0.0 - floor(0.0 - value + 0.5) }
+}
+
+/// Rounds `value` to `places` decimal places (0 or more).
+pub fn round_to(value: Float, places: Int) -> Float {
+    if places < 0 { panic("round_to needs a non-negative number of places, got {places}") }
+    let factor = pow(10.0, places.to_float())
+    round_half_up(value * factor) / factor
+}
+
+/// Sum of a list of floats (0.0 for an empty list).
+pub fn sum_of(xs: List<Float>) -> Float {
+    var total = 0.0
+    for x in xs { total = total + x }
+    total
+}
+
+/// Arithmetic mean of a non-empty list.
+pub fn mean(xs: List<Float>) -> Float {
+    if xs.is_empty() { panic("mean of an empty list") }
+    sum_of(xs) / xs.len().to_float()
+}
+
+/// Median of a non-empty list: the middle value, or the mean of the two middle values.
+pub fn median(xs: List<Float>) -> Float {
+    if xs.is_empty() { panic("median of an empty list") }
+    var sorted = xs
+    sorted.sort()
+    let n = sorted.len()
+    if n % 2 == 1 { return sorted[n / 2] }
+    (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+}
+
+/// Population variance of a non-empty list.
+pub fn variance(xs: List<Float>) -> Float {
+    let m = mean(xs)
+    var total = 0.0
+    for x in xs {
+        let d = x - m
+        total = total + d * d
+    }
+    total / xs.len().to_float()
+}
+
+/// Population standard deviation of a non-empty list.
+pub fn stddev(xs: List<Float>) -> Float {
+    sqrt(variance(xs))
+}
+
+/// Smallest value of a non-empty list.
+pub fn min_of(xs: List<Float>) -> Float {
+    if xs.is_empty() { panic("min_of of an empty list") }
+    var best = xs[0]
+    for x in xs {
+        if x < best { best = x }
+    }
+    best
+}
+
+/// Largest value of a non-empty list.
+pub fn max_of(xs: List<Float>) -> Float {
+    if xs.is_empty() { panic("max_of of an empty list") }
+    var best = xs[0]
+    for x in xs {
+        if x > best { best = x }
+    }
+    best
+}
+
+/// Maps a value from the range `[in_low, in_high]` onto `[out_low, out_high]`.
+pub fn remap(value: Float, in_low: Float, in_high: Float, out_low: Float, out_high: Float) -> Float {
+    let t = inverse_lerp(in_low, in_high, value)
+    lerp(out_low, out_high, t)
+}

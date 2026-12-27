@@ -1,6 +1,6 @@
 [package]
 name = "cantle-cli"
-description = "Cantle komut satırı: lex, parse, check (0.1 iskeleti)"
+description = "Cantle command line: run, test, repl, lex, parse, check, projects and packages"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

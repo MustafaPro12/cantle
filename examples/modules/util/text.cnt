@@ -1,0 +1,26 @@
+// util/text.cnt — a module inside a folder; import it with `use util.text`.
+
+/// Capitalizes the first letter of `word` and lowercases the rest.
+pub fn capitalize(word: String) -> String {
+    let cs = word.chars()
+    if cs.is_empty() { return "" }
+    var sb = StringBuilder::new()
+    sb.push_char(cs[0].to_uppercase())
+    var i = 1
+    while i < cs.len() {
+        sb.push_char(cs[i].to_lowercase())
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Repeats `text` `count` times.
+pub fn repeat(text: String, count: Int) -> String {
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < count {
+        sb.push(text)
+        i = i + 1
+    }
+    sb.build()
+}

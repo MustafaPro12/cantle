@@ -1,25 +1,25 @@
 //! # cantle-lexer
 //!
-//! Cantle 0.1 sözlüksel çözümleyicisi. Dil referansının 2. bölümünü ve
-//! `docs/reference/grammar.ebnf` içindeki belirteç sınıflarını uygular:
+//! Cantle 0.1 lexer. Implements section 2 of the language reference and
+//! the token classes in `docs/reference/grammar.ebnf`:
 //!
-//! * UTF-8 kaynak, isteğe bağlı BOM, `\n` / `\r\n` / `\r` satır sonları,
-//! * Unicode XID tanımlayıcıları (`ı`, `İ`, `ç`, `ğ`, `ö`, `ş`, `ü` dahil),
-//! * `//`, `///`, `//!` ve iç içe `/* ... */` yorumları (trivia olarak saklanır),
-//! * tam sayı ve ondalık değişmezler (`_` ayırıcıları, `0x`/`0o`/`0b`, sonekler),
-//! * dizgiler: kaçışlar, `{ifade}` / `{ifade:biçim}` enterpolasyonu, `{{`/`}}`,
-//! * ham dizgiler `r"..."`, `r###"..."###`,
-//! * karakter değişmezleri ve etiketler (`'a'` / `'dis:`),
-//! * satır sonu bastırma kuralları (§2.7) ve `NL` belirteci.
+//! * UTF-8 source, optional BOM, and `\n` / `\r\n` / `\r` line endings,
+//! * Unicode XID identifiers (including `ı`, `İ`, `ç`, `ğ`, `ö`, `ş`, `ü`),
+//! * `//`, `///`, `//!`, and nested `/* ... */` comments (stored as trivia),
+//! * integer and decimal literals (`_` separators, `0x`/`0o`/`0b`, suffixes),
+//! * strings: escapes, `{expression}` / `{expression:format}` interpolation, `{{`/`}}`,
+//! * raw strings `r"..."`, `r###"..."###`,
+//! * character literals and labels (`'a'` / `'dis:`),
+//! * newline suppression rules (§2.7) and the `NL` token.
 //!
-//! `?` belirtecinden **sonraki** satır sonu, referansın 2.7 listesinde yer alsa
-//! da bu uygulamada bastırılmaz: referansın kendi geçerli örnekleri (`?` ile
-//! biten `let` satırları) aksi hâlde ayrıştırılamaz. Ayrıntı: `CONFORMANCE.md`.
+//! A newline **after** the `?` token is not suppressed in this implementation,
+//! although it appears in the the reference section 2.7 list: valid examples in the
+//! reference (such as `let` lines ending in `?`) would otherwise fail to parse. See `CONFORMANCE.md`.
 #![forbid(unsafe_code)]
 
 use cantle_diag::{Diagnostic, Span};
 
-/// Belirteç türü.
+/// Token kind.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TokenKind {
     Ident,
@@ -29,10 +29,10 @@ pub enum TokenKind {
     RawStrLit,
     CharLit,
     Label,
-    /// Yalnızca ayrıştırıcının ürettiği yapay belirteç (biçim belirteci metni).
+    /// Synthetic token produced only by the parser (format specifier text).
     FormatSpec,
 
-    // Anahtar sözcükler (0.1)
+    // Keywords (0.1)
     KwFn,
     KwLet,
     KwVar,
@@ -61,7 +61,7 @@ pub enum TokenKind {
     KwUnsafe,
     KwExtern,
 
-    // İleri sürüm anahtar sözcükleri (dilbilgisinde var; 0.1 ayrıştırır)
+    // Future-version keywords (in the grammar; parsed by 0.1)
     KwAny,
     KwRegion,
     KwActor,
@@ -71,7 +71,7 @@ pub enum TokenKind {
     KwPar,
     KwReduce,
 
-    // İşleçler ve noktalama
+    // Operators and punctuation
     Plus,
     Minus,
     Star,
@@ -122,13 +122,13 @@ pub enum TokenKind {
     LBrace,
     RBrace,
 
-    /// Deyim ayırıcı satır sonu (bastırma kurallarından sonra).
+    /// Statement-separating newline (after suppression rules).
     NL,
     Eof,
 }
 
 impl TokenKind {
-    /// İnsan-okur ad (`lex` çıktısında ve tanılarda kullanılır).
+    /// Human-readable name (used in `lex` output and diagnostics).
     pub fn name(self) -> &'static str {
         use TokenKind::*;
         match self {
@@ -229,7 +229,7 @@ impl TokenKind {
         }
     }
 
-    /// İleri sürüm anahtar sözcüğü mü (0.1'de ayrıştırılır, `check` uyarır)?
+    /// Is this a future-version keyword (parsed by 0.1, warned about by `check`)?
     pub fn is_future_keyword(self) -> bool {
         use TokenKind::*;
         matches!(
@@ -280,7 +280,7 @@ impl TokenKind {
         )
     }
 
-    /// Belirteçten sonra gelen satır sonunu bastıran süreklilik belirteci mi (§2.7)?
+    /// Is this a continuation token that suppresses a following newline (§2.7)?
     pub fn continues_line(self) -> bool {
         use TokenKind::*;
         matches!(
@@ -338,15 +338,15 @@ impl TokenKind {
     }
 }
 
-/// Dizgi enterpolasyonundaki biçim belirteci (`{x:>8.2}` → `>8.2`).
+/// Format specifier in string interpolation (`{x:>8.2}` → `>8.2`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormatSpec {
     pub text: String,
     pub span: Span,
 }
 
-/// Dizgi değişmezinin parçası: düz metin (kaçışları çözülmüş) ya da
-/// enterpolasyon (`{ifade}` / `{ifade:biçim}`).
+/// Part of a string literal: plain text (with escapes decoded) or
+/// interpolation (`{expression}` / `{expression:format}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StringPart {
     Text(String),
@@ -357,25 +357,25 @@ pub enum StringPart {
     },
 }
 
-/// Belirteç: tür, kaynak aralığı ve (varsa) dizgi/karakter verisi.
+/// Token: kind, source span, and (if present) string/character data.
 #[derive(Clone, Debug)]
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
-    /// Yalnızca `StrLit` ve `RawStrLit` için doludur.
+    /// Set only for `StrLit` and `RawStrLit`.
     pub parts: Option<Vec<StringPart>>,
-    /// Yalnızca `CharLit` için doludur.
+    /// Set only for `CharLit`.
     pub char_value: Option<char>,
 }
 
 impl Token {
-    /// Belirtecin kaynak metni.
+    /// Source text of the token.
     pub fn text<'a>(&self, source: &'a str) -> &'a str {
         self.span.slice(source)
     }
 }
 
-/// Yorum türü (trivia).
+/// Comment kind (trivia).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommentKind {
     Line,
@@ -384,7 +384,7 @@ pub enum CommentKind {
     Block,
 }
 
-/// Kaynakta bulunan bir yorum.
+/// A comment found in the source.
 #[derive(Clone, Debug)]
 pub struct Comment {
     pub kind: CommentKind,
@@ -392,38 +392,38 @@ pub struct Comment {
     pub text: String,
 }
 
-/// Sözlüksel çözümleme sonucu.
+/// Lexing result.
 #[derive(Clone, Debug)]
 pub struct LexResult {
-    /// `NL` ve son `Eof` dahil bütün belirteçler.
+    /// All tokens, including `NL` and the final `Eof`.
     pub tokens: Vec<Token>,
     pub diagnostics: Vec<Diagnostic>,
-    /// Yorumlar (trivia): ayrıştırıcı ağacına girmez, araçlar için saklanır.
+    /// Comments (trivia): excluded from the parser tree and retained for tools.
     pub comments: Vec<Comment>,
 }
 
-/// Kaynağı çözer (konumlar kaynağın başına göredir).
+/// Lexes source text (spans are relative to the start of the source).
 pub fn lex(source: &str) -> LexResult {
     Lexer::new(source, 0).run()
 }
 
-/// Kaynağın `base` bayt ötesinden başlayan bir parçayı çözer; bütün konumlar
-/// ana kaynağa göre kaydırılır (enterpolasyon ifadeleri için).
+/// Lexes a fragment starting `base` bytes into the source; all spans are
+/// offset relative to the main source (used for interpolation expressions).
 pub fn lex_at(source: &str, base: usize) -> LexResult {
     Lexer::new(source, base).run()
 }
 
-/// `c` bir tanımlayıcı başlangıcı mı (Unicode XID_Start ya da `_`)?
+/// Is `c` a valid identifier start (Unicode XID_Start or `_`)?
 pub fn is_ident_start(c: char) -> bool {
     c == '_' || unicode_ident::is_xid_start(c)
 }
 
-/// `c` bir tanımlayıcı sürekliliği mi (Unicode XID_Continue)?
+/// Is `c` a valid identifier continuation (Unicode XID_Continue)?
 pub fn is_ident_continue(c: char) -> bool {
     unicode_ident::is_xid_continue(c)
 }
 
-/// Bir dizginin anahtar sözcük mü tanımlayıcı mı olduğunu söyler.
+/// Tells whether a string is a keyword or an identifier.
 pub fn keyword_kind(text: &str) -> Option<TokenKind> {
     use TokenKind::*;
     Some(match text {
@@ -476,11 +476,11 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
     comments: Vec<Comment>,
-    /// `(` / `[` iç içe geçme derinliği; süslü parantez dışında > 0 iken
-    /// satır sonları bastırılır.
+    /// Nesting depth of `(` / `[`; when greater than 0 outside braces,
+    /// newlines are suppressed.
     depth: i32,
-    /// `{` / `}` derinliği. Blok içindeki satır sonları her zaman anlamlıdır
-    /// (ör. çağrı argümanı içindeki bir kapanışın gövdesi).
+    /// `{` / `}` depth. Newlines inside a block are always significant
+    /// (for example, a closure body inside a call argument).
     brace_depth: i32,
     saw_newline: bool,
     newline_pos: usize,
@@ -558,7 +558,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn run(mut self) -> LexResult {
-        // İsteğe bağlı UTF-8 BOM.
+        // Optional UTF-8 BOM.
         if self.src.starts_with('\u{feff}') {
             self.pos = '\u{feff}'.len_utf8();
         }
@@ -580,7 +580,7 @@ impl<'a> Lexer<'a> {
             let before = self.pos;
             self.lex_token();
             if self.pos == before {
-                // Emniyet kemeri: hiçbir yol sonsuz döngüye girmemeli.
+                // Safety net: no path should result in an infinite loop.
                 let len = self.peek().map(|c| c.len_utf8()).unwrap_or(1);
                 self.pos = (self.pos + len).min(self.src.len());
             }
@@ -592,8 +592,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Boşluk, satır sonu ve yorumları atlar; `saw_newline` ve `newline_pos`
-    /// değerlerini günceller.
+    /// Skips whitespace, newlines, and comments; updates `saw_newline` and `newline_pos`
+    /// values.
     fn skip_trivia(&mut self) {
         loop {
             let b = self.src.as_bytes().get(self.pos).copied();
@@ -660,8 +660,8 @@ impl<'a> Lexer<'a> {
                     "E0006",
                     start,
                     self.pos,
-                    "blok yorumu kapanmadı",
-                    "yorumun sonuna `*/` ekleyin",
+                    "unterminated block comment",
+                    "add `*/` at the end of the comment",
                 );
                 break;
             }
@@ -702,7 +702,7 @@ impl<'a> Lexer<'a> {
         });
     }
 
-    /// Sıradaki gerçek belirteç `}`, `.` ya da `else` ise satır sonu bastırılır.
+    /// Suppress a newline if the next real token is `}`, `.` or `else`.
     fn next_token_blocks_nl(&self) -> bool {
         let rest = &self.src[self.pos..];
         if rest.starts_with('}') || rest.starts_with('.') {
@@ -730,8 +730,8 @@ impl<'a> Lexer<'a> {
         !self.next_token_blocks_nl()
     }
 
-    /// `use modül.*` joker yıldızı satırı sürdürmez: `.*` sonrası satır sonu
-    /// gerçek bir ayırıcıdır (§2.7 süreklilik kuralı ikili işleç içindir).
+    /// The wildcard in `use module.*` does not continue a line: a newline after `.*`
+    /// is a real separator (the §2.7 continuation rule applies to binary operators).
     fn is_wildcard_star(&self) -> bool {
         if self.last_kind != Some(TokenKind::Star) {
             return false;
@@ -777,17 +777,17 @@ impl<'a> Lexer<'a> {
                 "E0009",
                 start,
                 self.pos,
-                format!("tanımlayıcı en fazla {MAX_IDENT_SCALARS} skaler olabilir"),
-                "daha kısa bir ad seçin",
+                format!("an identifier can be at most {MAX_IDENT_SCALARS} scalars long"),
+                "choose a shorter name",
             );
         }
         self.emit(kind, start, self.pos);
     }
 
-    // ---------------------------------------------------------------- sayılar
+    // ---------------------------------------------------------------- numbers
 
-    /// Rakamları (ve `_` ayırıcılarını) okur. Dönüş: `(en az bir rakam var mı,
-    /// ayırıcılar geçerli mi)`.
+    /// Reads digits (and `_` separators). Returns `(has at least one digit,
+    /// are the separators valid)`.
     fn consume_digits(&mut self, radix: u32) -> (bool, bool) {
         let mut any = false;
         let mut last_digit = false;
@@ -842,16 +842,16 @@ impl<'a> Lexer<'a> {
                     "E0007",
                     s,
                     self.pos,
-                    format!("geçersiz ondalık sayı soneki `{suffix}`"),
-                    "geçerli ondalık sonekleri: `f32`, `f64`",
+                    format!("invalid float suffix `{suffix}`"),
+                    "valid float suffixes: `f32`, `f64`",
                 );
             } else {
                 self.diag(
                     "E0007",
                     s,
                     self.pos,
-                    format!("geçersiz tam sayı soneki `{suffix}`"),
-                    "geçerli tam sayı sonekleri: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`",
+                    format!("invalid integer suffix `{suffix}`"),
+                    "valid integer suffixes: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`",
                 );
             }
         }
@@ -886,16 +886,16 @@ impl<'a> Lexer<'a> {
                     "E0007",
                     start,
                     self.pos,
-                    format!("`{prefix}` önekinden sonra en az bir rakam bekleniyor"),
-                    "örnek: `0xFF`, `0o17`, `0b1010`",
+                    format!("expected at least one digit after the `{prefix}` prefix"),
+                    "example: `0xFF`, `0o17`, `0b1010`",
                 );
             } else if !ok {
                 self.diag(
                     "E0007",
                     dstart,
                     self.pos,
-                    "geçersiz sayı değişmezi: `_` yalnızca iki rakam arasında kullanılabilir",
-                    "örnek: `0xFF_FF`",
+                    "invalid number literal: `_` may only appear between two digits",
+                    "example: `0xFF_FF`",
                 );
             }
             self.lex_suffix(false);
@@ -910,8 +910,8 @@ impl<'a> Lexer<'a> {
                 "E0007",
                 dstart,
                 self.pos,
-                "geçersiz sayı değişmezi: `_` yalnızca iki rakam arasında kullanılabilir",
-                "örnek: `1_000`",
+                "invalid number literal: `_` may only appear between two digits",
+                "example: `1_000`",
             );
         }
         let mut is_float = false;
@@ -925,8 +925,8 @@ impl<'a> Lexer<'a> {
                     "E0007",
                     fstart,
                     self.pos,
-                    "geçersiz ondalık değişmez: `_` yalnızca iki rakam arasında kullanılabilir",
-                    "örnek: `3.14_15`",
+                    "invalid float literal: `_` may only appear between two digits",
+                    "example: `3.14_15`",
                 );
             }
         }
@@ -948,8 +948,8 @@ impl<'a> Lexer<'a> {
                         "E0007",
                         estart,
                         self.pos,
-                        "geçersiz üs: `_` yalnızca iki rakam arasında kullanılabilir",
-                        "örnek: `1e-3`, `2.5e10`",
+                        "invalid exponent: `_` may only appear between two digits",
+                        "example: `1e-3`, `2.5e10`",
                     );
                 }
             }
@@ -981,8 +981,8 @@ impl<'a> Lexer<'a> {
                         "E0003",
                         start,
                         self.pos,
-                        "dizgi değişmezi kapanmadı",
-                        "dizginin sonuna `\"` ekleyin",
+                        "unterminated string literal",
+                        "add `\"` at the end of the string",
                     );
                     break;
                 }
@@ -1019,8 +1019,8 @@ impl<'a> Lexer<'a> {
                             "E0011",
                             self.pos,
                             self.pos + 1,
-                            "dizgi içinde tek `}` geçersiz",
-                            "gerçek bir süslü parantez için `}}` yazın",
+                            "a single `}` inside a string is invalid",
+                            "write `}}` for a literal brace",
                         );
                         buf.push('}');
                         self.pos += 1;
@@ -1051,7 +1051,7 @@ impl<'a> Lexer<'a> {
         });
     }
 
-    /// `{` konumundan enterpolasyonu okur; `pos`'u kapanış `}` sonrasına taşır.
+    /// Reads interpolation starting at `{`; advances `pos` past the closing `}`.
     fn lex_interpolation(&mut self) -> Option<StringPart> {
         let open = self.pos;
         let expr_start = self.pos + 1;
@@ -1067,8 +1067,8 @@ impl<'a> Lexer<'a> {
                         "E0011",
                         open,
                         j,
-                        "enterpolasyon kapanmadı; `}` ekleyin",
-                        "enterpolasyon `{ifade}` biçimindedir",
+                        "unterminated interpolation; add `}`",
+                        "an interpolation has the form `{expression}`",
                     );
                     self.pos = self.src.len();
                     return None;
@@ -1091,8 +1091,8 @@ impl<'a> Lexer<'a> {
                                 "E0011",
                                 open,
                                 j + 1,
-                                "enterpolasyon ifadesi boş",
-                                "`{ifade}` içine bir ifade yazın; gerçek `{` için `{{` kullanın",
+                                "empty interpolation expression",
+                                "write an expression inside `{expression}`; use `{{` for a literal `{`",
                             );
                             return None;
                         }
@@ -1126,8 +1126,8 @@ impl<'a> Lexer<'a> {
                                     "E0011",
                                     open,
                                     k,
-                                    "enterpolasyon biçim belirteci kapanmadı; `}` ekleyin",
-                                    "biçim `{ifade:belirteç}` biçimindedir",
+                                    "unterminated interpolation format specifier; add `}`",
+                                    "the format is `{expression:specifier}`",
                                 );
                                 break;
                             }
@@ -1144,8 +1144,8 @@ impl<'a> Lexer<'a> {
                             "E0011",
                             open,
                             self.pos,
-                            "enterpolasyon ifadesi boş",
-                            "`{ifade}` içine bir ifade yazın",
+                            "empty interpolation expression",
+                            "write an expression inside `{expression}`",
                         );
                         return None;
                     }
@@ -1205,8 +1205,8 @@ impl<'a> Lexer<'a> {
                 "E0008",
                 start,
                 self.pos,
-                "ham dizgi `r\"...\"` ya da `r###\"...\"###` biçiminde olmalı",
-                "`r` sonrası `\"` ya da `#` gelmeli",
+                "ham dizgi a raw string has the form `r\"...\"` or `r###\"...\"###`",
+                "`r` must be followed by `\"` or `#`",
             );
             let span = self.span(start, self.pos);
             self.emit_token(Token {
@@ -1222,8 +1222,8 @@ impl<'a> Lexer<'a> {
                 "E0008",
                 start,
                 self.pos,
-                format!("ham dizgide en fazla {MAX_RAW_HASHES} `#` kullanılabilir"),
-                "daha az `#` kullanın",
+                format!("a raw string may use at most {MAX_RAW_HASHES} `#` characters"),
+                "use fewer `#` characters",
             );
         }
         self.pos += 1; // '"'
@@ -1255,8 +1255,8 @@ impl<'a> Lexer<'a> {
                 "E0008",
                 start,
                 self.pos,
-                "ham dizgi kapanmadı",
-                "kapanış `\"` ve aynı sayıda `#` ekleyin",
+                "unterminated raw string",
+                "add the closing `\"` and the same number of `#` characters",
             );
         }
         let text = self.src[content_start..content_end].to_string();
@@ -1269,7 +1269,7 @@ impl<'a> Lexer<'a> {
         });
     }
 
-    /// `\` konumundan kaçış dizisini okur (kaçış geçersizse tanı yazar).
+    /// Reads an escape sequence starting at `\` (emits a diagnostic if invalid).
     fn lex_escape(&mut self) -> Option<char> {
         let esc = self.pos;
         self.pos += 1;
@@ -1280,8 +1280,8 @@ impl<'a> Lexer<'a> {
                     "E0004",
                     esc,
                     self.pos,
-                    "kaçış dizisi eksik",
-                    "ters bölüden sonra bir kaçış karakteri gelmeli",
+                    "incomplete escape sequence",
+                    "a backslash must be followed by an escape character",
                 );
                 return None;
             }
@@ -1316,8 +1316,8 @@ impl<'a> Lexer<'a> {
                         "E0004",
                         esc,
                         self.pos.max(hs),
-                        "`\\x` sonrası iki onaltılık rakam bekleniyor",
-                        "örnek: `\\x41`",
+                        "expected two hex digits after `\\x`",
+                        "example: `\\x41`",
                     );
                     None
                 } else {
@@ -1330,8 +1330,8 @@ impl<'a> Lexer<'a> {
                         "E0004",
                         esc,
                         self.pos,
-                        "`\\u` sonrası `{...}` bekleniyor",
-                        "örnek: `\\u{1F600}`",
+                        "expected `{...}` after `\\u`",
+                        "example: `\\u{1F600}`",
                     );
                     return None;
                 }
@@ -1356,8 +1356,8 @@ impl<'a> Lexer<'a> {
                                     "E0004",
                                     hs,
                                     self.pos + ch.len_utf8(),
-                                    "geçersiz Unicode kaçışı",
-                                    "1–6 onaltılık rakam: `\\u{1F600}`",
+                                    "invalid Unicode escape",
+                                    "1-6 hex digits: `\\u{1F600}`",
                                 );
                                 return None;
                             }
@@ -1367,7 +1367,7 @@ impl<'a> Lexer<'a> {
                                 "E0004",
                                 esc,
                                 self.pos,
-                                "`\\u{...}` kapanmadı",
+                                "unterminated `\\u{...}`",
                                 "`}` ekleyin",
                             );
                             return None;
@@ -1379,8 +1379,8 @@ impl<'a> Lexer<'a> {
                         "E0004",
                         hs,
                         self.pos,
-                        "`\\u{}` boş; en az bir onaltılık rakam bekleniyor",
-                        "örnek: `\\u{41}`",
+                        "`\\u{}` is empty; at least one hex digit is required",
+                        "example: `\\u{41}`",
                     );
                     return None;
                 }
@@ -1391,8 +1391,8 @@ impl<'a> Lexer<'a> {
                             "E0004",
                             hs,
                             self.pos,
-                            format!("geçersiz Unicode skaler değeri `{v:X}`"),
-                            "geçerli bir skaler değer kullanın (ör. `\\u{1F600}`)",
+                            format!("invalid Unicode scalar value `{v:X}`"),
+                            "use a valid scalar value (for example `\\u{1F600}`)",
                         );
                         None
                     }
@@ -1403,8 +1403,8 @@ impl<'a> Lexer<'a> {
                     "E0004",
                     esc,
                     self.pos,
-                    format!("bilinmeyen kaçış dizisi `\\{other}`"),
-                    "geçerli kaçışlar: `\\n \\r \\t \\\\ \\\" \\' \\0 \\xHH \\u{H...} \\{ \\}`",
+                    format!("unknown escape sequence `\\{other}`"),
+                    "valid escapes: `\\n \\r \\t \\\\ \\\" \\' \\0 \\xHH \\u{H...} \\{ \\}`",
                 );
                 None
             }
@@ -1422,8 +1422,8 @@ impl<'a> Lexer<'a> {
                     "E0005",
                     start,
                     start + 1,
-                    "karakter değişmezi kapanmadı",
-                    "örnek: `'a'`",
+                    "unterminated character literal",
+                    "example: `'a'`",
                 );
                 self.pos = start + 1;
                 self.emit(TokenKind::CharLit, start, self.pos);
@@ -1447,8 +1447,8 @@ impl<'a> Lexer<'a> {
                     "E0005",
                     start,
                     self.pos,
-                    "karakter değişmezi `'` ile kapanmalı",
-                    "örnek: `'\\n'`",
+                    "a character literal must be closed with `'`",
+                    "example: `'\\n'`",
                 );
                 let span = self.span(start, self.pos);
                 self.emit_token(Token {
@@ -1477,8 +1477,8 @@ impl<'a> Lexer<'a> {
                 "E0005",
                 start,
                 start + 2,
-                "boş karakter değişmezi (`''`) geçersiz",
-                "tek bir skaler değer yazın: `'a'`",
+                "empty character literal (`''`) is invalid",
+                "write a single scalar value: `'a'`",
             );
             self.pos = start + 2;
             let span = self.span(start, self.pos);
@@ -1491,7 +1491,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         if is_ident_start(c1) {
-            // Etiket (`'dis`) ya da hatalı çok skalerli karakter değişmezi (`'ab'`).
+            // A label (`'dis`) or an invalid multi-scalar character literal (`'ab'`).
             let mut j = start + 1;
             while let Some(c) = self.src[j..].chars().next() {
                 if is_ident_continue(c) {
@@ -1505,8 +1505,8 @@ impl<'a> Lexer<'a> {
                     "E0005",
                     start,
                     j + 1,
-                    "karakter değişmezi birden çok skaler içeriyor",
-                    "tek bir skaler değer yazın: `'a'`",
+                    "character literal contains more than one scalar value",
+                    "write a single scalar value: `'a'`",
                 );
                 self.pos = j + 1;
                 let span = self.span(start, self.pos);
@@ -1522,14 +1522,14 @@ impl<'a> Lexer<'a> {
             }
             return;
         }
-        // Tek skaler + kapanış yok: ör. `'ab` ya da `'1`.
+        // One scalar with no closing quote: for example, `'ab` or `'1`.
         let j = start + 1 + c1.len_utf8();
         self.diag(
             "E0005",
             start,
             j,
-            "geçersiz karakter değişmezi ya da etiket",
-            "karakter için `'a'`, etiket için `'ad:` yazın",
+            "invalid character literal or label",
+            "write `'a'` for a character and `'name:` for a label",
         );
         self.pos = j;
         let span = self.span(start, self.pos);
@@ -1541,7 +1541,7 @@ impl<'a> Lexer<'a> {
         });
     }
 
-    // ------------------------------------------------------- işleçler/noktalama
+    // ------------------------------------------------------- operators/punctuation
 
     fn lex_punct_or_error(&mut self) {
         let start = self.pos;
@@ -1565,7 +1565,7 @@ impl<'a> Lexer<'a> {
                 start,
                 start + 1,
                 "kaynakta NUL (U+0000) bulunamaz",
-                "NUL karakterini kaldırın",
+                "remove the NUL character",
             );
         } else if c.is_whitespace() {
             self.diag(
@@ -1573,25 +1573,25 @@ impl<'a> Lexer<'a> {
                 start,
                 start + c.len_utf8(),
                 format!(
-                    "geçersiz boşluk karakteri `U+{:04X}`; yalnızca boşluk ve sekme kullanılabilir",
+                    "invalid whitespace character `U+{:04X}`; only space and tab are allowed",
                     c as u32
                 ),
-                "bu karakteri boşluk ya da sekme ile değiştirin",
+                "replace this character with a space or a tab",
             );
         } else {
             self.diag(
                 "E0001",
                 start,
                 start + c.len_utf8(),
-                format!("tanınmayan karakter `{c}`"),
-                "bu karakteri kaldırın ya da geçerli bir Cantle belirteci yazın",
+                format!("unrecognized character `{c}`"),
+                "remove this character or write a valid Cantle token",
             );
         }
         self.pos += c.len_utf8();
     }
 }
 
-/// En uzun eşleşme sırasına göre işleç ve noktalama tablosu.
+/// Operator and punctuation table, ordered by longest match first.
 const PUNCT_TABLE: &[(&str, TokenKind)] = &[
     ("..=", TokenKind::DotDotEq),
     ("..<", TokenKind::DotDotLt),
@@ -1644,7 +1644,7 @@ const PUNCT_TABLE: &[(&str, TokenKind)] = &[
     (".", TokenKind::Dot),
 ];
 
-/// `"` ile başlayan iç içe dizgiyi atlar; kapanış tırnağından sonraki konumu döndürür.
+/// Skips a nested string starting with `"`; returns the position after its closing quote.
 fn skip_nested_string(src: &str, mut j: usize) -> usize {
     while j < src.len() {
         let c = src[j..].chars().next().unwrap();
@@ -1662,7 +1662,7 @@ fn skip_nested_string(src: &str, mut j: usize) -> usize {
     j
 }
 
-/// `'` ile başlayan iç içe karakter değişmezini atlar.
+/// Skips a nested character literal starting with `'`.
 fn skip_nested_char(src: &str, mut j: usize) -> usize {
     let mut limit = 0;
     while j < src.len() && limit < 12 {
@@ -1721,7 +1721,7 @@ mod tests {
         assert!(ks.contains(&KwIf));
         assert!(ks.contains(&KwElse));
         assert!(lex(src).diagnostics.is_empty());
-        // `iff` tek bir tanımlayıcıdır.
+        // `iff` is a single identifier.
         let r = lex("iff if f");
         assert_eq!(r.tokens[0].kind, Ident);
         assert_eq!(r.tokens[0].text("iff if f"), "iff");
@@ -1787,7 +1787,7 @@ mod tests {
         let parts = tok.parts.as_ref().unwrap();
         match &parts[0] {
             StringPart::Text(t) => assert_eq!(t, "Merhaba, "),
-            _ => panic!("ilk parça metin olmalı"),
+            _ => panic!("the first part should be text"),
         }
         match &parts[1] {
             StringPart::Interp {
@@ -1799,7 +1799,7 @@ mod tests {
                 assert!(format_spec.is_none());
                 assert_eq!(span.slice(src), "ad");
             }
-            _ => panic!("ikinci parça enterpolasyon olmalı"),
+            _ => panic!("the second part should be interpolation"),
         }
         match &parts[3] {
             StringPart::Interp {
@@ -1808,11 +1808,11 @@ mod tests {
                 assert_eq!(expr, "3.14159");
                 assert_eq!(format_spec.as_ref().unwrap().text, ">8.2");
             }
-            _ => panic!("biçimli enterpolasyon bekleniyordu"),
+            _ => panic!("expected formatted interpolation"),
         }
         match parts.last().unwrap() {
             StringPart::Text(t) => assert_eq!(t, " {x}"),
-            _ => panic!("son parça metin olmalı"),
+            _ => panic!("the last part should be text"),
         }
     }
 
@@ -1852,7 +1852,7 @@ mod tests {
         assert_eq!(codes("\"tek } parantez\""), vec!["E0011"]);
         assert_eq!(codes(r#""\q""#), vec!["E0004"]);
         assert_eq!(codes(r#""\x4""#), vec!["E0004"]);
-        // Açık kalan iç içe geçme hem E0011 hem de kapanmamış dize E0003 üretir.
+        // Unclosed nesting produces both E0011 and unterminated string E0003.
         assert_eq!(codes("\"a {b\""), vec!["E0011", "E0003"]);
     }
 
@@ -1871,7 +1871,7 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!(codes("r#\"kapanmadı"), vec!["E0008"]);
-        // `r` tek başına tanımlayıcıdır.
+        // `r` alone is an identifier.
         assert_eq!(kinds("r"), vec![TokenKind::Ident]);
     }
 
@@ -1906,7 +1906,7 @@ mod tests {
                 CommentKind::Block
             ]
         );
-        // Yorumlar belirteç üretmez; ilk gerçek belirteç `fn` olur.
+        // Comments do not produce tokens; the first real token is `fn`.
         let first = r.tokens.iter().find(|t| t.kind != TokenKind::NL).unwrap();
         assert_eq!(first.kind, TokenKind::KwFn);
         assert_eq!(codes("/* açık"), vec!["E0006"]);
@@ -1922,7 +1922,7 @@ mod tests {
         use TokenKind::*;
         let ks = kinds("f(\n 1,\n 2\n)\n[1,\n 2]\n");
         let nl = ks.iter().filter(|k| **k == NL).count();
-        assert!(nl >= 1 && nl <= 2, "sadece ifade dışındaki satır sonları: {:?}", ks);
+        assert!(nl >= 1 && nl <= 2, "only newlines outside expressions: {:?}", ks);
         let r = lex("f(\n 1,\n 2\n)");
         assert!(!r.tokens.iter().any(|t| t.kind == NL));
         let r = lex("[1,\n 2,\n]");
@@ -1931,16 +1931,16 @@ mod tests {
 
     #[test]
     fn newlines_inside_a_block_within_parens_are_kept() {
-        // Çağrı argümanı içindeki kapanışın gövdesi: deyimler satır sonuyla ayrılır.
+        // A closure body inside a call argument: statements are separated by newlines.
         let src = "f(|g| {\n a()\n b()\n})";
         let r = lex(src);
-        // `{` sonrası ve `}` öncesi satır sonları bastırılır; aradaki kalır.
+        // Suppress newlines after `{` and before `}`; keep the ones in between.
         assert_eq!(r.tokens.iter().filter(|t| t.kind == TokenKind::NL).count(), 1);
-        // Blok kapandıktan sonra parantez içi bastırma yeniden geçerli:
-        // `, 2` sonrası satır sonu yine bastırılır, blok içindeki kalır.
+        // Parenthesis-based suppression resumes after the block closes:
+        // suppress the newline after `, 2` again, but keep the one inside the block.
         let r = lex("f({\n a()\n b()\n}, 2\n)");
         assert_eq!(r.tokens.iter().filter(|t| t.kind == TokenKind::NL).count(), 1);
-        // `}` öncesi satır sonu her durumda bastırılır.
+        // A newline before `}` is always suppressed.
         let r = lex("f({\n a()\n}, 2)");
         assert_eq!(r.tokens.iter().filter(|t| t.kind == TokenKind::NL).count(), 0);
         let r = lex("f(\n 1,\n 2\n)");
@@ -1950,8 +1950,8 @@ mod tests {
     fn wildcard_import_star_does_not_continue_the_line() {
         let r = lex("use game.*\nfn f() {}\n");
         let ks: Vec<TokenKind> = r.tokens.iter().map(|t| t.kind).collect();
-        assert!(ks.contains(&TokenKind::NL), "use game.* sonrası satır sonu gelmeli: {:?}", ks);
-        // Gerçek çarpma işleci satırı sürdürür.
+        assert!(ks.contains(&TokenKind::NL), "a newline should follow use game.*: {:?}", ks);
+        // A real multiplication operator continues the line.
         let r = lex("let x = a *\n b");
         assert!(!r.tokens.iter().any(|t| t.kind == TokenKind::NL));
     }

@@ -1,0 +1,258 @@
+// term — terminal text styling with ANSI escape sequences.
+// Every function returns a string; nothing here writes to the terminal, so the
+// output can be captured, tested or written to a file.
+use std.env.*
+
+/// The escape character (code 27) that starts every ANSI sequence.
+const ESC: String = "{Char::from_code(27)}"
+
+/// The sequence that turns every style off again.
+pub const RESET: String = "{ESC}[0m"
+
+/// Wraps `text` in an SGR style: `style("hi", 1)` is bold, `style("hi", 31)` is red.
+pub fn style(text: String, code: Int) -> String {
+    "{ESC}[{code}m{text}{RESET}"
+}
+
+/// Black text (color 30).
+pub fn black(text: String) -> String { style(text, 30) }
+/// Red text (color 31).
+pub fn red(text: String) -> String { style(text, 31) }
+/// Green text (color 32).
+pub fn green(text: String) -> String { style(text, 32) }
+/// Yellow text (color 33).
+pub fn yellow(text: String) -> String { style(text, 33) }
+/// Blue text (color 34).
+pub fn blue(text: String) -> String { style(text, 34) }
+/// Magenta text (color 35).
+pub fn magenta(text: String) -> String { style(text, 35) }
+/// Cyan text (color 36).
+pub fn cyan(text: String) -> String { style(text, 36) }
+/// White text (color 37).
+pub fn white(text: String) -> String { style(text, 37) }
+/// Bright black text, usually shown as gray (color 90).
+pub fn gray(text: String) -> String { style(text, 90) }
+
+/// Bold text (code 1).
+pub fn bold(text: String) -> String { style(text, 1) }
+/// Dim text (code 2).
+pub fn dim(text: String) -> String { style(text, 2) }
+/// Italic text (code 3).
+pub fn italic(text: String) -> String { style(text, 3) }
+/// Underlined text (code 4).
+pub fn underline(text: String) -> String { style(text, 4) }
+/// Swaps foreground and background (code 7).
+pub fn inverse(text: String) -> String { style(text, 7) }
+
+/// Bold and underlined, meant for section titles.
+pub fn heading(text: String) -> String {
+    "{ESC}[1;4m{text}{RESET}"
+}
+
+/// Green, for success messages.
+pub fn ok(text: String) -> String { green(text) }
+/// Yellow, for warnings.
+pub fn warn(text: String) -> String { yellow(text) }
+/// Red, for errors.
+pub fn fail(text: String) -> String { red(text) }
+/// Cyan, for informational messages.
+pub fn info(text: String) -> String { cyan(text) }
+
+/// Colors `text` by color name: `red`, `green`, `yellow`, `blue`, `magenta`,
+/// `cyan`, `white`, `black`, `gray`. Unknown names return the text unchanged.
+pub fn badge(text: String, color: String) -> String {
+    match color {
+        "black" => black(text),
+        "red" => red(text),
+        "green" => green(text),
+        "yellow" => yellow(text),
+        "blue" => blue(text),
+        "magenta" => magenta(text),
+        "cyan" => cyan(text),
+        "white" => white(text),
+        "gray" | "grey" => gray(text),
+        _ => text,
+    }
+}
+
+/// Removes every ANSI escape sequence (colors, styles, cursor movement) from `text`.
+pub fn strip_ansi(text: String) -> String {
+    let cs = text.chars()
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        if cs[i].code() == 27 {
+            // Skip the whole sequence: ESC [ ... final byte in @..~
+            var j = i + 1
+            if j < cs.len() && cs[j] == '[' {
+                j = j + 1
+                while j < cs.len() {
+                    let c = cs[j].code()
+                    j = j + 1
+                    if c >= 64 && c <= 126 { break }
+                }
+            } else {
+                j = j + 1
+            }
+            i = j
+        } else {
+            sb.push_char(cs[i])
+            i = i + 1
+        }
+    }
+    sb.build()
+}
+
+/// Number of visible characters in `text`, ignoring ANSI escape sequences.
+pub fn visible_len(text: String) -> Int {
+    strip_ansi(text).char_count()
+}
+
+/// Pads `text` on the right with spaces until it is `width` visible characters wide.
+pub fn pad_visible(text: String, width: Int) -> String {
+    let len = visible_len(text)
+    if len >= width { return text }
+    var sb = StringBuilder::new()
+    sb.push(text)
+    var i = len
+    while i < width {
+        sb.push_char(' ')
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Draws a box around `lines` with an optional `title` on the top border.
+/// The border is drawn with `+`, `-` and `|`, so it works on every terminal.
+pub fn box(title: String, lines: List<String>) -> String {
+    var width = visible_len(title)
+    for line in lines {
+        let len = visible_len(line)
+        if len > width { width = len }
+    }
+    var bar = StringBuilder::new()
+    var i = 0
+    while i < width + 2 {
+        bar.push_char('-')
+        i = i + 1
+    }
+    let rule = bar.build()
+    var sb = StringBuilder::new()
+    if title.is_empty() {
+        sb.push("+{rule}+\n")
+    } else {
+        sb.push("+ {title} {rule}+\n")
+    }
+    for line in lines {
+        sb.push("| {pad_visible(line, width)} |\n")
+    }
+    sb.push("+{rule}+")
+    sb.build()
+}
+
+/// Renders a simple aligned table: a header row, a dashed rule, then every row.
+/// Columns are separated by two spaces and padded to their widest cell.
+pub fn table(headers: List<String>, rows: List<List<String>>) -> String {
+    let cols = headers.len()
+    var widths = List::new()
+    for h in headers {
+        widths.push(visible_len(h))
+    }
+    for row in rows {
+        var c = 0
+        while c < cols && c < row.len() {
+            let len = visible_len(row[c])
+            if len > widths[c] { widths[c] = len }
+            c = c + 1
+        }
+    }
+    var sb = StringBuilder::new()
+    sb.push(table_row(headers, widths))
+    sb.push("\n")
+    var dashes = List::new()
+    for w in widths {
+        var d = StringBuilder::new()
+        var i = 0
+        while i < w {
+            d.push_char('-')
+            i = i + 1
+        }
+        dashes.push(d.build())
+    }
+    sb.push(table_row(dashes, widths))
+    for row in rows {
+        sb.push("\n")
+        sb.push(table_row(row, widths))
+    }
+    sb.build()
+}
+
+fn table_row(cells: List<String>, widths: List<Int>) -> String {
+    var sb = StringBuilder::new()
+    var c = 0
+    while c < widths.len() {
+        if c > 0 { sb.push("  ") }
+        let cell = if c < cells.len() { cells[c] } else { "" }
+        sb.push(pad_visible(cell, widths[c]))
+        c = c + 1
+    }
+    sb.build()
+}
+
+/// A text progress bar: `[#####-----]  50%` for `progress_bar(0.5, 10)`.
+/// `fraction` is clamped into `[0.0, 1.0]`.
+pub fn progress_bar(fraction: Float, width: Int) -> String {
+    if width <= 0 { panic("progress_bar needs a positive width, got {width}") }
+    var f = fraction
+    if f < 0.0 { f = 0.0 }
+    if f > 1.0 { f = 1.0 }
+    var filled = (f * width.to_float() + 0.5).to_int()
+    if filled > width { filled = width }
+    if filled < 0 { filled = 0 }
+    var sb = StringBuilder::new()
+    sb.push_char('[')
+    var i = 0
+    while i < width {
+        if i < filled { sb.push_char('#') } else { sb.push_char('-') }
+        i = i + 1
+    }
+    sb.push_char(']')
+    var pct = (f * 100.0 + 0.5).to_int()
+    let pad = if pct < 10 { "  " } else if pct < 100 { " " } else { "" }
+    sb.push(" {pad}{pct}%")
+    sb.build()
+}
+
+/// The width of the terminal in columns: `$COLUMNS` when set and valid, else 80.
+pub fn term_width() -> Int {
+    match std.env.var("COLUMNS") {
+        Some(v) => match v.trim().parse_int() {
+            Some(n) => if n >= 20 { n } else { 20 },
+            None => 80,
+        },
+        None => 80,
+    }
+}
+
+/// The sequence that clears the whole screen and moves the cursor home.
+pub fn clear_screen() -> String {
+    "{ESC}[2J{ESC}[H"
+}
+
+/// The sequence that clears the current line and returns the cursor to its start.
+pub fn clear_line() -> String {
+    "{ESC}[2K\r"
+}
+
+/// Moves the cursor to `row` and `column` (both 1-based).
+pub fn move_to(row: Int, column: Int) -> String {
+    "{ESC}[{row};{column}H"
+}
+
+/// A spinner frame for animation step `step` (0..3): `|`, `/`, `-`, `\`.
+pub fn spinner_frame(step: Int) -> String {
+    let frames = ["|", "/", "-", "\\"]
+    var i = step % 4
+    if i < 0 { i = i + 4 }
+    frames[i]
+}

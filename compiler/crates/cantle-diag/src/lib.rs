@@ -1,32 +1,32 @@
 //! # cantle-diag
 //!
-//! Cantle 0.1 derleyicisinin tanı altyapısı. Bu sandık (crate) sözlüksel
-//! çözümleyici, ayrıştırıcı ve komut satırı arasında paylaşılan üç şeyi
-//! tanımlar:
+//! Diagnostic infrastructure for the Cantle 0.1 compiler. This crate defines three
+//! components shared by the lexer, parser, and command-line interface:
+
 //!
-//! * [`Span`]: kaynak içindeki bayt aralığı (yarı açık: `[start, end)`),
-//! * [`Diagnostic`]: kod, önem, Türkçe mesaj, konum, etiket, yardım ve notlar,
-//! * [`Renderer`]: insan-okur (satır numarası, `|` çizgisi, `^` işaretçisi) ve
-//!   `--json` (alan adları Türkçe) biçimleri.
+//! * [`Span`]: a byte range in the source (half-open: `[start, end)`),
+//! * [`Diagnostic`]: code, severity, English message, location, label, help, and notes,
+//! * [`Renderer`]: human-readable (line numbers, `|` gutter, `^` marker) and
+//!   `--json` (English field names) output formats.
 //!
-//! Biçim, dil referansının 17. bölümündeki taslağa uyar:
+//! The format follows the sketch in section 17 of the language reference:
 //!
 //! ```text
-//! hata[E0100]: mesaj
-//!   --> dosya.cnt:3:5
+//! error[E0100]: message
+//!   --> example.cnt:3:5
 //!    |
 //!  3 |     let x = ;
-//!    |             ^ burada bir ifade bekleniyordu
+//!    |             ^ expected an expression here
 //!    |
-//! yardım: ...
+//! help: ...
 //! ```
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
 
-/// Kaynak içindeki yarı açık bayt aralığı: `[start, end)`.
+/// A half-open byte range in the source: `[start, end)`.
 ///
-/// Aralıklar her zaman UTF-8 karakter sınırlarındadır; `start <= end`.
+/// Spans always fall on UTF-8 character boundaries; `start <= end`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Span {
     pub start: usize,
@@ -34,7 +34,7 @@ pub struct Span {
 }
 
 impl Span {
-    /// `start..end` aralığı (`end < start` ise `end = start` yapılır).
+    /// The `start..end` range (`end` is set to `start` if `end < start`).
     pub fn new(start: usize, end: usize) -> Span {
         Span {
             start,
@@ -42,12 +42,12 @@ impl Span {
         }
     }
 
-    /// Sıfır genişlikte, `at` noktasındaki aralık.
+    /// A zero-width span at `at`.
     pub fn point(at: usize) -> Span {
         Span { start: at, end: at }
     }
 
-    /// İki aralığı kapsayan en küçük aralık.
+    /// The smallest span containing both spans.
     pub fn to(self, other: Span) -> Span {
         Span {
             start: self.start.min(other.start),
@@ -63,7 +63,7 @@ impl Span {
         self.end <= self.start
     }
 
-    /// Aralığı kaynak metninden keser (sınırlar karakter sınırına yuvarlanır).
+    /// Slices the span from source text (bounds are rounded to character boundaries).
     pub fn slice<'a>(&self, source: &'a str) -> &'a str {
         let s = floor_char_boundary(source, self.start);
         let mut e = floor_char_boundary(source, self.end.max(s));
@@ -74,7 +74,7 @@ impl Span {
     }
 }
 
-/// `source` içinde `at` noktasını karakter sınırına aşağı yuvarlar.
+/// Rounds `at` down to a character boundary in `source`.
 fn floor_char_boundary(source: &str, at: usize) -> usize {
     let mut i = at.min(source.len());
     while i > 0 && !source.is_char_boundary(i) {
@@ -83,7 +83,7 @@ fn floor_char_boundary(source: &str, at: usize) -> usize {
     i
 }
 
-/// `source` içinde `at` noktasını karakter sınırına yukarı yuvarlar.
+/// Rounds `at` up to a character boundary in `source`.
 fn ceil_char_boundary(source: &str, at: usize) -> usize {
     let mut i = at.min(source.len());
     while i < source.len() && !source.is_char_boundary(i) {
@@ -92,7 +92,7 @@ fn ceil_char_boundary(source: &str, at: usize) -> usize {
     i
 }
 
-/// Kaynak satır başlangıçlarının dizini. `\n`, `\r\n` ve `\r` satır sonu sayılır.
+/// Index of source line starts. `\n`, `\r\n`, and `\r` count as line endings.
 #[derive(Clone, Debug)]
 pub struct LineIndex {
     starts: Vec<usize>,
@@ -124,12 +124,12 @@ impl LineIndex {
         LineIndex { starts }
     }
 
-    /// Satır sayısı (boş dosya için 1).
+    /// Number of lines (1 for an empty file).
     pub fn line_count(&self) -> usize {
         self.starts.len()
     }
 
-    /// `offset` noktasının 0 tabanlı satır indeksi.
+    /// Zero-based line index containing `offset`.
     pub fn line_of(&self, offset: usize) -> usize {
         match self.starts.binary_search(&offset) {
             Ok(i) => i,
@@ -137,13 +137,13 @@ impl LineIndex {
         }
     }
 
-    /// 0 tabanlı satır indeksinin bayt başlangıcı.
+    /// Byte start of a zero-based line index.
     pub fn line_start(&self, line: usize) -> usize {
         let i = line.min(self.starts.len().saturating_sub(1));
         self.starts.get(i).copied().unwrap_or(0)
     }
 
-    /// Satırın (satır sonu olmadan) bayt aralığı.
+    /// Byte range of a line (excluding the line ending).
     pub fn line_range(&self, source: &str, line: usize) -> (usize, usize) {
         let start = self.line_start(line);
         let end = if line + 1 < self.starts.len() {
@@ -154,7 +154,7 @@ impl LineIndex {
         (start, end.min(source.len()))
     }
 
-    /// Satırın metni (satır sonu işaretleri kırpılmış).
+    /// Line text (with line-ending characters trimmed).
     pub fn line_text<'a>(&self, source: &'a str, line: usize) -> &'a str {
         let (start, end) = self.line_range(source, line);
         let mut text = &source[start..end];
@@ -167,8 +167,8 @@ impl LineIndex {
         text
     }
 
-    /// `offset` noktasının 1 tabanlı (satır, sütun) değeri. Sütun Unicode
-    /// skaleri sayısıyla ölçülür.
+    /// One-based (line, column) position of `offset`. The column is measured in
+    /// Unicode scalar values.
     pub fn line_col(&self, source: &str, offset: usize) -> (usize, usize) {
         let off = floor_char_boundary(source, offset);
         let line = self.line_of(off);
@@ -178,7 +178,7 @@ impl LineIndex {
     }
 }
 
-/// Tanının önem derecesi.
+/// Diagnostic severity.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Severity {
     Error,
@@ -187,31 +187,31 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// Türkçe başlık sözcüğü: `hata`, `uyarı`, `lint`.
-    pub fn tr(self) -> &'static str {
+    /// Short heading word used in rendered diagnostics: `error`, `warning`, `lint`.
+    pub fn label(self) -> &'static str {
         match self {
-            Severity::Error => "hata",
-            Severity::Warning => "uyarı",
+            Severity::Error => "error",
+            Severity::Warning => "warning",
             Severity::Lint => "lint",
         }
     }
 }
 
-/// Tek bir tanı: kod, önem, Türkçe mesaj, konum ve isteğe bağlı etiket,
-/// yardım ve notlar.
+/// A single diagnostic: code, severity, English message, location, and optional label,
+/// help, and notes.
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
-    /// Kararlı tanı kodu: `E00xx`, `E01xx`, `W0xxx`, `L0xxx`.
+    /// Stable diagnostic code: `E00xx`, `E01xx`, `W0xxx`, `L0xxx`.
     pub code: String,
     pub severity: Severity,
-    /// Ne oldu (tek cümle, Türkçe).
+    /// What happened (one sentence, in English).
     pub message: String,
     pub span: Span,
-    /// `^` işaretçisinin yanındaki kısa açıklama.
+    /// Short description next to the `^` marker.
     pub label: Option<String>,
-    /// `yardım: ...` satırı.
+    /// `help: ...` line.
     pub help: Option<String>,
-    /// `not: ...` satırları.
+    /// `note: ...` lines.
     pub notes: Vec<String>,
 }
 
@@ -255,7 +255,7 @@ impl Diagnostic {
     }
 }
 
-/// Tanıları belirlenimli sıraya dizer: (başlangıç, bitiş, kod). Kararlı sıralamadır.
+/// Sorts diagnostics deterministically by (start, end, code).
 pub fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|a, b| {
         a.span
@@ -266,7 +266,7 @@ pub fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
     });
 }
 
-/// Tanıları insan-okur ya da JSON biçiminde yazan yardımcı.
+/// Helper for rendering diagnostics as human-readable text or JSON.
 pub struct Renderer<'a> {
     pub file: &'a str,
     pub source: &'a str,
@@ -282,11 +282,11 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// İnsan-okur tanı metni (sonda satır sonu vardır).
+    /// Human-readable diagnostic text (ends with a newline).
     pub fn render(&self, d: &Diagnostic) -> String {
         let mut out = String::new();
         let (line, col) = self.index.line_col(self.source, d.span.start);
-        let _ = writeln!(out, "{}[{}]: {}", d.severity.tr(), d.code, d.message);
+        let _ = writeln!(out, "{}[{}]: {}", d.severity.label(), d.code, d.message);
         let _ = writeln!(out, "  --> {}:{}:{}", self.file, line, col);
 
         let line0 = line.saturating_sub(1);
@@ -298,7 +298,7 @@ impl<'a> Renderer<'a> {
         let _ = writeln!(out, "{} |", gutter);
         let _ = writeln!(out, "{:>width$} | {}", line, text, width = width);
 
-        // İşaretçi: aralığı bu satıra kırp.
+        // Marker: clamp the span to this line.
         let start = d.span.start.max(line_start).min(line_end);
         let end = d.span.end.max(start + 1).min(line_end);
         let pad: usize = self.source[line_start..start].chars().count();
@@ -314,16 +314,16 @@ impl<'a> Renderer<'a> {
         let _ = writeln!(out, "{} |", gutter);
 
         if let Some(help) = &d.help {
-            let _ = writeln!(out, "yardım: {}", help);
+            let _ = writeln!(out, "help: {}", help);
         }
         for note in &d.notes {
-            let _ = writeln!(out, "not: {}", note);
+            let _ = writeln!(out, "note: {}", note);
         }
         out
     }
 
-    /// Tek satırlık JSON nesnesi (alan adları Türkçe, taslak şema):
-    /// `{"kod","önem","mesaj","dosya","satır","sütun","yardım","notlar"}`.
+    /// Single-line JSON object:
+    /// `{"code","severity","message","file","line","column","help","notes"}`.
     pub fn render_json(&self, d: &Diagnostic) -> String {
         let (line, col) = self.index.line_col(self.source, d.span.start);
         let help = match &d.help {
@@ -337,9 +337,9 @@ impl<'a> Renderer<'a> {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"kod\":{},\"önem\":{},\"mesaj\":{},\"dosya\":{},\"satır\":{},\"sütun\":{},\"yardım\":{},\"notlar\":[{}]}}",
+            "{{\"code\":{},\"severity\":{},\"message\":{},\"file\":{},\"line\":{},\"column\":{},\"help\":{},\"notes\":[{}]}}",
             json_string(&d.code),
-            json_string(d.severity.tr()),
+            json_string(d.severity.label()),
             json_string(&d.message),
             json_string(self.file),
             line,
@@ -349,7 +349,7 @@ impl<'a> Renderer<'a> {
         )
     }
 
-    /// Bütün tanıları insan-okur biçimde birleştirir.
+    /// Combines all diagnostics in human-readable format.
     pub fn render_all(&self, diagnostics: &[Diagnostic]) -> String {
         let mut out = String::new();
         for (i, d) in diagnostics.iter().enumerate() {
@@ -361,7 +361,7 @@ impl<'a> Renderer<'a> {
         out
     }
 
-    /// Bütün tanıları JSON dizisi olarak yazar.
+    /// Writes all diagnostics as a JSON array.
     pub fn render_json_all(&self, diagnostics: &[Diagnostic]) -> String {
         let items = diagnostics
             .iter()
@@ -372,7 +372,7 @@ impl<'a> Renderer<'a> {
     }
 }
 
-/// Bir metni JSON dizgisi olarak (tırnaklar dahil) kaçışlar.
+/// Escapes text as a JSON string (including quotation marks).
 pub fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -415,20 +415,20 @@ mod tests {
     fn line_col_counts_unicode_scalars() {
         let src = "let ad = \"dünya\"\n";
         let idx = LineIndex::new(src);
-        let at = src.rfind('d').unwrap() + 1; // 'ü' başlangıcı
+        let at = src.rfind('d').unwrap() + 1; // start of 'ü'
         assert_eq!(idx.line_col(src, at), (1, 12));
     }
 
     #[test]
     fn render_matches_reference_shape() {
         let src = "fn main() {\n    let x = ;\n}\n";
-        let r = Renderer::new("ornek.cnt", src);
+        let r = Renderer::new("example.cnt", src);
         let at = src.find(';').unwrap();
-        let d = Diagnostic::error("E0022", Span::new(at, at + 1), "ifade bekleniyordu")
-            .with_label("burada bir ifade bekleniyordu")
-            .with_help("değişken adı ya da değişmez yazın");
+        let d = Diagnostic::error("E0022", Span::new(at, at + 1), "expected an expression")
+            .with_label("an expression is expected here")
+            .with_help("write a variable name or a literal");
         let text = r.render(&d);
-        let expected = "hata[E0022]: ifade bekleniyordu\n  --> ornek.cnt:2:13\n   |\n 2 |     let x = ;\n   |             ^ burada bir ifade bekleniyordu\n   |\nyardım: değişken adı ya da değişmez yazın\n";
+        let expected = "error[E0022]: expected an expression\n  --> example.cnt:2:13\n   |\n 2 |     let x = ;\n   |             ^ an expression is expected here\n   |\nhelp: write a variable name or a literal\n";
         assert_eq!(text, expected);
     }
 
@@ -436,7 +436,7 @@ mod tests {
     fn render_clips_multiline_span_to_first_line() {
         let src = "aaa\nbbb\nccc\n";
         let r = Renderer::new("x.cnt", src);
-        let d = Diagnostic::error("E0001", Span::new(1, 9), "çok satırlı");
+        let d = Diagnostic::error("E0001", Span::new(1, 9), "multiline");
         let text = r.render(&d);
         assert!(text.contains(" 1 | aaa"));
         assert!(text.contains("^^"));
@@ -446,18 +446,18 @@ mod tests {
     fn json_escapes_and_fields() {
         let src = "let a = \"x\"\n";
         let r = Renderer::new("a\"b.cnt", src);
-        let d = Diagnostic::error("E0001", Span::new(0, 3), "satır\nsonu")
-            .with_note("not \"bir\"")
-            .with_help("yardım");
+        let d = Diagnostic::error("E0001", Span::new(0, 3), "line\nbreak")
+            .with_note("note \"one\"")
+            .with_help("a help line");
         let json = r.render_json(&d);
-        assert!(json.contains("\"kod\":\"E0001\""));
-        assert!(json.contains("\"önem\":\"hata\""));
-        assert!(json.contains("\"mesaj\":\"satır\\nsonu\""));
-        assert!(json.contains("\"dosya\":\"a\\\"b.cnt\""));
-        assert!(json.contains("\"satır\":1"));
-        assert!(json.contains("\"sütun\":1"));
-        assert!(json.contains("\"yardım\":\"yardım\""));
-        assert!(json.contains("\"notlar\":[\"not \\\"bir\\\"\"]"));
+        assert!(json.contains("\"code\":\"E0001\""));
+        assert!(json.contains("\"severity\":\"error\""));
+        assert!(json.contains("\"message\":\"line\\nbreak\""));
+        assert!(json.contains("\"file\":\"a\\\"b.cnt\""));
+        assert!(json.contains("\"line\":1"));
+        assert!(json.contains("\"column\":1"));
+        assert!(json.contains("\"help\":\"a help line\""));
+        assert!(json.contains("\"notes\":[\"note \\\"one\\\"\"]"));
     }
 
     #[test]

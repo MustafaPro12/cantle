@@ -1,0 +1,7 @@
+[package]
+name = "random"
+version = "1.0.0"
+entry = "src/random.cnt"
+description = "Deterministic pseudo-random numbers: seeded generator, ranges, picks, shuffles and samples"
+license = "MIT"
+authors = ["Cantle contributors"]

@@ -1,0 +1,7 @@
+[package]
+name = "mathx"
+version = "1.0.0"
+entry = "src/mathx.cnt"
+description = "Integer and float math helpers: gcd, primes, statistics, interpolation and rounding"
+license = "MIT"
+authors = ["Cantle contributors"]

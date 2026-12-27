@@ -1,0 +1,7 @@
+[package]
+name = "algo"
+version = "1.0.0"
+entry = "src/algo.cnt"
+description = "Classic algorithms: searching, sorting, edit distance, anagrams, palindromes and text encoding helpers"
+license = "MIT"
+authors = ["Cantle contributors"]

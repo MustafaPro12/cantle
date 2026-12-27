@@ -1,0 +1,371 @@
+// algo — classic algorithms written in Cantle.
+// Searching (linear, binary), sorting (bubble, insertion, merge, quick),
+// text measures (Levenshtein distance, palindromes, anagrams, common prefix)
+// and small encodings (Caesar shift, run-length encoding).
+// Sorting functions never modify their input: they return a new sorted list.
+
+/// Index of the first occurrence of `target`, scanning from the left.
+pub fn linear_search(xs: List<Int>, target: Int) -> Option<Int> {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == target { return Some(i) }
+        i = i + 1
+    }
+    None
+}
+
+/// Index of `target` in an ascending sorted list, or none when it is absent.
+pub fn binary_search(xs: List<Int>, target: Int) -> Option<Int> {
+    var lo = 0
+    var hi = xs.len() - 1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == target {
+            return Some(mid)
+        } else if xs[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    None
+}
+
+/// A new list with the values of `xs` in ascending order (bubble sort).
+pub fn bubble_sort(xs: List<Int>) -> List<Int> {
+    var out = List::new()
+    for x in xs { out.push(x) }
+    let n = out.len()
+    var i = 0
+    while i < n {
+        var j = 0
+        while j + 1 < n - i {
+            if out[j] > out[j + 1] {
+                let tmp = out[j]
+                out[j] = out[j + 1]
+                out[j + 1] = tmp
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// A new list with the values of `xs` in ascending order (insertion sort).
+pub fn insertion_sort(xs: List<Int>) -> List<Int> {
+    var out = List::new()
+    for x in xs { out.push(x) }
+    var i = 1
+    while i < out.len() {
+        let key = out[i]
+        var j = i - 1
+        while j >= 0 && out[j] > key {
+            out[j + 1] = out[j]
+            j = j - 1
+        }
+        out[j + 1] = key
+        i = i + 1
+    }
+    out
+}
+
+/// A new list with the values of `xs` in ascending order (merge sort).
+pub fn merge_sort(xs: List<Int>) -> List<Int> {
+    if xs.len() <= 1 {
+        var single = List::new()
+        for x in xs { single.push(x) }
+        return single
+    }
+    let mid = xs.len() / 2
+    var left = List::new()
+    var right = List::new()
+    var i = 0
+    while i < xs.len() {
+        if i < mid {
+            left.push(xs[i])
+        } else {
+            right.push(xs[i])
+        }
+        i = i + 1
+    }
+    merge_sorted(merge_sort(left), merge_sort(right))
+}
+
+fn merge_sorted(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out = List::new()
+    var i = 0
+    var j = 0
+    while i < a.len() && j < b.len() {
+        if a[i] <= b[j] {
+            out.push(a[i])
+            i = i + 1
+        } else {
+            out.push(b[j])
+            j = j + 1
+        }
+    }
+    while i < a.len() {
+        out.push(a[i])
+        i = i + 1
+    }
+    while j < b.len() {
+        out.push(b[j])
+        j = j + 1
+    }
+    out
+}
+
+/// A new list with the values of `xs` in ascending order (quick sort).
+pub fn quick_sort(xs: List<Int>) -> List<Int> {
+    if xs.len() <= 1 {
+        var single = List::new()
+        for x in xs { single.push(x) }
+        return single
+    }
+    let pivot = xs[xs.len() / 2]
+    var less = List::new()
+    var equal = List::new()
+    var more = List::new()
+    for x in xs {
+        if x < pivot {
+            less.push(x)
+        } else if x > pivot {
+            more.push(x)
+        } else {
+            equal.push(x)
+        }
+    }
+    var head = quick_sort(less)
+    let tail = quick_sort(more)
+    for x in equal { head.push(x) }
+    for x in tail { head.push(x) }
+    head
+}
+
+/// Number of single-character insertions, deletions or replacements needed to
+/// turn `a` into `b` (Levenshtein distance).
+pub fn levenshtein(a: String, b: String) -> Int {
+    let ac = a.chars()
+    let bc = b.chars()
+    let m = ac.len()
+    let n = bc.len()
+    if m == 0 { return n }
+    if n == 0 { return m }
+    var prev = List::filled(0, n + 1)
+    var cur = List::filled(0, n + 1)
+    var j = 0
+    while j <= n {
+        prev[j] = j
+        j = j + 1
+    }
+    var i = 1
+    while i <= m {
+        cur[0] = i
+        j = 1
+        while j <= n {
+            var cost = 1
+            if ac[i - 1] == bc[j - 1] { cost = 0 }
+            let del = prev[j] + 1
+            let ins = cur[j - 1] + 1
+            let sub = prev[j - 1] + cost
+            var best = del
+            if ins < best { best = ins }
+            if sub < best { best = sub }
+            cur[j] = best
+            j = j + 1
+        }
+        let tmp = prev
+        prev = cur
+        cur = tmp
+        i = i + 1
+    }
+    prev[n]
+}
+
+/// Lowercases `text` and keeps only letters and digits.
+pub fn normalize_text(text: String) -> String {
+    let cs = text.to_lowercase().chars()
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if c.is_alphanumeric() { sb.push_char(c) }
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// True when `text` reads the same forwards and backwards, ignoring case,
+/// spaces and punctuation: `"A man, a plan, a canal: Panama"` is a palindrome.
+pub fn is_palindrome(text: String) -> Bool {
+    let cs = normalize_text(text).chars()
+    var i = 0
+    var j = cs.len() - 1
+    while i < j {
+        if cs[i] != cs[j] { return false }
+        i = i + 1
+        j = j - 1
+    }
+    true
+}
+
+/// True when `a` and `b` use exactly the same letters (ignoring case, spaces
+/// and punctuation).
+pub fn is_anagram(a: String, b: String) -> Bool {
+    let na = normalize_text(a)
+    let nb = normalize_text(b)
+    if na.char_count() != nb.char_count() { return false }
+    var counts = Map::new()
+    for c in na.chars() {
+        let key = "{c}"
+        let current = match counts.get(key) {
+            Some(n) => n,
+            None => 0,
+        }
+        counts.insert(key, current + 1)
+    }
+    for c in nb.chars() {
+        let key = "{c}"
+        match counts.get(key) {
+            Some(n) => {
+                if n <= 0 { return false }
+                counts.insert(key, n - 1)
+            },
+            None => { return false },
+        }
+    }
+    true
+}
+
+/// The first pair of indices `(i, j)` with `i < j` whose values add up to
+/// `target`, or none when no such pair exists.
+pub fn two_sum(xs: List<Int>, target: Int) -> Option<(Int, Int)> {
+    var i = 0
+    while i < xs.len() {
+        var j = i + 1
+        while j < xs.len() {
+            if xs[i] + xs[j] == target { return Some((i, j)) }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    None
+}
+
+/// The largest sum of any non-empty contiguous run of values (Kadane's
+/// algorithm). An empty list gives 0.
+pub fn max_subarray_sum(xs: List<Int>) -> Int {
+    if xs.is_empty() { return 0 }
+    var best = xs[0]
+    var cur = xs[0]
+    var i = 1
+    while i < xs.len() {
+        if cur < 0 {
+            cur = xs[i]
+        } else {
+            cur = cur + xs[i]
+        }
+        if cur > best { best = cur }
+        i = i + 1
+    }
+    best
+}
+
+/// Shifts every Latin letter in `text` forward by `shift` places, wrapping
+/// around the alphabet. Other characters are kept as they are; a negative
+/// shift moves backwards. `caesar_shift(caesar_shift(t, 3), -3)` is `t`.
+pub fn caesar_shift(text: String, shift: Int) -> String {
+    var s = shift % 26
+    if s < 0 { s = s + 26 }
+    let cs = text.chars()
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        let code = c.code()
+        if code >= 65 && code <= 90 {
+            sb.push_char(Char::from_code(65 + (code - 65 + s) % 26))
+        } else if code >= 97 && code <= 122 {
+            sb.push_char(Char::from_code(97 + (code - 97 + s) % 26))
+        } else {
+            sb.push_char(c)
+        }
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Run-length encoding: `"aaabbc"` becomes `"a3b2c1"`.
+pub fn run_length_encode(text: String) -> String {
+    let cs = text.chars()
+    if cs.is_empty() { return "" }
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        var run = 1
+        var j = i + 1
+        while j < cs.len() && cs[j] == c {
+            run = run + 1
+            j = j + 1
+        }
+        sb.push_char(c)
+        sb.push("{run}")
+        i = j
+    }
+    sb.build()
+}
+
+/// Reverses `run_length_encode`. Returns none when the input is malformed
+/// (a digit without a letter, or a run longer than one million characters).
+pub fn run_length_decode(text: String) -> Option<String> {
+    let cs = text.chars()
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if c.is_digit() { return None }
+        i = i + 1
+        var count = 0
+        var seen = 0
+        while i < cs.len() && cs[i].is_digit() {
+            count = count * 10 + (cs[i].code() - 48)
+            seen = seen + 1
+            if count > 1000000 { return None }
+            i = i + 1
+        }
+        if seen == 0 { count = 1 }
+        var k = 0
+        while k < count {
+            sb.push_char(c)
+            k = k + 1
+        }
+    }
+    Some(sb.build())
+}
+
+/// The longest string that every word in `words` starts with. An empty list
+/// gives an empty string.
+pub fn longest_common_prefix(words: List<String>) -> String {
+    if words.is_empty() { return "" }
+    let first = words[0].chars()
+    var len = first.len()
+    var i = 1
+    while i < words.len() {
+        let other = words[i].chars()
+        var k = 0
+        while k < len && k < other.len() && first[k] == other[k] {
+            k = k + 1
+        }
+        len = k
+        i = i + 1
+    }
+    var sb = StringBuilder::new()
+    var j = 0
+    while j < len {
+        sb.push_char(first[j])
+        j = j + 1
+    }
+    sb.build()
+}

@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "algo",
+      "version": "1.0.0",
+      "description": "Classic algorithms: searching, sorting, edit distance, anagrams, palindromes and text encoding helpers",
+      "tags": [
+        "algorithms",
+        "sorting",
+        "search",
+        "text"
+      ],
+      "path": "algo",
+      "checksum": "sha256:2aeca8d62c570a44da6b7334a7f8df1d8e6919593fc829f2153ff9a417fdec4c",
+      "files": [
+        "Cantle.toml",
+        "src/algo.cnt",
+        "tests/algo_test.cnt"
+      ]
+    },
+    {
+      "name": "cli",
+      "version": "1.0.0",
+      "description": "Command-line argument parsing and plain-text output helpers for terminal tools",
+      "tags": [
+        "cli",
+        "arguments",
+        "terminal",
+        "help"
+      ],
+      "path": "cli",
+      "checksum": "sha256:73d68375fb850a03d1ac06c0ebada08da4bf9408e4a45f16bbaaad9cda3bcde0",
+      "files": [
+        "Cantle.toml",
+        "src/cli.cnt",
+        "tests/cli_test.cnt"
+      ]
+    },
+    {
+      "name": "collections",
+      "version": "1.0.0",
+      "description": "List and map utilities: ranges, chunks, windows, zipping, frequencies, searching and merging",
+      "tags": [
+        "lists",
+        "maps",
+        "functional",
+        "data"
+      ],
+      "path": "collections",
+      "checksum": "sha256:c3ea8bb283c94e739216216d3cf81bc2609450693abd40714f7c37688c4ef77b",
+      "files": [
+        "Cantle.toml",
+        "src/collections.cnt",
+        "tests/collections_test.cnt"
+      ]
+    },
+    {
+      "name": "json",
+      "version": "1.0.0",
+      "description": "JSON reader and writer: parse, stringify, pretty-print and access values",
+      "tags": [
+        "json",
+        "parser",
+        "serialization",
+        "data"
+      ],
+      "path": "json",
+      "checksum": "sha256:e57b6e05fd17f0623d66c8cd0c9e3d13f026ff9b10a5680e55dbe9d2892bc6d5",
+      "files": [
+        "Cantle.toml",
+        "src/json.cnt",
+        "tests/json_test.cnt"
+      ]
+    },
+    {
+      "name": "mathx",
+      "version": "1.0.0",
+      "description": "Integer and float math helpers: gcd, primes, statistics, interpolation and rounding",
+      "tags": [
+        "math",
+        "numbers",
+        "statistics",
+        "primes"
+      ],
+      "path": "mathx",
+      "checksum": "sha256:1c1b1377cef4ec42749a487800911bd8072eaa211100dde1d1fd8314e1508e01",
+      "files": [
+        "Cantle.toml",
+        "src/mathx.cnt",
+        "tests/mathx_test.cnt"
+      ]
+    },
+    {
+      "name": "random",
+      "version": "1.0.0",
+      "description": "Deterministic pseudo-random numbers: seeded generator, ranges, picks, shuffles and samples",
+      "tags": [
+        "random",
+        "seeded",
+        "shuffle",
+        "sampling"
+      ],
+      "path": "random",
+      "checksum": "sha256:08a5745db2a1b02f5e66f9d83a05a356c10650eb2d051999f581fa7f90f2b3ad",
+      "files": [
+        "Cantle.toml",
+        "src/random.cnt",
+        "tests/random_test.cnt"
+      ]
+    },
+    {
+      "name": "strings",
+      "version": "1.0.0",
+      "description": "Text helpers: case conversion, padding, wrapping, truncation, search and cleanup",
+      "tags": [
+        "text",
+        "strings",
+        "formatting",
+        "case"
+      ],
+      "path": "strings",
+      "checksum": "sha256:253f00c42ccdba9fcd4e31853e769a738b19799f58ad4c54eae6bccd7b61f1be",
+      "files": [
+        "Cantle.toml",
+        "src/strings.cnt",
+        "tests/strings_test.cnt"
+      ]
+    },
+    {
+      "name": "term",
+      "version": "1.0.0",
+      "description": "Terminal text styling: ANSI colors, boxes, tables, progress bars and width helpers",
+      "tags": [
+        "terminal",
+        "ansi",
+        "colors",
+        "tables"
+      ],
+      "path": "term",
+      "checksum": "sha256:c5cfed70a514799721ee59e7ecd81e72b5c01f50b76a2e9320d9a1c0109e2464",
+      "files": [
+        "Cantle.toml",
+        "src/term.cnt",
+        "tests/term_test.cnt"
+      ]
+    },
+    {
+      "name": "time",
+      "version": "1.0.0",
+      "description": "UTC dates and times, timestamps, stopwatch and human-readable durations",
+      "tags": [
+        "time",
+        "dates",
+        "clock",
+        "stopwatch"
+      ],
+      "path": "time",
+      "checksum": "sha256:54b992daec91439bcfbc01afbf76fd539bf2053f2b0ca673b8d34d45bfece50e",
+      "files": [
+        "Cantle.toml",
+        "src/time.cnt",
+        "tests/time_test.cnt"
+      ]
+    }
+  ]
+}

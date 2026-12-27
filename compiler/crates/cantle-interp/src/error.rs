@@ -31,6 +31,9 @@ pub struct RtError {
     pub kind: ErrorKind,
     pub message: String,
     pub span: Option<Span>,
+    /// Id of the module whose source `span` refers to. `None` means the
+    /// module that was running when the error reached the top level.
+    pub module: Option<usize>,
 }
 
 impl RtError {
@@ -39,6 +42,7 @@ impl RtError {
             kind: ErrorKind::Error,
             message: message.into(),
             span,
+            module: None,
         }
     }
 
@@ -47,6 +51,7 @@ impl RtError {
             kind: ErrorKind::Panic,
             message: message.into(),
             span,
+            module: None,
         }
     }
 
@@ -55,6 +60,7 @@ impl RtError {
             kind: ErrorKind::Expect,
             message: message.into(),
             span,
+            module: None,
         }
     }
 
@@ -68,6 +74,7 @@ impl RtError {
                 what.as_ref()
             ),
             span,
+            module: None,
         }
     }
 
@@ -86,6 +93,13 @@ impl RtError {
             ErrorKind::Panic => "panic",
             ErrorKind::Expect => "error",
             ErrorKind::Unsupported(_) => "error",
+        }
+    }
+
+    /// Records the module a span belongs to, unless it is already known.
+    pub fn tag_module(&mut self, module: usize) {
+        if self.span.is_some() && self.module.is_none() {
+            self.module = Some(module);
         }
     }
 

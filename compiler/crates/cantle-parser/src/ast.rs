@@ -1,26 +1,26 @@
-//! Cantle 0.1 soyut sözdizimi ağacı (CST: betik yaprak düğümleriyle birlikte).
+//! Cantle 0.1 concrete syntax tree (CST), including token leaves.
 //!
-//! Ağaç, ayrıştırıcının ürettiği *betikli* (concrete) ağaçtır: her düğüm bir
-//! [`NodeKind`] taşır, çocukları ya başka düğümler ya da ham belirteçlerdir.
-//! Bu sayede kaynak metnin tamamı kayıpsız temsil edilir; biçimlendirici,
-//! dil sunucusu ve tanılama araçları aynı ağacı kullanabilir.
+//! This is the *concrete* tree produced by the parser: each node carries a
+//! [`NodeKind`], and its children are either other nodes or raw tokens.
+//! This represents the entire source text without loss, so formatters,
+//! language servers, and diagnostic tools can all use the same tree.
 //!
-//! 0.1 iskeleti ağaç üzerinde anlam çözümlemesi yapmaz; `cantle check` yalnızca
-//! sözlüksel ve sözdizimsel tanıları raporlar.
+//! The 0.1 skeleton does not perform semantic analysis on the tree; `cantle check` reports only
+//! lexical and syntax diagnostics.
 
 use cantle_diag::Span;
 use cantle_lexer::Token;
 
-/// Ağaç düğümü türleri. Adlar kararlıdır; `parse --json` ve dökümlerde
-/// bu adlar kullanılır (küçük harf, alt çizgili).
+/// Tree node kinds. Names are stable and are used by `parse --json` and dumps
+/// (lowercase, with underscores).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum NodeKind {
-    // Kök
+    // Root
     Program,
-    /// Hata kurtarma sırasında atlanan bölge.
+    /// Region skipped during error recovery.
     Error,
 
-    // Öğeler
+    // Items
     FnItem,
     StructItem,
     EnumItem,
@@ -54,14 +54,14 @@ pub enum NodeKind {
     AssociatedType,
     UsePath,
 
-    // Deyimler
+    // Statements
     Block,
     LetStmt,
     ExpectStmt,
     AssignStmt,
     ExprStmt,
 
-    // Desenler
+    // Patterns
     PatWildcard,
     PatLiteral,
     PatNegInt,
@@ -76,7 +76,7 @@ pub enum NodeKind {
     PatRest,
     FieldPattern,
 
-    // Değişmezler
+    // Literals
     LitInt,
     LitFloat,
     LitStr,
@@ -86,7 +86,7 @@ pub enum NodeKind {
     LitNull,
     StrInterp,
 
-    // İfadeler
+    // Expressions
     ExprPath,
     PathSeg,
     EnumShorthand,
@@ -131,7 +131,7 @@ pub enum NodeKind {
     ExprStructLit,
     StructLitField,
 
-    // Türler
+    // Types
     TypePath,
     TypeParen,
     TypeTuple,
@@ -146,12 +146,12 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    /// Düğüm türünün kararlı adı (döküm ve JSON çıktısı).
+    /// Stable name for this node kind (used in dumps and JSON output).
     pub fn name(self) -> &'static str {
         use NodeKind::*;
         match self {
             Program => "program",
-            Error => "hata",
+            Error => "error",
             FnItem => "fn_item",
             StructItem => "struct_item",
             EnumItem => "enum_item",
@@ -268,7 +268,7 @@ impl NodeKind {
     }
 }
 
-/// Ağacın bir çocuğu: ya alt düğüm ya da ham belirteç (yaprak).
+/// A tree child: either a child node or a raw token (leaf).
 #[derive(Clone, Debug)]
 pub enum Element {
     Node(Node),
@@ -296,11 +296,11 @@ impl Element {
     }
 }
 
-/// Betikli ağaç düğümü.
+/// A concrete syntax tree node.
 #[derive(Clone, Debug)]
 pub struct Node {
     pub kind: NodeKind,
-    /// Düğümün kaynaktaki aralığı (çocukların en dışındaki sınırlar).
+    /// The node span in the source (the outer bounds of its children).
     pub span: Span,
     pub children: Vec<Element>,
 }
@@ -317,14 +317,14 @@ impl Node {
         self.span = self.span.to(t.span);
         self.children.push(Element::Token(t));
     }
-    /// Doğrudan çocuk düğümler arasında ilk `kind` türündekini bulur.
+    /// Finds the first direct child node of the given `kind`.
     pub fn child_node(&self, kind: NodeKind) -> Option<&Node> {
         self.children
             .iter()
             .filter_map(|e| e.as_node())
             .find(|n| n.kind == kind)
     }
-    /// Doğrudan çocuk düğümler arasında `kind` türündekileri sırayla döndürür.
+    /// Returns direct child nodes of the given `kind`, in order.
     pub fn child_nodes(&self, kind: NodeKind) -> Vec<&Node> {
         self.children
             .iter()
@@ -333,8 +333,8 @@ impl Node {
             .collect()
     }
 
-    /// Girintili S-ifadesi dökümü (insan-okur `cantle parse` çıktısı).
-    /// Belirteç yaprakları `src` kaynağından kesilerek yazılır.
+    /// Indented S-expression dump (the human-readable `cantle parse` output).
+    /// Token leaves are sliced from the source text in `src`.
     pub fn dump(&self, src: &str) -> String {
         let mut out = String::new();
         self.dump_into(&mut out, 0, src);
@@ -364,7 +364,7 @@ impl Node {
         out.push(')');
     }
 
-    /// JSON dökümü: `{"tur":..., "bas":..., "son":..., "cocuklar":[...]}`.
+    /// JSON dump: `{"kind":..., "start":..., "end":..., "children":[...]}`.
     pub fn dump_json(&self, src: &str) -> String {
         let mut out = String::new();
         self.json_into(&mut out, src);
@@ -372,13 +372,13 @@ impl Node {
     }
 
     fn json_into(&self, out: &mut String, src: &str) {
-        out.push_str("{\"tur\":\"");
+        out.push_str("{\"kind\":\"");
         out.push_str(self.kind.name());
-        out.push_str("\",\"baş\":");
+        out.push_str("\",\"start\":");
         out.push_str(&self.span.start.to_string());
-        out.push_str(",\"son\":");
+        out.push_str(",\"end\":");
         out.push_str(&self.span.end.to_string());
-        out.push_str(",\"çocuklar\":[");
+        out.push_str(",\"children\":[");
         for (i, child) in self.children.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -386,11 +386,11 @@ impl Node {
             match child {
                 Element::Node(n) => n.json_into(out, src),
                 Element::Token(t) => {
-                    out.push_str("{\"tur\":\"belirteç\",\"değer\":");
+                    out.push_str("{\"kind\":\"token\",\"text\":");
                     out.push_str(&json_string(t.text(src)));
-                    out.push_str(",\"baş\":");
+                    out.push_str(",\"start\":");
                     out.push_str(&t.span.start.to_string());
-                    out.push_str(",\"son\":");
+                    out.push_str(",\"end\":");
                     out.push_str(&t.span.end.to_string());
                     out.push('}');
                 }
@@ -400,7 +400,7 @@ impl Node {
     }
 }
 
-/// Ağacın kökü.
+/// The root of the tree.
 #[derive(Clone, Debug)]
 pub struct Tree {
     pub root: Node,
@@ -415,7 +415,7 @@ impl Tree {
     }
 }
 
-/// Dökümde dizge metinlerini tırnaklar (kaçışlar korunur).
+/// Quotes string text in dumps (preserving escapes).
 fn quote(text: &str) -> String {
     let mut s = String::with_capacity(text.len() + 2);
     s.push('"');
@@ -433,7 +433,7 @@ fn quote(text: &str) -> String {
     s
 }
 
-/// JSON dizgesi (kaçışlı).
+/// Escapes a string for JSON.
 pub fn json_string(text: &str) -> String {
     let mut s = String::with_capacity(text.len() + 2);
     s.push('"');

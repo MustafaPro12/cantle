@@ -14,6 +14,7 @@ pub mod error;
 pub mod format;
 pub mod interp;
 pub mod methods;
+pub mod modules;
 pub mod pattern;
 pub mod program;
 pub mod value;
@@ -21,6 +22,9 @@ pub mod value;
 pub use error::{ErrorKind, RtError, RunError, Signal};
 pub use format::{format_with_spec, parse_spec, FormatSpec};
 pub use interp::{ArgSpec, Interpreter, MethodOut, Place, TestOutcome};
+pub use modules::{
+    mask_uses, Imported, LoadFailure, Loaded, ModuleEnv, ModuleError, ModuleHost, ModuleState,
+};
 pub use program::{Program, TestBlock};
 pub use value::{
     format_float, show, show_nested, value_cmp, value_eq, Binding, ClosureVal, EnumPayload,

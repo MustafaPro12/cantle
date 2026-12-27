@@ -1,0 +1,353 @@
+// time — UTC dates, timestamps, stopwatches and duration formatting on top of std.time.
+// All calendar math is done in UTC with integer arithmetic, so it works on any platform.
+use std.time.now_ms as clock_ms
+use std.time.now_ns as clock_ns
+
+/// Milliseconds in one second.
+pub const SECOND_MS: Int = 1000
+/// Milliseconds in one minute.
+pub const MINUTE_MS: Int = 60000
+/// Milliseconds in one hour.
+pub const HOUR_MS: Int = 3600000
+/// Milliseconds in one day.
+pub const DAY_MS: Int = 86400000
+
+const DAYS_PER_400_YEARS: Int = 146097
+
+/// Milliseconds since the Unix epoch (1970-01-01T00:00:00Z), UTC.
+pub fn now_ms() -> Int {
+    clock_ms()
+}
+
+/// Nanoseconds since the Unix epoch, UTC.
+pub fn now_ns() -> Int {
+    clock_ns()
+}
+
+/// Whole seconds since the Unix epoch, UTC.
+pub fn now_s() -> Int {
+    clock_ms() / 1000
+}
+
+/// Milliseconds since the Unix epoch rounded down to the start of the current UTC day.
+pub fn start_of_day_ms(ms: Int) -> Int {
+    let days = day_number(ms)
+    days * DAY_MS
+}
+
+/// Number of whole days between the epoch and `ms` (floor division).
+pub fn day_number(ms: Int) -> Int {
+    var days = ms / DAY_MS
+    if ms % DAY_MS < 0 { days = days - 1 }
+    days
+}
+
+/// Returns `ms` moved by `days` whole days.
+pub fn add_days(ms: Int, days: Int) -> Int {
+    ms + days * DAY_MS
+}
+
+/// Milliseconds that passed between two `now_ms()` readings.
+pub fn since_ms(start_ms: Int) -> Int {
+    clock_ms() - start_ms
+}
+
+/// Milliseconds that passed between two `now_ms()` readings, in seconds.
+pub fn since_s(start_ms: Int) -> Float {
+    since_ms(start_ms).to_float() / 1000.0
+}
+
+/// The day of the week of a day number: 0 = Sunday, 1 = Monday, ... 6 = Saturday.
+pub fn weekday_from_days(days: Int) -> Int {
+    var w = (days + 4) % 7
+    if w < 0 { w = w + 7 }
+    w
+}
+
+/// Converts a proleptic Gregorian date to the number of days since 1970-01-01.
+pub fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
+    var y = year
+    if month <= 2 { y = y - 1 }
+    var era = y / 400
+    if y < 0 && y % 400 != 0 { era = era - 1 }
+    let yoe = y - era * 400
+    var mp = month - 3
+    if month <= 2 { mp = month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * DAYS_PER_400_YEARS + doe - 719468
+}
+
+/// Converts a day number (days since 1970-01-01) to `(year, month, day)`.
+pub fn civil_from_days(days: Int) -> (Int, Int, Int) {
+    let z = days + 719468
+    var era = z / DAYS_PER_400_YEARS
+    if z < 0 && z % DAYS_PER_400_YEARS != 0 { era = era - 1 }
+    let doe = z - era * DAYS_PER_400_YEARS
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    var m = mp - 9
+    if mp < 10 { m = mp + 3 }
+    if m <= 2 { y = y + 1 }
+    (y, m, d)
+}
+
+/// True when `year` is a leap year in the Gregorian calendar.
+pub fn is_leap_year(year: Int) -> Bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// Number of days in a month (1..12).
+pub fn days_in_month(year: Int, month: Int) -> Int {
+    if month == 2 {
+        if is_leap_year(year) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    if month >= 1 && month <= 12 { return 31 }
+    0
+}
+
+/// Name of a weekday number (0 = Sunday .. 6 = Saturday).
+pub fn weekday_name(weekday: Int) -> String {
+    let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    if weekday < 0 || weekday > 6 { return "Unknown" }
+    names[weekday]
+}
+
+/// Three-letter weekday name (Sun, Mon, ...).
+pub fn weekday_short(weekday: Int) -> String {
+    let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    if weekday < 0 || weekday > 6 { return "Unk" }
+    names[weekday]
+}
+
+/// Name of a month (1 = January .. 12 = December).
+pub fn month_name(month: Int) -> String {
+    let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    if month < 1 || month > 12 { return "Unknown" }
+    names[month - 1]
+}
+
+/// A UTC calendar date and time with millisecond precision.
+pub struct DateTime {
+    /// Year (for example 2026).
+    year: Int,
+    /// Month, 1..12.
+    month: Int,
+    /// Day of the month, 1..31.
+    day: Int,
+    /// Hour, 0..23.
+    hour: Int,
+    /// Minute, 0..59.
+    minute: Int,
+    /// Second, 0..59.
+    second: Int,
+    /// Millisecond, 0..999.
+    millis: Int,
+    /// Day of the week, 0 = Sunday .. 6 = Saturday.
+    weekday: Int,
+}
+
+fn pad2(n: Int) -> String {
+    if n < 10 { return "0{n}" }
+    "{n}"
+}
+
+fn pad3(n: Int) -> String {
+    if n < 10 { return "00{n}" }
+    if n < 100 { return "0{n}" }
+    "{n}"
+}
+
+impl DateTime {
+    /// Builds a date-time from milliseconds since the Unix epoch (1970-01-01T00:00:00Z).
+    pub fn from_epoch_ms(ms: Int) -> DateTime {
+        var millis = ms % 1000
+        if millis < 0 { millis = millis + 1000 }
+        let secs = (ms - millis) / 1000
+        var days = secs / 86400
+        var rem = secs % 86400
+        if rem < 0 {
+            rem = rem + 86400
+            days = days - 1
+        }
+        let (y, m, d) = civil_from_days(days)
+        DateTime {
+            year: y,
+            month: m,
+            day: d,
+            hour: rem / 3600,
+            minute: (rem % 3600) / 60,
+            second: rem % 60,
+            millis: millis,
+            weekday: weekday_from_days(days),
+        }
+    }
+
+    /// The current UTC date and time.
+    pub fn now() -> DateTime {
+        DateTime::from_epoch_ms(clock_ms())
+    }
+
+    /// Builds a UTC date-time from calendar fields (hour, minute, second default to 0).
+    pub fn from_civil(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> DateTime {
+        let days = days_from_civil(year, month, day)
+        DateTime::from_epoch_ms(days * DAY_MS + hour * HOUR_MS + minute * MINUTE_MS + second * SECOND_MS)
+    }
+
+    /// Milliseconds since the Unix epoch.
+    pub fn to_epoch_ms(self) -> Int {
+        let days = days_from_civil(self.year, self.month, self.day)
+        days * DAY_MS + self.hour * HOUR_MS + self.minute * MINUTE_MS + self.second * SECOND_MS + self.millis
+    }
+
+    /// `YYYY-MM-DD HH:MM:SS` in UTC.
+    pub fn format(self) -> String {
+        "{self.year}-{pad2(self.month)}-{pad2(self.day)} {pad2(self.hour)}:{pad2(self.minute)}:{pad2(self.second)}"
+    }
+
+    /// `YYYY-MM-DD HH:MM:SS.mmm` in UTC.
+    pub fn format_millis(self) -> String {
+        "{self.format()}.{pad3(self.millis)}"
+    }
+
+    /// `YYYY-MM-DDTHH:MM:SSZ`, the ISO 8601 form.
+    pub fn iso(self) -> String {
+        "{self.year}-{pad2(self.month)}-{pad2(self.day)}T{pad2(self.hour)}:{pad2(self.minute)}:{pad2(self.second)}Z"
+    }
+
+    /// `YYYY-MM-DD`.
+    pub fn date(self) -> String {
+        "{self.year}-{pad2(self.month)}-{pad2(self.day)}"
+    }
+
+    /// `HH:MM:SS`.
+    pub fn clock(self) -> String {
+        "{pad2(self.hour)}:{pad2(self.minute)}:{pad2(self.second)}"
+    }
+
+    /// English name of the weekday, such as `Sunday`.
+    pub fn weekday_name(self) -> String {
+        weekday_name(self.weekday)
+    }
+
+    /// Returns a new date-time moved by `days` days.
+    pub fn plus_days(self, days: Int) -> DateTime {
+        DateTime::from_epoch_ms(self.to_epoch_ms() + days * DAY_MS)
+    }
+
+    /// Returns a new date-time moved by `ms` milliseconds.
+    pub fn plus_ms(self, ms: Int) -> DateTime {
+        DateTime::from_epoch_ms(self.to_epoch_ms() + ms)
+    }
+}
+
+/// Formats an epoch timestamp as `YYYY-MM-DD HH:MM:SS` in UTC.
+pub fn format_timestamp(ms: Int) -> String {
+    DateTime::from_epoch_ms(ms).format()
+}
+
+/// Formats an epoch timestamp as an ISO 8601 string in UTC.
+pub fn format_iso(ms: Int) -> String {
+    DateTime::from_epoch_ms(ms).iso()
+}
+
+/// Formats a duration in milliseconds for people: `450ms`, `1.5s`, `2m 05s`, `1h 02m 05s`.
+pub fn format_duration(ms: Int) -> String {
+    var total = ms
+    var sign = ""
+    if total < 0 {
+        sign = "-"
+        total = 0 - total
+    }
+    if total < 1000 { return "{sign}{total}ms" }
+    if total < 60000 {
+        let secs = total / 1000
+        let frac = (total % 1000) / 100
+        return "{sign}{secs}.{frac}s"
+    }
+    let total_secs = total / 1000
+    let hours = total_secs / 3600
+    let minutes = (total_secs % 3600) / 60
+    let secs = total_secs % 60
+    if hours > 0 { return "{sign}{hours}h {pad2(minutes)}m {pad2(secs)}s" }
+    "{sign}{minutes}m {pad2(secs)}s"
+}
+
+/// A stopwatch that measures wall-clock time in milliseconds.
+/// It can be stopped, resumed and reset without losing the accumulated time.
+pub struct Stopwatch {
+    started_ms: Int,
+    elapsed_ms: Int,
+    running: Bool,
+}
+
+impl Stopwatch {
+    /// Starts a stopwatch that is already running.
+    pub fn start() -> Stopwatch {
+        Stopwatch { started_ms: clock_ms(), elapsed_ms: 0, running: true }
+    }
+
+    /// Milliseconds measured so far.
+    pub fn elapsed_ms(self) -> Int {
+        if self.running { return self.elapsed_ms + (clock_ms() - self.started_ms) }
+        self.elapsed_ms
+    }
+
+    /// Seconds measured so far.
+    pub fn elapsed_s(self) -> Float {
+        self.elapsed_ms().to_float() / 1000.0
+    }
+
+    /// True while the stopwatch is counting.
+    pub fn is_running(self) -> Bool {
+        self.running
+    }
+
+    /// Stops the clock and returns the total milliseconds.
+    pub fn stop(inout self) -> Int {
+        if self.running {
+            self.elapsed_ms = self.elapsed_ms + (clock_ms() - self.started_ms)
+            self.running = false
+        }
+        self.elapsed_ms
+    }
+
+    /// Continues counting after `stop`.
+    pub fn resume(inout self) {
+        if !self.running {
+            self.started_ms = clock_ms()
+            self.running = true
+        }
+    }
+
+    /// Clears the measurement and starts again from zero.
+    pub fn reset(inout self) {
+        self.started_ms = clock_ms()
+        self.elapsed_ms = 0
+        self.running = true
+    }
+
+    /// The elapsed time formatted with `format_duration`.
+    pub fn display(self) -> String {
+        format_duration(self.elapsed_ms())
+    }
+}
+
+/// Starts a new stopwatch.
+pub fn start_stopwatch() -> Stopwatch {
+    Stopwatch::start()
+}
+
+/// Waits for `ms` milliseconds by polling the clock.
+/// Cantle has no OS sleep builtin yet, so this is a busy wait that keeps one core busy.
+pub fn sleep_ms(ms: Int) {
+    let deadline = clock_ms() + ms
+    while clock_ms() < deadline {
+        // busy wait
+    }
+}

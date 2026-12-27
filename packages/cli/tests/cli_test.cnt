@@ -1,0 +1,118 @@
+use std.test.assert_eq
+use cli
+
+test "flags and positionals" {
+    let a = cli.Args::parse(["--verbose", "build", "-q", "file.cnt"])
+    expect a.has("verbose"), "verbose flag must be seen"
+    expect a.has("--verbose"), "leading dashes are optional in has"
+    expect a.has("q"), "short flag must be seen"
+    expect !a.has("missing"), "unknown flag must not be reported"
+    assert_eq(a.count(), 2)
+    assert_eq(a.positional_or(0, ""), "build")
+    assert_eq(a.positional_or(1, ""), "file.cnt")
+    expect a.positional(2).is_none(), "index past the end must be none"
+    assert_eq(a.positional_or(5, "none"), "none")
+}
+
+test "options with equals sign" {
+    let a = cli.Args::parse(["--output=out.txt", "--count=3", "run"])
+    assert_eq(a.value_or("output", ""), "out.txt")
+    assert_eq(a.value_or("count", "0"), "3")
+    assert_eq(a.value_or("missing", "fallback"), "fallback")
+    expect a.has("output"), "an option with a value is also a flag"
+    assert_eq(a.count(), 1)
+    assert_eq(a.positional_or(0, ""), "run")
+}
+
+test "the double dash ends option parsing" {
+    let a = cli.Args::parse(["run", "--", "--not-a-flag", "-x"])
+    assert_eq(a.count(), 3)
+    expect !a.has("not-a-flag"), "tokens after -- are positional"
+    expect !a.has("x"), "tokens after -- are positional"
+    assert_eq(a.positional_or(1, ""), "--not-a-flag")
+    assert_eq(a.positional_or(2, ""), "-x")
+}
+
+test "negative numbers stay positional" {
+    let a = cli.Args::parse(["-5", "-0.5", "--", "-3"])
+    assert_eq(a.count(), 3)
+    assert_eq(a.positional_or(0, ""), "-5")
+    assert_eq(a.positional_or(1, ""), "-0.5")
+    expect !a.has("5"), "a negative number is not a flag"
+}
+
+test "token helpers" {
+    expect cli.is_flag_token("--name"), "--name is a flag"
+    expect cli.is_flag_token("-v"), "-v is a flag"
+    expect !cli.is_flag_token("value"), "plain words are not flags"
+    expect !cli.is_flag_token("-"), "a lone dash is not a flag"
+    expect !cli.is_flag_token("--"), "-- is the separator"
+    assert_eq(cli.flag_name("--output=file"), "output")
+    assert_eq(cli.flag_name("-v"), "v")
+    assert_eq(cli.option_value("--output=file").unwrap_or(""), "file")
+    expect cli.option_value("--output").is_none(), "no equals sign means no value"
+    assert_eq(cli.option_value("--x=a=b").unwrap_or(""), "a=b")
+}
+
+test "command and copies" {
+    let a = cli.Args::parse(["deploy", "--dry-run"])
+    assert_eq(a.command().unwrap_or(""), "deploy")
+    let pos = a.positionals()
+    assert_eq(pos.len(), 1)
+    let all = a.all()
+    assert_eq(all.len(), 2)
+    expect !a.is_empty(), "parsed args are not empty"
+    expect cli.Args::parse([]).is_empty(), "no tokens is empty"
+}
+
+test "usage text is aligned" {
+    let text = cli.usage("demo [options]", "A small demo.", [["-h, --help", "Show help"], ["--count=N", "How many"]])
+    assert_eq(text, "Usage: demo [options]\n\nA small demo.\n\nOptions:\n  -h, --help  Show help\n  --count=N   How many\n")
+    let plain = cli.usage("demo", "", [])
+    assert_eq(plain, "Usage: demo\n")
+}
+
+test "message prefixes" {
+    assert_eq(cli.error("bad"), "error: bad")
+    assert_eq(cli.warn("careful"), "warning: careful")
+    assert_eq(cli.info("note"), "info: note")
+    assert_eq(cli.success("done"), "ok: done")
+}
+
+test "require_positional reports missing arguments" {
+    let a = cli.Args::parse(["only"])
+    let ok = match cli.require_positional(a, 0, "name") {
+        Ok(v) => v,
+        Err(_) => "",
+    }
+    assert_eq(ok, "only")
+    let msg = match cli.require_positional(a, 1, "file") {
+        Ok(_) => "",
+        Err(m) => m,
+    }
+    assert_eq(msg, "error: missing required argument `file`")
+}
+
+test "require_value and int_value" {
+    let a = cli.Args::parse(["--count=12", "--name=x"])
+    let n = match cli.int_value(a, "count") {
+        Ok(v) => v,
+        Err(_) => -1,
+    }
+    assert_eq(n, 12)
+    let bad = match cli.int_value(a, "name") {
+        Ok(_) => "",
+        Err(m) => m,
+    }
+    assert_eq(bad, "error: option `--name` expects an integer, got `x`")
+    let missing = match cli.require_value(a, "port") {
+        Ok(_) => "",
+        Err(m) => m,
+    }
+    assert_eq(missing, "error: missing value for option `--port`")
+    let missing_int = match cli.int_value(a, "port") {
+        Ok(_) => "",
+        Err(m) => m,
+    }
+    assert_eq(missing_int, "error: missing value for option `--port`")
+}

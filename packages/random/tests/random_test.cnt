@@ -1,0 +1,129 @@
+use std.test.assert_eq
+use random
+
+test "same seed gives the same sequence" {
+    var a = random.Rng::from_seed(42)
+    var b = random.Rng::from_seed(42)
+    var i = 0
+    while i < 5 {
+        assert_eq(a.next_raw(), b.next_raw())
+        i = i + 1
+    }
+}
+
+test "different seeds diverge" {
+    var a = random.Rng::from_seed(1)
+    var b = random.Rng::from_seed(2)
+    expect a.next_raw() != b.next_raw(), "seeds 1 and 2 must not start with the same value"
+}
+
+test "raw values stay non-negative" {
+    var rng = random.Rng::from_seed(123456789)
+    var i = 0
+    while i < 200 {
+        expect rng.next_raw() >= 0, "raw value must be non-negative"
+        i = i + 1
+    }
+}
+
+test "int_below stays in range" {
+    var rng = random.Rng::from_seed(7)
+    var i = 0
+    while i < 300 {
+        let v = rng.int_below(10)
+        expect v >= 0 && v < 10, "value {v} out of [0, 10)"
+        i = i + 1
+    }
+    assert_eq(rng.int_below(1), 0)
+}
+
+test "range includes both ends" {
+    var rng = random.Rng::from_seed(99)
+    var low = 0
+    var high = 0
+    var i = 0
+    while i < 500 {
+        let v = rng.range(1, 3)
+        expect v >= 1 && v <= 3, "value {v} out of [1, 3]"
+        if v == 1 { low = low + 1 }
+        if v == 3 { high = high + 1 }
+        i = i + 1
+    }
+    expect low > 0, "range should reach its low end"
+    expect high > 0, "range should reach its high end"
+}
+
+test "floats stay in [0, 1)" {
+    var rng = random.Rng::from_seed(5)
+    var i = 0
+    while i < 200 {
+        let f = rng.float()
+        expect f >= 0.0 && f < 1.0, "float {f} out of [0, 1)"
+        i = i + 1
+    }
+    let g = rng.float_range(2.0, 3.0)
+    expect g >= 2.0 && g < 3.0, "float_range out of bounds"
+}
+
+test "bool and chance" {
+    var rng = random.Rng::from_seed(11)
+    var heads = 0
+    var i = 0
+    while i < 200 {
+        if rng.bool() { heads = heads + 1 }
+        i = i + 1
+    }
+    expect heads > 40 && heads < 160, "coin flip should be roughly fair, got {heads}"
+    expect !rng.chance(0.0), "chance 0.0 is never true"
+    expect rng.chance(1.0), "chance 1.0 is always true"
+}
+
+test "pick chooses members" {
+    var rng = random.Rng::from_seed(3)
+    let xs = [10, 20, 30]
+    var i = 0
+    while i < 50 {
+        let v = rng.pick(xs)
+        expect xs.contains(v), "pick returned {v}"
+        i = i + 1
+    }
+    assert_eq(rng.pick(["only"]), "only")
+}
+
+test "shuffle keeps every element" {
+    var rng = random.Rng::from_seed(21)
+    let original = [1, 2, 3, 4, 5, 6, 7, 8]
+    let shuffled = rng.shuffle(original)
+    assert_eq(shuffled.len(), original.len())
+    for x in original {
+        expect shuffled.contains(x), "shuffle lost {x}"
+    }
+    assert_eq(original, [1, 2, 3, 4, 5, 6, 7, 8])
+    var again = random.Rng::from_seed(21)
+    assert_eq(again.shuffle(original), shuffled)
+}
+
+test "sample returns distinct picks" {
+    var rng = random.Rng::from_seed(33)
+    let xs = ["a", "b", "c", "d", "e"]
+    let two = rng.sample(xs, 2)
+    assert_eq(two.len(), 2)
+    expect two[0] != two[1], "sample must not repeat elements"
+    assert_eq(rng.sample(xs, 0), [])
+    assert_eq(rng.sample(xs, 5).len(), 5)
+}
+
+test "bytes and fork" {
+    var rng = random.Rng::from_seed(77)
+    let bs = rng.bytes(16)
+    assert_eq(bs.len(), 16)
+    for b in bs {
+        expect b >= 0 && b < 256, "byte {b} out of range"
+    }
+    var branch = rng.fork()
+    assert_eq(branch.next_raw(), rng.next_raw())
+    var fresh = random.create()
+    expect fresh.next_raw() >= 0, "clock-seeded generator works"
+    expect random.shuffle([1, 2, 3]).len() == 3, "free shuffle works"
+    expect [1, 2, 3].contains(random.pick([1, 2, 3])), "free pick works"
+}

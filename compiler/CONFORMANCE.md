@@ -1,154 +1,181 @@
-# Cantle 0.1 — uyum (conformance) raporu
+# Cantle 0.1 — conformance report
 
-Bu belge, 0.1 derleyici iskeletinin (`cantle-lexer` + `cantle-parser`) dil referansındaki
-örneklerle ne kadar uyumlu olduğunu ve bilinçli sapmaları kayda geçirir.
+This document records how closely the 0.1 compiler front end (`cantle-lexer` +
+`cantle-parser`) matches the examples in the language reference, and lists the
+deliberate deviations.
 
-## Özet
+## Summary
 
-| Ölçüt | Değer |
+| Measure | Value |
 |---|---|
-| Kaynak | [`docs/reference/Cantle-Dil-Referansi.md`](../docs/reference/Cantle-Dil-Referansi.md) |
-| Çıkarılan ```` ```cnt ```` bloğu | **106** |
-| Olduğu gibi tam program olarak ayrıştırılan | **86** |
-| `fn __parca() { ... }` gövdesine sarılarak ayrıştırılan | **20** |
-| Dışlanan blok | **0** |
-| Tanı üreten blok | **0** |
-| Sonuç | **106 / 106 tanısız** |
+| Source | [`docs/reference/Cantle-Dil-Referansi.md`](../docs/reference/Cantle-Dil-Referansi.md) (the original Turkish reference) |
+| ```` ```cnt ```` blocks extracted | **106** |
+| Parsed as-is as a whole program | **86** |
+| Parsed inside a `fn __fragment() { ... }` body | **20** |
+| Excluded blocks | **0** |
+| Blocks producing a diagnostic | **0** |
+| Result | **106 / 106 clean** |
 
-Uyum testi: [`crates/cantle-parser/tests/conformance.rs`](crates/cantle-parser/tests/conformance.rs).
+The English edition of the same document is
+[`docs/reference/Cantle-Language-Reference.md`](../docs/reference/Cantle-Language-Reference.md);
+the test parses the Turkish original so that the block count stays pinned to one
+document.
+
+Conformance test: [`crates/cantle-parser/tests/conformance.rs`](crates/cantle-parser/tests/conformance.rs).
 
 ```sh
 cargo test -p cantle-parser --test conformance -- --nocapture
-# uyum: 106/106 blok tanısız (86 tam program, 20 deyim/ifade parçası)
+# conformance: 106/106 blocks clean (86 whole programs, 20 statement/expression fragments)
 ```
 
-Ayrıca `examples/merhaba.cnt` ve `examples/tur.cnt` (README'deki "Cantle 60 saniyede"
-örneklerinin birebir kopyası) tanısız ayrıştırılır; bu da aynı test dosyasında denetlenir.
+`examples/merhaba.cnt` and `examples/tur.cnt` (verbatim copies of the "Cantle in
+60 seconds" snippets in the README) also parse without diagnostics; the same test
+file checks them.
 
-## Yöntem
+## Method
 
-1. Referans belge satır satır taranır; satır başı ```` ```cnt ```` olan çitlerden bir
-   sonraki çite kadar olan gövde bir blok olarak alınır. Belgedeki diğer çitler
-   (`ebnf`, düz ```` ``` ````, kabuk örnekleri) alınmaz.
-2. Her blok `parse()` ile **tam program** olarak ayrıştırılır. Tanı çıkmazsa blok sayılır.
-3. Tanı çıkarsa blok bir fonksiyon gövdesine sarılıp yeniden denenir:
+1. The reference document is scanned line by line. Every line that starts with
+   ```` ```cnt ```` opens a block that runs until the next fence. Other fences in
+   the document (`ebnf`, plain ```` ``` ````, shell samples) are ignored.
+2. Each block is parsed as a **whole program** with `parse()`. If no diagnostic
+   is produced, the block counts.
+3. If a diagnostic appears, the block is wrapped in a function body and tried
+   again:
 
    ```
-   fn __parca() {
-   <blok>
+   fn __fragment() {
+   <block>
    }
    ```
-4. Sarılı hâli de tanı üretirse blok başarısız sayılır; test hangi blokta olduğunu,
-   bloğun kendisini ve iki denemenin tanılarını yazdırıp düşer.
-5. Test; blok sayısını (106), tam program sayısını (86) ve parça sayısını (20) sabitler.
-   Referans belgeye blok eklenir ya da ayrıştırıcı bir parçayı üst düzeyde kabul etmeye
-   başlarsa test bunu açıkça bildirir ve bu belge güncellenir.
+4. If the wrapped form also produces a diagnostic, the block fails; the test
+   prints the block number, the block itself and the diagnostics of both
+   attempts before failing.
+5. The test pins the number of blocks (106), whole programs (86) and fragments
+   (20). If a block is added to the reference or the parser starts accepting a
+   fragment at the top level, the test says so and this document is updated.
 
-**Dışlanan blok yoktur.** Belgede geçersiz örnekler ayrı bir işaretle değil, blok içinde
-`// HATA: ...` yorumlarıyla gösterilir; bu satırlar yorum olduğu için ayrıştırmayı
-etkilemez ve blokların tamamı geçerli kabul edilebilir. Bu yüzden 106 bloğun hepsi
-teste girer; hiçbiri elenmemiştir.
+**No block is excluded.** Invalid examples in the document are not marked
+separately; they carry `// ERROR: ...` comments inside the block. Those lines are
+comments, so they do not affect parsing, and every block can be treated as valid.
+All 106 blocks therefore enter the test; none is filtered out.
 
-## Parça olarak ayrıştırılan 20 blok
+## The 20 blocks parsed as fragments
 
-Bu bloklar dil referansında **deyim** ya da **ifade** anlatmak için yazılmıştır; üst düzeyde
-öğe (fonksiyon, yapı, ...) içermezler. Bu yüzden tam program olarak değil, bir fonksiyon
-gövdesine sarılarak ayrıştırılırlar. Numaralar belgedeki ```` ```cnt ```` bloklarının
-sırasıdır (1'den başlar); "satır", bloğun ilk kod satırının belgedeki satır numarasıdır.
+These blocks illustrate **statements** or **expressions** in the language
+reference; they contain no top-level item (function, struct, ...). They are
+therefore parsed inside a function body rather than as a whole program. Numbers
+are the order of the ```` ```cnt ```` blocks in the document (starting at 1);
+"line" is the line number of the block's first code line in the document.
 
-| # | Satır | İçerik (ilk satır) | Neden parça |
+| # | Line | Content (first line) | Why a fragment |
 |---:|---:|---|---|
-| 003 | 362 | `let c_kodu = r#"printf("%d\n", x);"#` | Ham dizgi değişmezleri; üst düzey deyim |
-| 005 | 440 | `let cizim = Canvas(size: (240, 140), on_draw: \|g\| {` | Çağrı argümanı içinde kapanış gövdesi (satır sonu kuralı örneği) |
-| 015 | 1255 | `let pi = 3.14159        // değişmez` | Değişmez bağlama; hatalı satırlar yorumda |
-| 016 | 1273 | `let n: Int = 42` | Tür ekli bağlamalar |
-| 017 | 1286 | `let a = 1          // geçerli` | Gölgeleme örneği; hatalı satırlar yorumda |
-| 018 | 1294 | `let sinir = if ayarlar.buyuk { 100 } else { 10 }` | `if` ifadesiyle bağlama |
-| 020 | 1325 | `let x = {` | Blok ifadesiyle bağlama |
-| 021 | 1345 | `let s1 = "merhaba".to_string()` | Dizgi yöntemleri, taşıma ve `clone` |
-| 030 | 1585 | `let iki_kat = \|x: Int\| x * 2` | Kapanış ifadeleri |
-| 040 | 1884 | `if let Some(deger) = sozluk.get("anahtar") {` | `if let` deyimi |
-| 042 | 1946 | `let ad = match durum {` | `match` ifadesi (koruma ve gövde desenleri) |
-| 043 | 1966 | `var i = 0` | `while` döngüsü |
-| 045 | 1989 | `loop {` | `loop` döngüsü, `break`/`continue` |
-| 047 | 2021 | `let sonuc = hesapla({` | Çağrı argümanı olarak blok |
-| 052 | 2170 | `if hata_var {` | `if`/`match` deyimleri, uyarı yok |
-| 054 | 2232 | `let p = Nokta { x: 1.0, y: 2.0 }` | Yapı değişmezi ve `..p` güncelleme sözdizimi |
-| 055 | 2246 | `let p = Nokta(x: 1.0, y: 2.0)` | Adlandırılmış argümanlı çağrı biçimi |
-| 067 | 2731 | `let icerik = std.fs.read_string(yol).context("...")?` | `?` işleci içeren bağlama |
-| 071 | 2940 | `var a = [1, 2, 3]` | Kopyala-yaz (CoW) anlatımı; üst düzey deyimler |
-| 100 | 4071 | `let x: Tensor<Float32, [128, 784]> = Tensor.zeros()` | Tensör biçim türleri; hatalı satır yorumda |
+| 003 | 362 | `let c_kodu = r#"printf("%d\n", x);"#` | Raw string literals; top-level statement |
+| 005 | 440 | `let cizim = Canvas(size: (240, 140), on_draw: \|g\| {` | Closure body inside a call argument (line-break rule example) |
+| 015 | 1255 | `let pi = 3.14159        // immutable` | Immutable binding; invalid lines are in comments |
+| 016 | 1273 | `let n: Int = 42` | Bindings with type annotations |
+| 017 | 1286 | `let a = 1          // valid` | Shadowing example; invalid lines are in comments |
+| 018 | 1294 | `let sinir = if ayarlar.buyuk { 100 } else { 10 }` | Binding with an `if` expression |
+| 020 | 1325 | `let x = {` | Binding with a block expression |
+| 021 | 1345 | `let s1 = "merhaba".to_string()` | String methods, moves and `clone` |
+| 030 | 1585 | `let iki_kat = \|x: Int\| x * 2` | Closure expressions |
+| 040 | 1884 | `if let Some(deger) = sozluk.get("anahtar") {` | `if let` statement |
+| 042 | 1946 | `let ad = match durum {` | `match` expression (guards and block bodies) |
+| 043 | 1966 | `var i = 0` | `while` loop |
+| 045 | 1989 | `loop {` | `loop` loop, `break`/`continue` |
+| 047 | 2021 | `let sonuc = hesapla({` | Block as a call argument |
+| 052 | 2170 | `if hata_var {` | `if`/`match` statements, no warnings |
+| 054 | 2232 | `let p = Nokta { x: 1.0, y: 2.0 }` | Struct literal and `..p` update syntax |
+| 055 | 2246 | `let p = Nokta(x: 1.0, y: 2.0)` | Call form with named arguments |
+| 067 | 2731 | `let icerik = std.fs.read_string(yol).context("...")?` | Binding containing the `?` operator |
+| 071 | 2940 | `var a = [1, 2, 3]` | Copy-on-write discussion; top-level statements |
+| 100 | 4071 | `let x: Tensor<Float32, [128, 784]> = Tensor.zeros()` | Tensor shape types; invalid line in comment |
 
-## Ayrıştırıcının kapsadığı dil
+## The language the parser covers
 
-Uyum testinin geçmesi için 0.1 ayrıştırıcısı referanstaki sözdiziminin tamamını kabul eder:
+For the conformance test to pass, the 0.1 parser accepts the full syntax of the
+reference:
 
-- öğeler: `fn`, `struct`, `enum`, `interface`, `impl`, `const`, `type`, `use` (`as`, `.*`),
-  `mod`, `extern "c" { ... }`, `extern "c" fn`, `test`, `bench`, `actor` (alanlar ve
-  yöntemler), `pub`/`unsafe`/`async` niteleyicileri, `@öznitelik(...)`'ler;
-- deyimler: `let`/`var`, atama ve bileşik atama, `expect`, ifade deyimleri;
-- ifadeler: tüm ikili/tekli işleçler, aralıklar (`..<`, `..=`), çağrı (adlandırılmış
-  argümanlar, sonda kapanış bloğu), alan erişimi, demet indeksi (`d.2`), indeksleme
-  (`a[i]`, `a[i, k]`), `?`, turbofish (`f::<T>()`), yapı değişmezleri, `.Varyant`,
-  `if`/`if let`/`while`/`while let`/`for`/`loop`/etiketli döngüler/`par for ... reduce`,
-  `match` (korumalı, gövde desenli, `|` desenli), kapanışlar, `unsafe`, `region`, `return`,
-  `break`, `continue`, `self`, `await`, dizgi enterpolasyonu (`"{x}"`, biçim belirteçleri);
-- desenler: joker, değişmez, aralık, demet, dilim, yol, gövde (`Some(v)`, `Dikdortgen(w, h)`),
-  yapı (`Nokta { x, .. }`), `ad @ desen`, `|`;
-- türler: yol türleri ve generikler (`List<Int>`, `Map<String, List<Int>>`, `Tensor<Float32, [B, 784]>`),
-  demet, parantez, işaretçi (`*mut T`), fonksiyon türü (`fn(Int) -> Int`, `extern "c" fn`),
-  `any`, `impl`, `let`/`inout` parametre ve dönüş modları, `with a + b` efekt yan tümceleri,
-  `const` generik parametreleri;
-- ileriye dönük sözdizimi (`actor`, `async`/`await`, `par for ... reduce`, `region`,
-  `any`/`impl`, `with`, `grad`, `@gpu`, `@noalloc`, ...) **tanı üretmeden** ayrıştırılır;
-  bunların anlamı 0.1'de denetlenmez (bkz. README "Bilinen sınırlar").
+- items: `fn`, `struct`, `enum`, `interface`, `impl`, `const`, `type`, `use`
+  (`as`, `.*`, relative `./` and `../` paths), `mod`, `extern "c" { ... }`,
+  `extern "c" fn`, `test`, `bench`, `actor` (fields and methods), `pub`/`unsafe`/
+  `async` qualifiers, `@attribute(...)`s;
+- statements: `let`/`var`, assignment and compound assignment, `expect`,
+  expression statements;
+- expressions: all binary/unary operators, ranges (`..<`, `..=`), calls (named
+  arguments, trailing closure block), field access, tuple index (`d.2`), indexing
+  (`a[i]`, `a[i, k]`), `?`, turbofish (`f::<T>()`), struct literals, `.Variant`,
+  `if`/`if let`/`while`/`while let`/`for`/`loop`/labelled loops/`par for ... reduce`,
+  `match` (guarded, block bodies, `|` patterns), closures, `unsafe`, `region`,
+  `return`, `break`, `continue`, `self`, `await`, string interpolation (`"{x}"`,
+  format specifiers);
+- patterns: wildcard, literal, range, tuple, slice, path, tuple-struct
+  (`Some(v)`, `Dikdortgen(w, h)`), struct (`Nokta { x, .. }`), `name @ pattern`,
+  `|`;
+- types: path types and generics (`List<Int>`, `Map<String, List<Int>>`,
+  `Tensor<Float32, [B, 784]>`), tuple, parenthesized, pointer (`*mut T`), function
+  types (`fn(Int) -> Int`, `extern "c" fn`), `any`, `impl`, `let`/`inout`
+  parameter and return modes, `with a + b` effect clauses, `const` generic
+  parameters;
+- forward-looking syntax (`actor`, `async`/`await`, `par for ... reduce`, `region`,
+  `any`/`impl`, `with`, `grad`, `@gpu`, `@noalloc`, ...) parses **without
+  diagnostics**; its meaning is not checked in 0.1 (see README "Known limitations").
 
-## Referanstan bilinçli sapmalar
+All parser diagnostics are in English (the renderer, the message catalogue and
+the CLI help were translated; the Turkish reference document is kept unchanged
+because it is the source of the conformance blocks).
 
-Aşağıdaki noktalarda ayrıştırıcı, dilbilgisi metnindeki (§2.7, `grammar.ebnf`) bir kuralı
-referansın kendi örnekleriyle çeliştiği için farklı uygular. Hepsi referanstaki geçerli
-blokların tanısız ayrıştırılması için gereklidir ve gelecekte dilbilgisi metni buna göre
-güncellenebilir.
+## Deliberate deviations from the reference
 
-1. **`?` satırı sürdürmez.** §2.7/2, `?` işlecini süreklilik belirteçleri arasında sayar.
-   Oysa referans `let icerik = std.fs.read_string(yol)?` satırının ardından yeni bir deyim
-   yazar (bloklar 039, 045, 067, 070 ve 105; satır 1834, 1990, 2731, 2828, 4245–4247).
-   `?` süreklilik
-   sayılsaydı iki deyim tek deyime birleşir ve `E0030` doğardı. Bu yüzden `?` sonrası satır
-   sonu **bastırılmaz**; deyim biter.
-2. **`use mod.*` içindeki `*` satırı sürdürmez.** `*` ikili işleç olarak süreklilik
-   belirtecidir; ancak `use game.*` / `use ui.*` / `use py.*` (bloklar 103, 104, 105) bir
-   öğedir ve ardından yeni satırda başka bir öğe gelir. Ayrıştırıcı, `.` ya da `::`
-   sonrasındaki `*` işaretini **joker** sayar ve satırı sürdürmez. Gerçek çarpma işleci
-   (`a *` + satır sonu + `b`) satırı sürdürmeye devam eder.
-3. **İfade konumunda generik argümanlar yalnız turbofish ile yazılır.** `grammar.ebnf`
-   `path_expr ::= IDENT [generic_args] ...` der. İfade içinde `a < b` karşılaştırmasıyla
-   karışmaması için ayrıştırıcı, ifade konumunda generik argümanları yalnız
-   `::<...>` biçiminde kabul eder (`.collect::<List<Int>>()`, `std.mem.size_of::<Kayit>()`).
-   Referanstaki bütün örnekler bu biçimi kullanır. Tür konumunda `List<Int>` olağan
-   yazımdır; `::IDENT` yol erişimi de `::<...>` ile generik alabilir.
-4. **İndeksleme bir ifade listesi kabul eder.** `a[i, k]` (blok 102, matris çarpımı)
-   `expr "[" expr { "," expr } "]"` olarak ayrıştırılır; `grammar.ebnf` tek indeks ifadesi
-   gösterir. `a[i, k]`, `a[i, k, l]` geçerlidir; `a[i]` aynı kuralın tek elemanlı hâlidir.
-5. **Zincirleme karşılaştırma reddedilir.** `a < b < c` ayrıştırılır ama `E0027` tanısı
-   üretilir (dilbilgisi karşılaştırmayı tek işleç olarak tanımlar). Bu bir sözdizimi
-   tanısıdır; anlam denetimi değildir.
-6. **`;` deyim/öğe ayırıcı değildir.** `;` gördüğünde ayrıştırıcı `E0012` tanısı üretir ve
-   ayrıştırmaya devam eder (§2.7 "Noktalı virgül kullanmak sözdizimi hatasıdır" ile uyumlu).
-7. **Bağlamsal anahtar sözcükler.** `mut`, `null`, `borrow`, `inout`, `sink`, `as`, `test`,
-   `bench`, `expect` sözlükte `ident` belirtecidir; ayrıştırıcı bunları yalnız beklediği
-   yerde anahtar sözcük gibi yorumlar. Böylece bu adlar değişken/alan adı olarak da
-   kullanılabilir (`mut` yalnız `*mut`, `&mut`, parametre modunda özeldir).
-8. **Blok içindeki parantezler (§2.7 "Önemli ayrım").** `(` / `[` içindeki satır sonları
-   bastırılır; ancak bu aralıkta bir `{ ... }` bloğu varsa blok içindeki satır sonları
-   korunur. Referans bu durumu açıkça ister (Canvas kapanışı örneği, blok 005); sözlük
-   çözümleyici bunu `{`/`}` derinliği ile izler.
+In the following places the parser applies a rule of the grammar text (§2.7,
+`grammar.ebnf`) differently because that rule contradicts the reference's own
+examples. Every one of them is needed for the valid blocks in the reference to
+parse cleanly, and the grammar text can be updated accordingly in the future.
 
-## 0.1'de henüz denetlenmeyenler
+1. **`?` does not continue a line.** §2.7/2 lists `?` among the continuation
+   tokens. The reference, however, writes a new statement on the line after
+   `let icerik = std.fs.read_string(yol)?` (blocks 039, 045, 067, 070 and 105;
+   lines 1834, 1990, 2731, 2828, 4245–4247). If `?` counted as continuation, two
+   statements would merge into one and `E0030` would fire. Therefore the line end
+   after `?` is **not** suppressed; the statement ends.
+2. **The `*` in `use mod.*` does not continue a line.** `*` is a continuation
+   token as a binary operator, but `use game.*` / `use ui.*` / `use py.*` (blocks
+   103, 104, 105) is an item followed by another item on the next line. The parser
+   treats a `*` right after `.` or `::` as a **glob** and does not continue the
+   line. A real multiplication operator (`a *` + newline + `b`) still continues
+   the line.
+3. **Generic arguments in expression position are written with turbofish only.**
+   `grammar.ebnf` says `path_expr ::= IDENT [generic_args] ...`. To avoid
+   ambiguity with `a < b` comparisons, the parser accepts generic arguments in
+   expression position only as `::<...>` (`.collect::<List<Int>>()`,
+   `std.mem.size_of::<Record>()`). All examples in the reference use this form.
+   In type position `List<Int>` is the normal spelling; `::IDENT` path access can
+   also take `::<...>` generics.
+4. **Indexing accepts an expression list.** `a[i, k]` (block 102, matrix
+   multiplication) parses as `expr "[" expr { "," expr } "]"`; `grammar.ebnf`
+   shows a single index expression. `a[i, k]` and `a[i, k, l]` are valid; `a[i]`
+   is the one-element form of the same rule.
+5. **Chained comparison is rejected.** `a < b < c` parses but produces `E0027`
+   (the grammar defines comparison as a single operator). This is a syntax
+   diagnostic, not a semantic check.
+6. **`;` is not a statement/item separator.** On `;` the parser produces `E0012`
+   and keeps parsing (consistent with §2.7 "A semicolon is a syntax error").
+7. **Contextual keywords.** `mut`, `null`, `borrow`, `inout`, `sink`, `as`,
+   `test`, `bench`, `expect` are `ident` tokens in the lexer; the parser treats
+   them as keywords only where it expects them. These names can therefore also be
+   used as variable/field names (`mut` is special only in `*mut`, `&mut` and
+   parameter modes).
+8. **Parentheses inside blocks (§2.7 "Important distinction").** Line ends
+   inside `(` / `[` are suppressed; however, if a `{ ... }` block appears in that
+   range, line ends inside the block are kept. The reference asks for this
+   explicitly (the Canvas closure example, block 005); the lexer tracks it with
+   `{`/`}` depth.
 
-Uyum testi yalnız **sözdizimini** ölçer. Referansın anlamsal kuralları (tür denetimi,
-ödünç/ömür denetimi, efekt denetimi, `@noalloc`, biçim (shape) denetimi, `E01xx`–`E05xx`
-tanıları) 0.1'de yoktur; bloklardaki `// HATA: ... (E03xx)` gibi yorumlar da bu yüzden
-yalnızca yorumdur ve ayrıştırıcı onları görmez. Bu kurallar sonraki sürümlerin
-(`cantle-hir`, `cantle-types`, `cantle-borrow`, `cantle-effects`) işidir; bkz.
-[`README.md`](README.md) yol haritası.
+## Not yet checked in 0.1
+
+The conformance test measures **syntax only**. The semantic rules of the
+reference (type checking, borrow/lifetime checking, effect checking, `@noalloc`,
+shape checking, `E01xx`–`E05xx` diagnostics) do not exist in 0.1; comments such as
+`// ERROR: ... (E03xx)` inside the blocks are therefore only comments and the
+parser never sees them. Those rules are the job of later components
+(`cantle-hir`, `cantle-types`, `cantle-borrow`, `cantle-effects`); see the
+roadmap in [`README.md`](README.md).

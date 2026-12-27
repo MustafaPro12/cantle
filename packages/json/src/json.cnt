@@ -1,0 +1,770 @@
+// json — a small JSON reader and writer written in Cantle.
+//
+// Quick start:
+//
+//     use json
+//
+//     fn main() {
+//         match json.parse("{\"name\": \"Cantle\", \"stars\": 5}") {
+//             Ok(doc) => println(json.get_string(doc, "name").unwrap_or("?"))
+//             Err(e) => println("invalid JSON: {e}")
+//         }
+//     }
+//
+// The package parses a whole document into a `Json` value, serializes values
+// back to compact or indented text, and offers typed accessors so callers do
+// not have to match on every variant.
+
+use std.math.floor
+use std.math.pow
+
+/// A JSON value: `null`, a boolean, an integer, a float, a string, an array
+/// or an object.
+pub enum Json {
+    Null,
+    Bool(Bool),
+    Int(Int),
+    Float(Float),
+    Str(String),
+    Arr(List<Json>),
+    Obj(Map<String, Json>)
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+/// Parses a complete JSON document. Trailing non-whitespace text is an error,
+/// so `parse("[1] [2]")` fails instead of returning the first array.
+pub fn parse(text: String) -> Result<Json, String> {
+    var p = Parser { chars: text.chars(), pos: 0 }
+    p.skip_ws()
+    let value = p.value()?
+    p.skip_ws()
+    if p.pos != p.chars.len() {
+        return Err("unexpected trailing characters at position {p.pos}")
+    }
+    Ok(value)
+}
+
+/// Parses a JSON document and returns a message that includes the line and
+/// column of a syntax error, which is friendlier than a raw character offset.
+pub fn parse_detailed(text: String) -> Result<Json, String> {
+    match parse(text) {
+        Ok(v) => Ok(v),
+        Err(message) => Err(locate(text, message))
+    }
+}
+
+/// Rewrites `... at position N` / `... (position N)` messages to include the
+/// line and column of the offset.
+fn locate(text: String, message: String) -> String {
+    let marker = "position "
+    match message.find(marker) {
+        None => message,
+        Some(i) => {
+            let rest = message.slice(i + marker.len(), message.len())
+            let digits = StringBuilder::new()
+            var buf = digits
+            var j = 0
+            let chars = rest.chars()
+            while j < chars.len() && chars[j].is_digit() {
+                buf.push_char(chars[j])
+                j = j + 1
+            }
+            match buf.build().parse_int() {
+                None => message,
+                Some(offset) => {
+                    var line = 1
+                    var column = 1
+                    let all = text.chars()
+                    var k = 0
+                    while k < offset && k < all.len() {
+                        if all[k] == '\n' {
+                            line = line + 1
+                            column = 1
+                        } else {
+                            column = column + 1
+                        }
+                        k = k + 1
+                    }
+                    "{message} (line {line}, column {column})"
+                }
+            }
+        }
+    }
+}
+
+/// Cursor over the characters of a JSON document.
+struct Parser {
+    chars: List<Char>,
+    pos: Int
+}
+
+impl Parser {
+    fn peek(self) -> Option<Char> {
+        if self.pos < self.chars.len() {
+            Some(self.chars[self.pos])
+        } else {
+            None
+        }
+    }
+
+    fn digit_at(self) -> Bool {
+        match self.peek() {
+            Some(c) => c.is_digit(),
+            None => false
+        }
+    }
+
+    fn skip_ws(inout self) {
+        var skipping = true
+        while skipping {
+            match self.peek() {
+                Some(c) => {
+                    if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+                        self.pos = self.pos + 1
+                    } else {
+                        skipping = false
+                    }
+                }
+                None => { skipping = false }
+            }
+        }
+    }
+
+    fn slice(self, from: Int, to: Int) -> String {
+        var sb = StringBuilder::new()
+        var i = from
+        while i < to && i < self.chars.len() {
+            sb.push_char(self.chars[i])
+            i = i + 1
+        }
+        sb.build()
+    }
+
+    fn value(inout self) -> Result<Json, String> {
+        match self.peek() {
+            Some('n') => self.keyword("null", Json::Null),
+            Some('t') => self.keyword("true", Json::Bool(true)),
+            Some('f') => self.keyword("false", Json::Bool(false)),
+            Some('"') => {
+                let s = self.string()?
+                Ok(Json::Str(s))
+            }
+            Some('[') => self.array(),
+            Some('{') => self.object(),
+            Some(c) => {
+                if c == '-' || c.is_digit() {
+                    self.number()
+                } else {
+                    Err("unexpected character `{c}` at position {self.pos}")
+                }
+            }
+            None => Err("unexpected end of input")
+        }
+    }
+
+    fn keyword(inout self, word: String, result: Json) -> Result<Json, String> {
+        let expected = word.chars()
+        var i = 0
+        while i < expected.len() {
+            match self.peek() {
+                Some(c) if c == expected[i] => {
+                    self.pos = self.pos + 1
+                    i = i + 1
+                }
+                _ => return Err("invalid literal, expected `{word}` at position {self.pos}")
+            }
+        }
+        Ok(result)
+    }
+
+    fn string(inout self) -> Result<String, String> {
+        let opened = self.pos
+        self.pos = self.pos + 1
+        var sb = StringBuilder::new()
+        var done = false
+        while !done {
+            match self.peek() {
+                None => return Err("unterminated string starting at position {opened}")
+                Some('"') => {
+                    self.pos = self.pos + 1
+                    done = true
+                }
+                Some('\\') => {
+                    self.pos = self.pos + 1
+                    match self.peek() {
+                        None => return Err("unterminated escape sequence at position {self.pos}")
+                        Some('"') => {
+                            sb.push_char('"')
+                            self.pos = self.pos + 1
+                        }
+                        Some('\\') => {
+                            sb.push_char('\\')
+                            self.pos = self.pos + 1
+                        }
+                        Some('/') => {
+                            sb.push_char('/')
+                            self.pos = self.pos + 1
+                        }
+                        Some('b') => {
+                            sb.push_char(Char::from_code(8))
+                            self.pos = self.pos + 1
+                        }
+                        Some('f') => {
+                            sb.push_char(Char::from_code(12))
+                            self.pos = self.pos + 1
+                        }
+                        Some('n') => {
+                            sb.push_char('\n')
+                            self.pos = self.pos + 1
+                        }
+                        Some('r') => {
+                            sb.push_char('\r')
+                            self.pos = self.pos + 1
+                        }
+                        Some('t') => {
+                            sb.push_char('\t')
+                            self.pos = self.pos + 1
+                        }
+                        Some('u') => {
+                            self.pos = self.pos + 1
+                            let code = self.hex4()?
+                            sb.push_char(Char::from_code(code))
+                        }
+                        Some(c) => return Err("invalid escape `\\{c}` at position {self.pos}")
+                    }
+                }
+                Some(c) => {
+                    sb.push_char(c)
+                    self.pos = self.pos + 1
+                }
+            }
+        }
+        Ok(sb.build())
+    }
+
+    fn hex4(inout self) -> Result<Int, String> {
+        var value = 0
+        var i = 0
+        while i < 4 {
+            match self.peek() {
+                Some(c) => match hex_digit(c) {
+                    Some(d) => {
+                        value = value * 16 + d
+                        self.pos = self.pos + 1
+                    }
+                    None => return Err("invalid `\\u` escape at position {self.pos}")
+                }
+                None => return Err("unterminated `\\u` escape")
+            }
+            i = i + 1
+        }
+        Ok(value)
+    }
+
+    fn number(inout self) -> Result<Json, String> {
+        let start = self.pos
+        var is_float = false
+        if self.peek() == Some('-') {
+            self.pos = self.pos + 1
+        }
+        let digits_start = self.pos
+        while self.digit_at() {
+            self.pos = self.pos + 1
+        }
+        if self.pos == digits_start {
+            return Err("invalid number at position {start}")
+        }
+        if self.peek() == Some('.') {
+            is_float = true
+            self.pos = self.pos + 1
+            let frac_start = self.pos
+            while self.digit_at() {
+                self.pos = self.pos + 1
+            }
+            if self.pos == frac_start {
+                return Err("expected digits after `.` at position {self.pos}")
+            }
+        }
+        if self.peek() == Some('e') || self.peek() == Some('E') {
+            is_float = true
+            self.pos = self.pos + 1
+            if self.peek() == Some('+') || self.peek() == Some('-') {
+                self.pos = self.pos + 1
+            }
+            let exp_start = self.pos
+            while self.digit_at() {
+                self.pos = self.pos + 1
+            }
+            if self.pos == exp_start {
+                return Err("expected digits in the exponent at position {self.pos}")
+            }
+        }
+        let text = self.slice(start, self.pos)
+        if is_float {
+            match text.parse_float() {
+                Some(v) => Ok(Json::Float(v)),
+                None => Err("invalid number `{text}` at position {start}")
+            }
+        } else {
+            match text.parse_int() {
+                Some(v) => Ok(Json::Int(v)),
+                None => match text.parse_float() {
+                    Some(f) => Ok(Json::Float(f)),
+                    None => Err("number `{text}` is out of range at position {start}")
+                }
+            }
+        }
+    }
+
+    fn array(inout self) -> Result<Json, String> {
+        self.pos = self.pos + 1
+        var items = List::new()
+        self.skip_ws()
+        if self.peek() == Some(']') {
+            self.pos = self.pos + 1
+            return Ok(Json::Arr(items))
+        }
+        var done = false
+        while !done {
+            self.skip_ws()
+            let item = self.value()?
+            items.push(item)
+            self.skip_ws()
+            match self.peek() {
+                Some(',') => { self.pos = self.pos + 1 },
+                Some(']') => {
+                    self.pos = self.pos + 1
+                    done = true
+                }
+                Some(c) => return Err("expected `,` or `]` but found `{c}` at position {self.pos}"),
+                None => return Err("unterminated array")
+            }
+        }
+        Ok(Json::Arr(items))
+    }
+
+    fn object(inout self) -> Result<Json, String> {
+        self.pos = self.pos + 1
+        var map = Map::new()
+        self.skip_ws()
+        if self.peek() == Some('}') {
+            self.pos = self.pos + 1
+            return Ok(Json::Obj(map))
+        }
+        var done = false
+        while !done {
+            self.skip_ws()
+            if self.peek() != Some('"') {
+                return Err("object keys must be double-quoted strings (position {self.pos})")
+            }
+            let key = self.string()?
+            self.skip_ws()
+            match self.peek() {
+                Some(':') => { self.pos = self.pos + 1 },
+                _ => return Err("expected `:` after key `{key}` at position {self.pos}")
+            }
+            self.skip_ws()
+            let value = self.value()?
+            map.insert(key, value)
+            self.skip_ws()
+            match self.peek() {
+                Some(',') => { self.pos = self.pos + 1 },
+                Some('}') => {
+                    self.pos = self.pos + 1
+                    done = true
+                }
+                Some(c) => return Err("expected `,` or `}}` but found `{c}` at position {self.pos}"),
+                None => return Err("unterminated object")
+            }
+        }
+        Ok(Json::Obj(map))
+    }
+}
+
+fn hex_digit(c: Char) -> Option<Int> {
+    let lower = c.to_lowercase()
+    "0123456789abcdef".find("{lower}")
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Serializes a value as compact JSON text.
+pub fn stringify(value: Json) -> String {
+    var sb = StringBuilder::new()
+    write_value(sb, value)
+    sb.build()
+}
+
+/// Serializes a value as indented JSON text (two spaces per level).
+pub fn pretty(value: Json) -> String {
+    var sb = StringBuilder::new()
+    write_pretty(sb, value, 0)
+    sb.build()
+}
+
+/// Quotes and escapes a string as a JSON string literal.
+pub fn quote(text: String) -> String {
+    "\"{escape(text)}\""
+}
+
+/// Escapes the characters that may not appear literally inside a JSON string.
+pub fn escape(text: String) -> String {
+    var sb = StringBuilder::new()
+    for c in text.chars() {
+        if c == '"' {
+            sb.push("\\\"")
+        } else if c == '\\' {
+            sb.push("\\\\")
+        } else if c == '\n' {
+            sb.push("\\n")
+        } else if c == '\r' {
+            sb.push("\\r")
+        } else if c == '\t' {
+            sb.push("\\t")
+        } else if c.code() < 32 {
+            sb.push("\\u")
+            sb.push(hex4(c.code()))
+        } else {
+            sb.push_char(c)
+        }
+    }
+    sb.build()
+}
+
+fn hex4(code: Int) -> String {
+    let digits = "0123456789abcdef"
+    let d = digits.chars()
+    let a = code / 4096 % 16
+    let b = code / 256 % 16
+    let c = code / 16 % 16
+    let e = code % 16
+    "{d[a]}{d[b]}{d[c]}{d[e]}"
+}
+
+fn float_text(f: Float) -> String {
+    if f.is_nan() || f.is_infinite() {
+        "null"
+    } else {
+        "{f}"
+    }
+}
+
+fn write_value(inout sb: StringBuilder, value: Json) {
+    match value {
+        Json::Null => sb.push("null"),
+        Json::Bool(b) => {
+            if b {
+                sb.push("true")
+            } else {
+                sb.push("false")
+            }
+        },
+        Json::Int(n) => sb.push("{n}"),
+        Json::Float(f) => sb.push(float_text(f)),
+        Json::Str(s) => sb.push(quote(s)),
+        Json::Arr(items) => {
+            sb.push_char('[')
+            var i = 0
+            for item in items {
+                if i > 0 {
+                    sb.push_char(',')
+                }
+                write_value(sb, item)
+                i = i + 1
+            }
+            sb.push_char(']')
+        },
+        Json::Obj(map) => {
+            sb.push_char('{')
+            let keys = map.keys()
+            var i = 0
+            for key in keys {
+                if i > 0 {
+                    sb.push_char(',')
+                }
+                sb.push(quote(key))
+                sb.push_char(':')
+                match map.get(key) {
+                    Some(v) => write_value(sb, v),
+                    None => sb.push("null")
+                }
+                i = i + 1
+            }
+            sb.push_char('}')
+        }
+    }
+}
+
+fn write_pretty(inout sb: StringBuilder, value: Json, depth: Int) {
+    match value {
+        Json::Arr(items) => {
+            if items.is_empty() {
+                sb.push("[]")
+            } else {
+                sb.push("[\n")
+                var i = 0
+                for item in items {
+                    push_indent(sb, depth + 1)
+                    write_pretty(sb, item, depth + 1)
+                    if i + 1 < items.len() {
+                        sb.push_char(',')
+                    }
+                    sb.push_char('\n')
+                    i = i + 1
+                }
+                push_indent(sb, depth)
+                sb.push_char(']')
+            }
+        },
+        Json::Obj(map) => {
+            let keys = map.keys()
+            if keys.is_empty() {
+                sb.push("{{}}")
+            } else {
+                sb.push("{{\n")
+                var i = 0
+                for key in keys {
+                    push_indent(sb, depth + 1)
+                    sb.push(quote(key))
+                    sb.push(": ")
+                    match map.get(key) {
+                        Some(v) => write_pretty(sb, v, depth + 1),
+                        None => sb.push("null")
+                    }
+                    if i + 1 < keys.len() {
+                        sb.push_char(',')
+                    }
+                    sb.push_char('\n')
+                    i = i + 1
+                }
+                push_indent(sb, depth)
+                sb.push_char('}')
+            }
+        },
+        other => write_value(sb, other)
+    }
+}
+
+fn push_indent(inout sb: StringBuilder, depth: Int) {
+    var i = 0
+    while i < depth * 2 {
+        sb.push_char(' ')
+        i = i + 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Building values
+// ---------------------------------------------------------------------------
+
+/// Wraps a list of values as a JSON array.
+pub fn array(items: List<Json>) -> Json {
+    Json::Arr(items)
+}
+
+/// Wraps key/value pairs as a JSON object. Later pairs win when a key repeats.
+pub fn object(entries: List<(String, Json)>) -> Json {
+    var map = Map::new()
+    for entry in entries {
+        map.insert(entry.0, entry.1)
+    }
+    Json::Obj(map)
+}
+
+/// `Json` value for a string.
+pub fn of_string(text: String) -> Json {
+    Json::Str(text)
+}
+
+/// `Json` value for an integer.
+pub fn of_int(n: Int) -> Json {
+    Json::Int(n)
+}
+
+/// `Json` value for a float.
+pub fn of_float(f: Float) -> Json {
+    Json::Float(f)
+}
+
+/// `Json` value for a boolean.
+pub fn of_bool(b: Bool) -> Json {
+    Json::Bool(b)
+}
+
+/// `Json` value for `null`.
+pub fn null() -> Json {
+    Json::Null
+}
+
+// ---------------------------------------------------------------------------
+// Accessors
+// ---------------------------------------------------------------------------
+
+/// Object member `key`, or `None` when the value is not an object or the key
+/// is missing.
+pub fn get(value: Json, key: String) -> Option<Json> {
+    match value {
+        Json::Obj(map) => map.get(key),
+        _ => None
+    }
+}
+
+/// Array element at `i` (zero-based), or `None` when out of range or when the
+/// value is not an array.
+pub fn index(value: Json, i: Int) -> Option<Json> {
+    match value {
+        Json::Arr(items) => {
+            if i >= 0 && i < items.len() {
+                Some(items[i])
+            } else {
+                None
+            }
+        }
+        _ => None
+    }
+}
+
+/// Integer payload, or `None` for any other kind of value.
+pub fn as_int(value: Json) -> Option<Int> {
+    match value {
+        Json::Int(n) => Some(n),
+        _ => None
+    }
+}
+
+/// Float payload; integers are widened so `as_float` works for both numbers.
+pub fn as_float(value: Json) -> Option<Float> {
+    match value {
+        Json::Float(f) => Some(f),
+        Json::Int(n) => Some(n.to_float()),
+        _ => None
+    }
+}
+
+/// String payload, or `None` for any other kind of value.
+pub fn as_string(value: Json) -> Option<String> {
+    match value {
+        Json::Str(s) => Some(s),
+        _ => None
+    }
+}
+
+/// Boolean payload, or `None` for any other kind of value.
+pub fn as_bool(value: Json) -> Option<Bool> {
+    match value {
+        Json::Bool(b) => Some(b),
+        _ => None
+    }
+}
+
+/// Array payload, or `None` for any other kind of value.
+pub fn as_array(value: Json) -> Option<List<Json>> {
+    match value {
+        Json::Arr(items) => Some(items),
+        _ => None
+    }
+}
+
+/// Object payload, or `None` for any other kind of value.
+pub fn as_object(value: Json) -> Option<Map<String, Json>> {
+    match value {
+        Json::Obj(map) => Some(map),
+        _ => None
+    }
+}
+
+/// True for `null`.
+pub fn is_null(value: Json) -> Bool {
+    match value {
+        Json::Null => true,
+        _ => false
+    }
+}
+
+/// Short name of the kind of a value: `null`, `bool`, `int`, `float`,
+/// `string`, `array` or `object`. Useful in error messages.
+pub fn kind_of(value: Json) -> String {
+    match value {
+        Json::Null => "null",
+        Json::Bool(_) => "bool",
+        Json::Int(_) => "int",
+        Json::Float(_) => "float",
+        Json::Str(_) => "string",
+        Json::Arr(_) => "array",
+        Json::Obj(_) => "object"
+    }
+}
+
+/// Number of elements of an array or members of an object; `None` for scalars.
+pub fn len_of(value: Json) -> Option<Int> {
+    match value {
+        Json::Arr(items) => Some(items.len()),
+        Json::Obj(map) => Some(map.len()),
+        _ => None
+    }
+}
+
+/// String member `key` of an object, or `None`.
+pub fn get_string(value: Json, key: String) -> Option<String> {
+    match get(value, key) {
+        Some(v) => as_string(v),
+        None => None
+    }
+}
+
+/// Integer member `key` of an object, or `None`.
+pub fn get_int(value: Json, key: String) -> Option<Int> {
+    match get(value, key) {
+        Some(v) => as_int(v),
+        None => None
+    }
+}
+
+/// Float member `key` of an object (integers are widened), or `None`.
+pub fn get_float(value: Json, key: String) -> Option<Float> {
+    match get(value, key) {
+        Some(v) => as_float(v),
+        None => None
+    }
+}
+
+/// Boolean member `key` of an object, or `None`.
+pub fn get_bool(value: Json, key: String) -> Option<Bool> {
+    match get(value, key) {
+        Some(v) => as_bool(v),
+        None => None
+    }
+}
+
+/// Array member `key` of an object, or `None`.
+pub fn get_array(value: Json, key: String) -> Option<List<Json>> {
+    match get(value, key) {
+        Some(v) => as_array(v),
+        None => None
+    }
+}
+
+/// Object member `key` of an object, or `None`.
+pub fn get_object(value: Json, key: String) -> Option<Map<String, Json>> {
+    match get(value, key) {
+        Some(v) => as_object(v),
+        None => None
+    }
+}
+
+/// Path lookup through nested objects: `at(doc, ["server", "port"])`.
+pub fn at(value: Json, path: List<String>) -> Option<Json> {
+    var current = value
+    for key in path {
+        match get(current, key) {
+            Some(next) => { current = next },
+            None => return None
+        }
+    }
+    Some(current)
+}

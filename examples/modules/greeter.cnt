@@ -1,0 +1,20 @@
+// greeter.cnt — a module that itself uses another module.
+// Only items marked `pub` are visible to the files that import this module.
+use util.text
+
+/// The word every greeting starts with.
+const GREETING: String = "Hello"
+
+/// Greets one person; the name is title-cased by `util.text`.
+pub fn greet(name: String) -> String {
+    "{GREETING}, {text.capitalize(name)}!"
+}
+
+/// Joins the greetings for several names with a vertical bar.
+pub fn summary(names: List<String>) -> String {
+    var parts = List::new()
+    for name in names {
+        parts.push(greet(name))
+    }
+    parts.join(" | ")
+}

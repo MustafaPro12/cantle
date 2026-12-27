@@ -1,16 +1,19 @@
 # Cantle compiler and interpreter — 0.1 "Kıvılcım"
 
 This directory holds the Cantle toolchain: a lexer, a parser with error recovery, diagnostics,
-a tree-walking interpreter and the `cantle` command line tool. **Cantle programs run today**:
-`cantle run examples/fizzbuzz.cnt` executes the parser tree directly with owned, garbage-collection-free
-values, and `cantle eval` / `cantle test` evaluate expressions and `test "name" { ... }` blocks.
+a tree-walking interpreter, a multi-file module loader, a package manager, a REPL and the `cantle`
+command line tool. **Cantle programs run today**: `cantle run examples/fizzbuzz.cnt` executes the
+parser tree directly with owned, garbage-collection-free values, `cantle eval` / `cantle test`
+evaluate expressions and `test "name" { ... }` blocks, `cantle repl` is an interactive session, and
+`cantle new` / `add` / `install` / `publish` manage projects and packages from a registry.
 
 The static front end (name resolution, type checking, borrow and effect checking) and code generation
 do not exist yet. `cantle-interp` is a *dynamic prototype*: type annotations are parsed and ignored,
 and every rule that a future compiler would check statically (mutability, `inout`/`sink` passing,
 pattern coverage, types of operands) is checked at run time with an English diagnostic that points at
 the source line and column. `cantle check`, `cantle parse` and `cantle lex` are unchanged from the
-0.1 skeleton and still only do lexical and syntax analysis.
+0.1 skeleton and still only do lexical and syntax analysis. All diagnostics, CLI messages and help
+texts are in English.
 
 Written in Rust (workspace version 0.1.0, edition 2021, minimum Rust 1.75). The only external
 dependency is `unicode-ident` (Unicode identifier rules); there are no others.
@@ -21,17 +24,24 @@ dependency is `unicode-ident` (Unicode identifier rules); there are no others.
 |---|---|
 | Lexer (`cantle-lexer`) | Done — the whole language reference §2: comments, strings, raw strings, interpolation, numbers, labels, newline rules |
 | Parser (`cantle-parser`) | Done — the full item/statement/expression/pattern/type grammar, error recovery, depth and diagnostic limits |
-| Diagnostics (`cantle-diag`) | Done — Turkish human-readable and JSON output, `E00xx` codes |
+| Diagnostics (`cantle-diag`) | Done — English human-readable and JSON output, `E00xx` codes |
 | Interpreter (`cantle-interp`) | Done (0.1 dynamic prototype) — the 0.1 language: values, memory-model semantics, stdlib builtins, panics |
-| Command line (`cantle-cli`) | Done — `lex`, `parse`, `check`, `run`, `eval`, `test`, `--version`, `--help` |
+| Modules (`cantle-interp::modules`) | Done — multi-file `use`: relative and plain paths, submodules, packages, aliases, globs, `pub` exports, `pub use` re-exports, cycle detection |
+| Command line (`cantle-cli`) | Done — `lex`, `parse`, `check`, `run`, `eval`, `test`, `repl`, `new`, `init`, `add`, `remove`, `install`, `list`, `search`, `update`, `info`, `publish`, `--json`, `--registry` |
+| Packages | 9 standard packages in [`../packages/`](../packages/): `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo` (92 Cantle test blocks) |
+| Installer | [`../install.sh`](../install.sh) — `curl` one-liner, POSIX `sh`; see [`../docs/INSTALL.md`](../docs/INSTALL.md) |
 | Conformance suite | 106/106 reference blocks without diagnostics (see [CONFORMANCE.md](CONFORMANCE.md)) |
 | Name resolution, type checking, borrow checking, effect checking | **Not yet** (0.2+) |
 | HIR / MIR / optimizations / LLVM code generation / runtime | **Not yet** (0.2+) |
-| LSP, formatter, REPL, package manager | **Not yet** (0.2–0.3) |
+| LSP, formatter, documentation generator, debugger | **Not yet** (0.2–0.3) |
 
 ## Quick start
 
 ```sh
+# install the `cantle` command (Linux/macOS); see ../docs/INSTALL.md
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+
+# or build it yourself
 cd compiler
 cargo build --release
 
@@ -39,12 +49,23 @@ cargo build --release
 ./target/release/cantle run ../examples/fibonacci.cnt
 echo "the quick brown fox jumps over the lazy dog" | ./target/release/cantle run ../examples/word_count.cnt
 ./target/release/cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
+./target/release/cantle run ../examples/modules/main.cnt   # three-file program
 
 ./target/release/cantle eval "1 + 2 * 3"          # prints 7
 ./target/release/cantle test tests/language.cnt   # 17 passed, 0 failed
 ./target/release/cantle test                      # same, from the compiler directory
+./target/release/cantle repl                      # interactive session
 
-cargo test                                        # 159 tests
+cargo test --workspace                            # 208 tests
+```
+
+```sh
+# a project with a package from the registry
+cantle new hello && cd hello
+cantle add json          # adds the dependency and installs it
+cantle run               # runs src/main.cnt
+cantle test              # runs tests/
+cantle repl              # use json in the session
 ```
 
 `examples/merhaba.cnt` and `examples/tur.cnt` are the two snippets from the "Learn Cantle in 60
@@ -81,22 +102,38 @@ compiler/
    │  ├─ src/value.rs         # Value, Show, equality, ordering
    │  ├─ src/format.rs        # format specifications for interpolation
    │  ├─ src/program.rs       # Program: item index built from the tree
+   │  ├─ src/modules.rs       # ModuleHost: multi-file loading, `use` resolution, exports
    │  ├─ src/pattern.rs       # pattern matching and destructuring
    │  ├─ src/interp.rs        # evaluator: statements, expressions, calls, places
    │  ├─ src/builtins.rs      # std.* functions, constants, constructors
    │  ├─ src/methods.rs       # built-in methods of every type
-   │  └─ tests/interp.rs      # 38 interpreter tests
+   │  └─ tests/
+   │     ├─ interp.rs         # 38 interpreter tests
+   │     └─ modules.rs        # 19 module tests
    └─ cantle-cli/             # the `cantle` binary
-      ├─ src/main.rs
+      ├─ src/main.rs          # command dispatch, run/eval/test/lex/parse/check, project commands
+      ├─ src/repl.rs          # `cantle repl`
+      ├─ src/project.rs       # Cantle.toml, Cantle.lock, project root, package cache, checksums
+      ├─ src/pkg.rs           # registry index, fetch/install, search, publish
+      ├─ src/toml.rs          # small TOML reader/writer for manifests and lockfiles
+      ├─ src/json.rs          # JSON reader/writer for `--json` output and index.json
+      ├─ src/sha256.rs        # SHA-256 for package checksums
       └─ tests/
-         ├─ cli.rs             # 21 end-to-end tests of lex/parse/check
-         └─ run.rs             # 35 end-to-end tests of run/eval/test + robustness
+         ├─ cli.rs            # 21 end-to-end tests of lex/parse/check
+         ├─ run.rs            # 37 end-to-end tests of run/eval/test + robustness
+         └─ project.rs        # 14 end-to-end tests of projects, packages and the REPL
 ```
+
+Outside `compiler/`, in the repository root: `install.sh` (the installer),
+`packages/` (the nine standard packages plus the generated `index.json`),
+`scripts/build-index.py` (regenerates and checks `packages/index.json`),
+`examples/` (single-file examples and the multi-file `examples/modules/`),
+`docs/INSTALL.md` and `docs/PACKAGES.md`.
 
 ## Architecture
 
 ```
-source (.cnt)
+source (.cnt) + imported files + installed packages
    │
    ▼
 cantle-lexer ──► tokens (including NL) + lexical diagnostics + comments
@@ -107,11 +144,13 @@ cantle-parser ─► tree (nodes + token leaves, each with a span) + syntax diag
    ├──► cantle-diag ──► human-readable or JSON diagnostics
    │
    └──► cantle-interp
-            Program::build ──► item index (functions, structs, enums, impls, consts, uses, tests)
-            Interpreter     ──► runs `main`, evaluates a fragment, or runs `test` blocks
+            ModuleHost::load ──► entry module + every `use`d module (one Program per file)
+            Program::build   ──► item index (functions, structs, enums, impls, consts, uses, tests)
+            Interpreter      ──► runs `main`, evaluates a fragment, runs `test` blocks, REPL lines
    │
    ▼
-cantle-cli ─────► lex / parse / check / run / eval / test
+cantle-cli ─────► lex / parse / check / run / eval / test / repl
+                  new / init / add / remove / install / list / search / update / info / publish
 ```
 
 ### Crates
@@ -121,8 +160,8 @@ cantle-cli ─────► lex / parse / check / run / eval / test
 | `cantle-diag` | `Span`, `LineIndex` (LF/CRLF/CR, 1-based line/column), `Severity`, `Diagnostic` (code, span, message, label, help, notes), `Renderer` (human + JSON), `json_string`, `sort_diagnostics` | — | 7 unit |
 | `cantle-lexer` | `lex(src)` / `lex_at(src, base)`: `TokenKind`, `Token`, string interpolation (`StringPart::Text` / `Interp` + optional `FormatSpec`), comments (`//`, `///`, `//!`, nested `/* */`), newline rules | `cantle-diag`, `unicode-ident` | 27 unit |
 | `cantle-parser` | `parse(src, file)` and `parse_fragment(src, file)`; `ast.rs` with `NodeKind`, `Node`, `Element`, `Tree`; recursive-descent parser with precedence climbing, error recovery, `MAX_DEPTH = 128`, `MAX_DIAGNOSTICS = 64` | `cantle-diag`, `cantle-lexer` | 23 unit + 3 conformance + 5 fuzz |
-| `cantle-interp` | `Program` (item index), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 38 integration |
-| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes | all of the above | 21 + 35 end-to-end |
+| `cantle-interp` | `Program` (item index), `ModuleHost` (loads the entry file and every `use`d module, resolves paths and packages, checks visibility and cycles), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 38 integration + 19 modules |
+| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes, REPL, `Cantle.toml`/`Cantle.lock` handling, registry index, package cache, `curl` downloads, SHA-256 checksums | all of the above | 14 unit + 21 `cli.rs` + 37 `run.rs` + 13 `project.rs` |
 
 ### How the interpreter works
 
@@ -130,6 +169,16 @@ cantle-cli ─────► lex / parse / check / run / eval / test
   functions, structs, enums (plus a variant-name index), `impl` methods and associated functions,
   `const` items, `use` declarations and `test`/`bench` blocks. Inline `mod` blocks are flattened into
   the same namespace. Evaluation walks the same tree; nothing is lowered or compiled.
+- **Modules.** `ModuleHost::load(entry, env)` parses the entry file and follows every `use`
+  declaration. Each file becomes one module with its own `Program`, its own global state and its own
+  import table; a file is loaded at most once and shared by all importers. `use` paths are resolved
+  relative to the importing file (`./name`, `../name`), next to the file or in the project's `src/`
+  directory (`name`, `sub.name`), through the package entry of the project or a dependency
+  (`use json`, `use json.parse`, `use json.*`), or into the built-in standard library
+  (`use std.io.println`). Only `pub` items cross a module boundary; `pub use` re-exports names.
+  A cycle is reported with the chain of files. Runtime errors carry the file of the module they
+  happened in, and `test` blocks of imported modules run with a `module::name` prefix. The rules are
+  written down in [`../docs/PACKAGES.md`](../docs/PACKAGES.md#modules-and-use).
 - **Values** are a plain Rust enum (`Value`): `Unit`, `Null`, `Bool`, `Int` (i64), `Float` (f64),
   `Char`, `Str` (`Rc<str>`), `StrBuilder` (`StringBuilder`), `List` (`Rc<Vec<Value>>`), `Map`
   (`Rc<Vec<(Value, Value)>>`, insertion order, linear lookup), `Set` (`Rc<Vec<Value>>`), `Tuple`,
@@ -160,32 +209,118 @@ cantle-cli ─────► lex / parse / check / run / eval / test
 ## The `cantle` command line
 
 ```
+cantle 0.1.0 — Cantle language toolchain
 USAGE
-    cantle <command> [--json] <file>
-    cantle run <file.cnt> [-- args...]
-    cantle eval "<source>"
-    cantle test [file.cnt|dir]
-
+    cantle <command> [options] [arguments]
 COMMANDS
-    lex <file>       Tokenize the source and list the tokens
-    parse <file>     Parse the source and dump the syntax tree
-    check <file>     Report lexical and syntax diagnostics
-    run <file>       Run the program with the tree-walking interpreter
-    eval "<source>"  Evaluate a source fragment and print the value of the last expression
-    test [file|dir]  Run `test "name" { ... }` blocks and report pass/fail
-    help             Print the help text
-    version          Print the version
-
+    Programs
+        run [file.cnt] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        eval "<source>"               Evaluate a source fragment or module and print the last value
+        test [file.cnt|dir]           Run `test "name" { ... }` blocks (default: tests/ or the package entry)
+        repl                          Start the interactive REPL
+    Source tools
+        lex <file>                    Tokenize a file and list the tokens
+        parse <file>                  Parse a file and dump the syntax tree
+        check <file>                  Report lexical and syntax diagnostics
+    Projects and packages
+        new <name>                    Create a new Cantle project
+        init [dir]                    Add Cantle.toml to an existing directory
+        add <name>[@<version>]        Add a dependency to Cantle.toml and install it
+        remove <name>                 Remove a dependency
+        install                       Install the dependencies listed in Cantle.toml
+        list                          List the project's dependencies
+        search [query]                Search the package registry
+        update [name]                 Update dependencies to the newest matching versions
+        info <name>                   Show registry information about a package
+        publish [dir]                 Validate a package and register it in the registry index
+    Other
+        help                          Print this help
+        version                       Print the version
 OPTIONS
-    --json           Write the output as a single JSON document to stdout (lex/parse/check)
-    -h, --help       Print help (also per command: `cantle run --help`)
-    -V, --version    Print the version
+    --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
+    --registry <dir|url>    Use this package registry for the command
+    -h, --help              Print help
+    -V, --version           Print the version
+FILES
+    A path, or `-` to read from standard input
+EXIT CODES
+    0   success, no error diagnostics
+    1   error diagnostics in the source / runtime error / failed test
+    2   usage error, or a file could not be read
+    70  `panic` (runtime panic)
+EXAMPLES
+    cantle new hello && cd hello && cantle run
+    cantle add json && cantle run
+    cantle repl
+    cantle check examples/merhaba.cnt
+    cantle parse --json examples/tur.cnt
+    cantle eval "1 + 2 * 3"
+    cantle test examples
 ```
 
+Every command accepts `-h` / `--help` for its own usage text (`cantle add --help`).
+`--json` and `--registry <dir|url>` may appear before or after the command name.
 A file of `-` reads the source from standard input (shown as `<stdin>` in diagnostics).
-`help`/`yardım` and `version`/`sürüm` also work as command words. The old commands take one file at a
-time; `cantle test` accepts a file or a directory (searched recursively for `.cnt` files) and
-defaults to `tests/` in the current directory.
+`cantle test` accepts a file or a directory (searched recursively for `.cnt` files) and defaults to
+`tests/` in the current directory, or to the package entry when the project has no `tests/`
+directory.
+
+The project and package commands (`new`, `init`, `add`, `remove`, `install`, `list`, `search`,
+`update`, `info`, `publish`) are described with their manifest, lockfile and registry formats in
+[`../docs/PACKAGES.md`](../docs/PACKAGES.md). In short:
+
+| Command | Output |
+|---|---|
+| `cantle new hello` | Creates `hello/Cantle.toml`, `src/main.cnt`, `tests/main_test.cnt` |
+| `cantle init` | Adds `Cantle.toml` to the current directory (and `src/main.cnt` if missing) |
+| `cantle add json` | Adds `json = "^1.0.0"` to `Cantle.toml` and installs it into the package cache |
+| `cantle install` | Installs every dependency, verifies checksums, writes `Cantle.lock` |
+| `cantle list [--json]` | ``dependencies of `hello` 0.1.0:`` followed by one line per dependency |
+| `cantle search [query] [--json]` | Table of matching packages (name, version, description) |
+| `cantle update [name]` | Re-resolves registry dependencies and rewrites `Cantle.lock` |
+| `cantle info <name> [--json]` | Description, tags, versions, registry, checksum, files, lock status |
+| `cantle publish [dir]` | Validates the package, prints its checksum and updates `index.json` |
+
+The registry is chosen in this order: `--registry`, the `CANTLE_REGISTRY` environment variable, a
+local checkout found by walking up from the current directory or the binary's directory (looking for
+`packages/index.json`), and finally the public registry URL
+`https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages`, which is read with `curl`.
+Remote fetches that fail produce a single ``error: cannot fetch `<url>`: ...`` line.
+
+### `cantle repl`
+
+```console
+$ cantle repl
+cantle> let x = 21
+cantle> x * 2
+42
+cantle> fn double(n: Int) -> Int { n * 2 }
+cantle> double(5)
+10
+cantle> use json
+cantle> json.get_int(json.parse("{{"a": 7}}").unwrap(), "a").unwrap()
+7
+cantle> :env
+cwd: /home/ada/hello
+project: /home/ada/hello/Cantle.toml (package `hello`)
+imports: json
+modules loaded: 2
+cantle> :quit
+```
+
+- Statements run in order and the value of the last expression is printed; strings and chars are
+  printed in their quoted form, as in `cantle eval`.
+- `let`/`var` bindings, `fn`, `struct`, `enum`, `impl`, `const` definitions and `use` imports stay
+  available for the following lines. Brackets may span several lines (`cantle>` continues with
+  `...>`).
+- The session runs inside the nearest project: `use` can import project modules and installed
+  dependencies. When a dependency is missing the REPL warns on stderr and continues with the
+  standard library only.
+- Commands: `:help`, `:load <file>` (import a Cantle file), `:env` (working directory, project,
+  imports, number of loaded modules), `:clear` (reset bindings and imports), `:quit` / `:exit` / `:q`.
+- Errors are printed on stderr with the file name `<repl>` and the line number as typed in the
+  session; the session continues after an error. When stdin is not a terminal no prompt is printed,
+  so a session can be scripted: `printf '1 + 2\n:quit\n' | cantle repl`.
 
 ### `cantle run`
 
@@ -200,8 +335,8 @@ $ cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
 - Warnings collected while indexing the program (for example an `actor` item) are printed to stderr
   as `warning: ...`.
 - Syntax errors are rendered in the `error[Exxxx]: ...` layout with the file, line, column and a
-  caret; the message text of a *syntax* diagnostic is still the parser's Turkish message (see
-  [Known limitations](#known-limitations)).
+  caret. A `use` line that cannot be resolved (missing module, private item, circular import) is
+  reported the same way, pointing at the `use` line in the importing file.
 
 ```console
 $ cat oob.cnt
@@ -312,31 +447,34 @@ code 1. `assert` is a prelude builtin; `assert_eq` comes from `use std.test.asse
 |---:|---|
 | 0 | Success: no diagnostics, the program finished, or all tests passed |
 | 1 | A syntax error, a runtime error (`error: ...`), a failing test, an `expect` outside a test, or an unsupported construct (`error[E05xx]: ...`) |
-| 2 | Usage error (unknown command/option, missing or extra argument) or a file that cannot be read |
+| 2 | Usage error (unknown command/option, missing or extra argument), a file that cannot be read, or a missing dependency (``run `cantle install` ``) |
 | 3–255 | The code passed to `std.process.exit(n)` / `std.env.exit(n)`, clamped to 0–255 |
 | 70 | A panic: `panic("...")`, a failed `assert` or `assert_eq`, `unwrap()` on `None`/`Err`, index out of bounds, division by zero, integer overflow, an invalid `?`, ... |
 
 In the human-readable mode of `lex`/`parse`/`check`, the **result** goes to stdout and the
 **diagnostics** to stderr. `--json` writes one JSON document to stdout that contains both.
 
-### JSON formats (`lex`, `parse`, `check`)
+### JSON formats (`lex`, `parse`, `check`, `list`, `search`, `info`)
 
 | Command | Document |
 |---|---|
-| `lex --json` | `{"dosya": "...", "belirteçler": [{"tur", "metin", "baş", "son", "satır", "sütun"}], "tanılar": [...]}` |
-| `parse --json` | `{"dosya": "...", "ağaç": {"tur": "program", "baş", "son", "çocuklar": [...]}, "tanılar": [...]}` |
-| `check --json` | `{"dosya": "...", "tanılar": [...], "hata": N, "uyarı": M}` |
+| `lex --json` | `{"file": "...", "tokens": [{"kind", "text", "start", "end", "line", "column"}], "diagnostics": [...]}` |
+| `parse --json` | `{"file": "...", "tree": {"kind": "program", "start", "end", "children": [...]}, "diagnostics": [...]}` |
+| `check --json` | `{"file": "...", "diagnostics": [...], "errors": N, "warnings": M}` |
+| `list --json` | `{"package": "...", "version": "...", "dependencies": [{"name", "requirement", "locked", "source", "installed"}]}` |
+| `search --json` | `{"registry": "...", "query": "...", "packages": [{"name", "version", "description", "tags"}]}` |
+| `info --json` | `{"name", "description", "tags", "latest", "versions", "registry", "checksum", "files"}` |
 
-Each tree node is `{"tur": "<node kind>", "baş": <byte>, "son": <byte>, "çocuklar": [...]}` and each
-token leaf is `{"tur": "belirteç", "değer": "<source text>", "baş": <byte>, "son": <byte>}`. A
+Each tree node is `{"kind": "<node kind>", "start": <byte>, "end": <byte>, "children": [...]}` and each
+token leaf is `{"kind": "token", "text": "<source text>", "start": <byte>, "end": <byte>}`. A
 diagnostic object is:
 
 ```json
-{"kod":"E0012","önem":"hata","mesaj":"...","dosya":"...","satır":2,"sütun":14,"yardım":null,"notlar":[]}
+{"code":"E0012","severity":"error","message":"...","file":"...","line":2,"column":14,"help":null,"notes":[]}
 ```
 
-`önem` is `hata`, `uyarı` or `lint` (0.1 only produces `hata`). `baş`/`son` are 0-based byte
-offsets; `satır` and `sütun` are 1-based and the column counts characters (Unicode scalars).
+`severity` is `error`, `warning` or `lint` (0.1 only produces `error`). `start`/`end` are 0-based byte
+offsets; `line` and `column` are 1-based and the column counts characters (Unicode scalars).
 
 ## Cantle 0.1 as implemented
 
@@ -352,8 +490,8 @@ ignored at run time (they do not restrict values); everything else below is exec
 | `enum Name { A, B(T), C(x: T, y: U), }` | Unit, positional and named variants; constructed as `Name::A`, `Name::B(v)`, `Name::C { x: 1, y: 2 }`. An unqualified variant name works when it is unambiguous. |
 | `impl Name { fn m(self) ... fn n(inout self) ... fn make() -> Name ... }` | Methods (first parameter `self`/`inout self`/`sink self`) and associated functions. `impl Trait for Type` registers the methods on `Type`. `Self` inside the block refers to the type. |
 | `const NAME: T = expr` | Evaluated on first use in the current interpreter state. |
-| `use path.to.item [as alias]`, `use path.to.*` | Resolves `std.*` functions and constants, and brings program functions into scope by their last path segment. |
-| `mod name { ... }` | Inline module: its items are flattened into the file's single namespace. |
+| `use path [as alias]`, `use path.*`, `pub use path` | Imports a module or an item: relative paths (`./name`, `../name`, `./sub/name`), files next to the importing file or in the project's `src/` (`name`, `sub.name`), the project's own package or a dependency (`use json`, `use json.parse`, `use json.*`), and the standard library (`use std.io.println`, `use std.math.*`). Only `pub` items are visible outside their module; `pub use` re-exports. See [Modules and `use`](../docs/PACKAGES.md#modules-and-use). |
+| `mod name { ... }` | Inline module: its items are flattened into the file's single namespace. (File modules are loaded with `use`; a separate `mod` declaration is not required.) |
 | `test "name" { ... }`, `bench "name" { ... }` | Collected by `cantle test`; `bench` blocks are parsed and stored but not timed yet. |
 | `type Alias = T`, `interface I { ... }`, `extern "c" { ... }` | Accepted and ignored (type aliases are erased, interfaces have no dynamic dispatch yet). |
 | `actor Name { ... }` | Not executed; a warning is printed on stderr. |
@@ -552,11 +690,12 @@ Constructs that are parsed but not implemented in the interpreter stop with an `
 ## Tests
 
 ```sh
-cargo test                                                # 159 tests
+cargo test --workspace                                   # 208 tests
 cargo test -p cantle-parser --test conformance -- --nocapture   # conformance: 106/106
 cargo test -p cantle-parser --test fuzz -- --nocapture          # parser fuzz: N damaged sources
-cargo test -p cantle-cli --test run -- --nocapture              # run/eval/test + robustness
+cargo test -p cantle-cli --test project -- --nocapture          # projects, packages, REPL
 ./target/release/cantle test tests/language.cnt           # 17 Cantle test blocks
+for p in ../packages/*/; do (cd "$p" && ../../compiler/target/release/cantle test); done   # 92 package tests
 ```
 
 | Test suite | What it checks | Count |
@@ -567,11 +706,18 @@ cargo test -p cantle-cli --test run -- --nocapture              # run/eval/test 
 | `cantle-parser` conformance | the 106 ` ```cnt ` blocks of the reference (86 whole programs + 20 body fragments), `examples/*.cnt` | 3 |
 | `cantle-parser` fuzz | 3120 seeded damaged sources + 400 token soups + 200 bracket floods + over-deep nesting: no panic, spans in bounds, bounded diagnostics | 5 |
 | `cantle-interp` integration | arithmetic and precedence, checked overflow, bitwise operators, conversions, strings/chars/interpolation specs, builders, lists/maps/sets, value semantics and copy-on-write, `inout` write-back, `sink` moves and use-after-move, `Shared`/`Weak`/`Box`, closures, recursion and higher-order functions, enums and patterns, `?` and `Option`/`Result`, loops and labels, iterators, panics and exit codes, error rendering with file/line/column, `test` blocks, E05xx codes | 38 |
+| `cantle-interp` modules (`tests/modules.rs`) | plain, relative and nested imports; selective imports, aliases and globs; `pub` visibility and private items; missing module, syntax error and runtime error locations; circular imports; modules importing modules; structs and enums across modules; constants; module state isolation; `test` blocks with module prefixes; package self-imports and dependency imports; loading a file once; `eval` and REPL source loading with imports | 19 |
+| `cantle-cli` unit | TOML manifest and lockfile round trips, version requirements, package names, index JSON, search matching | 14 |
 | `cantle-cli` end-to-end (`cli.rs`) | version/help, exit codes, `lex`/`parse`/`check` human and JSON output, stdin, syntax diagnostics, valid JSON | 21 |
-| `cantle-cli` end-to-end (`run.rs`) | exact output of all six examples plus `merhaba.cnt`/`tur.cnt`, stdin word count, program arguments, `run -`, runtime error and panic diagnostics and exit codes 0/1/2/70, `eval` printing, `test` pass/fail/default directory, unchanged `check`/`parse`/`lex`, and robustness: ~240 damaged variants of the examples, 80 random token soups and garbage input for every command never abort the process (no `panicked at`, no stack overflow, exit code always 0/1/2/70) | 35 |
+| `cantle-cli` end-to-end (`run.rs`) | exact output of all examples (including the multi-file `examples/modules/main.cnt`) plus `merhaba.cnt`/`tur.cnt`, stdin word count, program arguments, `run -`, runtime error and panic diagnostics and exit codes 0/1/2/70, `eval` printing, `test` pass/fail/default directory, unchanged `check`/`parse`/`lex`, and robustness: ~240 damaged variants of the examples, 80 random token soups and garbage input for every command never abort the process (no `panicked at`, no stack overflow, exit code always 0/1/2/70) | 37 |
+| `cantle-cli` end-to-end (`project.rs`) | `new`, `init`, the `add`/`install`/`run`/`test`/`list`/`update`/`remove` flow with a scratch `CANTLE_HOME`, missing dependency errors, `publish` to a local registry and consuming the published package, `search`/`info` (text and JSON), commands outside a project, unknown packages, local modules in a project, arguments after `--`, REPL sessions (expressions, bindings, syntax and runtime errors reported on the typed line, `:env`, `:help`, project modules, missing dependencies) and per-command `--help` | 14 |
 | `tests/language.cnt` | 17 Cantle `test` blocks: arithmetic, conversions, float formatting, strings/chars/interpolation, lists, maps/sets, structs/enums/patterns, closures, `inout`/`sink`, `Option`/`Result`/`?`, iterators, panics, `assert`/`assert_eq` | 17 blocks |
+| `packages/*/tests/*_test.cnt` | 92 Cantle `test` blocks across the nine standard packages: `json` 10, `mathx` 8, `random` 11, `time` 8, `strings` 11, `collections` 11, `term` 11, `cli` 10, `algo` 12 | 92 blocks |
 
-All fuzz-style tests are deterministic (seeded generators) and need no extra crates.
+All fuzz-style tests are deterministic (seeded generators) and need no extra crates. The
+`project.rs` tests drive the real `cantle` binary in a scratch directory with its own `CANTLE_HOME`,
+so they never touch the user's cache, and they use the repository's `packages/` directory as a
+local registry (no network access).
 
 ## Performance and benchmarks
 
@@ -613,20 +759,30 @@ planned MIR/codegen pipeline; the interpreter will remain for the REPL and `cons
   some produce a warning or an E05xx error).
 - **No static borrow checker.** `inout`/`sink`/mutability rules are enforced dynamically at the
   moment of the call or assignment. Moving out of a field or element of a `let` aggregate is not
-  tracked as a move (only variables are); use-after-move is reported for variables.
+  tracked as a move (only variables are); use-after-move is reported for variables. A `let` binding
+  cannot be mutated, including a list bound with `let` (`push` needs a `var`).
 - **`let` move state.** A `let` variable that has been passed to a `sink` parameter stays moved;
   a `var` becomes usable again after it is assigned. There is no flow-sensitive analysis that could
   accept a `let` re-bound in another branch.
 - **No GC.** `Shared` cycles leak; `Weak` is the way to break them. `region` blocks and `Weak`
   lifetime checking are future work (E0502).
-- **Syntax diagnostics are Turkish.** The interpreter's own diagnostics (runtime errors, panics,
-  E05xx, `run`/`eval`/`test` messages, help for those commands) are English. Syntax errors come from
-  the 0.1 parser, whose messages, labels and help text are still Turkish (only the
-  `error[Exxxx]:` prefix and the `file:line:column` frame are language-neutral). Translating the
-  lexer/parser messages is a separate task that changes the existing `cantle check` output and its
-  86 tests.
-- **Single file, single namespace.** `use` resolves `std.*` items and program functions; there is no
-  module graph, no package manager and no `cantle.toml`. Inline `mod` blocks are flattened.
+- **Modules are files loaded on demand.** Each `.cnt` file is a module; there is no `mod`
+  declaration to write and no directory-level namespace beyond the file paths. Only `pub` items
+  cross a module boundary; there is no `pub(crate)`/`pub(super)`, no inline module with its own
+  namespace (`mod name { ... }` is flattened into its file), no conditional compilation and no
+  separate compilation or caching of parsed modules. Cyclic imports are rejected (a cycle would be
+  needed only for mutually recursive types across files). `use` paths are resolved from the
+  importing file, so a file moved to another directory may need its relative imports updated.
+- **Package manager scope.** `cantle install` resolves the direct dependencies in `Cantle.toml`;
+  it does not install a dependency's own dependencies, and there is no version-conflict solver (one
+  version per package name in `Cantle.lock`). Versions are `MAJOR.MINOR.PATCH` with exact, `^` and
+  `>=` requirements. There are no features, optional dependencies, workspaces or build scripts.
+- **Registries are simple.** A registry is a directory or a base URL with `index.json` and the
+  package files. Remote registries are read with `curl` from static URLs (for example
+  `raw.githubusercontent.com`); there is no upload endpoint, no accounts, no authentication, no
+  private registries and no signature verification beyond the SHA-256 checksum recorded in the
+  index. `cantle publish` writes `index.json` only for a local registry directory; for a remote
+  registry it prints the index entry to commit.
 - **No optimizer.** Constant folding, inlining and dead-code elimination are absent; `const` items
   are evaluated lazily at run time.
 - **Data structure costs.** `Map` and `Set` are insertion-ordered vectors with linear lookup (good
@@ -634,12 +790,27 @@ planned MIR/codegen pipeline; the interpreter will remain for the REPL and `cons
   strings are immutable and `+` does not concatenate.
 - **Call depth 1000.** Deep recursion beyond that is a clean runtime error rather than a stack
   overflow; there is no tail-call optimization.
+- **Language corners.** A `{` or `}` inside a string literal must be doubled (`{{`, `}}`) because
+  `{expr}` is interpolation; there is no `??` operator and no ternary. `std.env.var(name)` is a
+  keyword-named builtin and has to be called through its full path (`std.env.var("HOME")`); a bare
+  `var(...)` cannot start an expression, and `use std.env` (without `.*`) is rejected — use
+  `use std.env.*` or the full path.
 - **`bench` blocks and `--json` for `run`/`eval`/`test`** are not implemented. `cantle test` prints
-  plain text only. Format specs do not support dynamic width/precision (`{x:<{w}}`).
-- **Tree is lossy.** Comments and newlines are not in the tree, so no formatter can be built from it
-  yet; `fmt`, `lint`, `lsp`, `dbg`, `repl`, `doc` and colour output do not exist.
-- **Platform.** Developed and tested on Linux x86_64; the code uses only `std` and should build on
-  other desktop platforms, but it has not been tested there, and there is no wasm target.
+  plain text only; `bench` blocks are parsed and stored but not timed. Format specs do not support
+  dynamic width/precision (`{x:<{w}}`).
+- **No formatter, linter, language server, debugger or doc generator.** The parser tree is lossy
+  (comments and newlines are not in it), so `fmt`, `lint`, `lsp`, `dbg` and `doc` do not exist.
+  Diagnostics are plain text without colour. `cantle repl` is a line-oriented session on the
+  interpreter, not a JIT.
+- **REPL details.** Each line is parsed as a fragment on top of the session's accumulated source;
+  `:` commands are handled by the REPL and are not part of the session source. Multi-line input is
+  collected while brackets are open.
+- **Examples use Turkish identifiers.** The files in `../examples/` that predate this work keep
+  their Turkish names (`merhaba.cnt`, `tur.cnt`, ...); new code and tests are written in English.
+- **Platform.** Developed and tested on Linux (x86_64 and aarch64 containers); the code uses only
+  `std` plus `curl` for remote registries and should build on macOS and other desktops, but it has
+  not been tested there. There is no Windows build script and no wasm target. The installer
+  supports Linux and macOS.
 
 ## Roadmap
 
@@ -663,25 +834,32 @@ planned MIR/codegen pipeline; the interpreter will remain for the REPL and `cons
 | 16 | `cantle-doc` / `cantle-test` / `cantle-bench` | `///` docs, `test`/`bench` runner | 0.2–0.3 |
 | 17 | `cantle-bindgen` / `cantle-abi` | C/C++/Rust/Python/JS bridges, C ABI, `@repr(c)` | 0.2–0.4 |
 
-Immediate next steps: English messages in the lexer and parser (`E01xx` family for forward-looking
-keywords), a `cantle-hir` name-resolution pass that the interpreter can reuse for early errors,
-golden diagnostic tests, colour output, and replacing the interpreter's dynamic checks with the
-static front end as each crate lands.
+Immediate next steps: a `cantle-hir` name-resolution pass that the interpreter can reuse for early
+errors, golden diagnostic tests, colour output, a `cantle fmt` based on a lossless tree, and
+replacing the interpreter's dynamic checks with the static front end as each crate lands.
 
 ## Documentation
 
 - Language reference, grammar and open questions: [`../docs/`](../docs/)
+- Installing the toolchain: [`../docs/INSTALL.md`](../docs/INSTALL.md)
+- Projects, packages, registries, modules and the standard packages: [`../docs/PACKAGES.md`](../docs/PACKAGES.md)
+- Standard packages: [`../packages/`](../packages/)
 - Conformance report and deliberate deviations: [CONFORMANCE.md](CONFORMANCE.md)
 - Examples: [`../examples/`](../examples/) — `fizzbuzz.cnt`, `fibonacci.cnt`, `word_count.cnt`,
-  `shapes.cnt`, `matrix.cnt`, `calculator.cnt`, `merhaba.cnt`, `tur.cnt`
+  `shapes.cnt`, `matrix.cnt`, `calculator.cnt`, `merhaba.cnt`, `tur.cnt`, and the multi-file
+  `modules/main.cnt` (`greeter.cnt`, `util/text.cnt`)
 
 ## Contributing
 
-New code in `cantle-interp`, `cantle-cli` and the examples is written in English, with English
-comments and English diagnostics; the existing lexer and parser messages are Turkish and are kept
-as they are until the translation task lands. New runtime diagnostics should start with a lower-case
-message, name the value types involved, and carry the span of the offending expression.
-`tests/language.cnt` is the place to add a language-level regression test; `crates/cantle-interp/tests/interp.rs`
-for interpreter internals; `crates/cantle-cli/tests/run.rs` for command line behaviour. If you add a
-syntax form to the parser, update the grammar in `../docs/` first, and if the behaviour deliberately
-differs from the reference, add an entry to [CONFORMANCE.md](CONFORMANCE.md).
+All code, comments, diagnostics, help texts and documentation are written in English. New runtime
+diagnostics should start with a lower-case message, name the value types involved, and carry the
+span of the offending expression; syntax diagnostics come from the parser with an `E00xx` code.
+`tests/language.cnt` is the place to add a language-level regression test;
+`crates/cantle-interp/tests/interp.rs` for interpreter internals;
+`crates/cantle-interp/tests/modules.rs` for module loading and `use` resolution;
+`crates/cantle-cli/tests/run.rs` for command line behaviour;
+`crates/cantle-cli/tests/project.rs` for projects, packages, the registry and the REPL. If you add
+a syntax form to the parser, update the grammar in `../docs/` first, and if the behaviour
+deliberately differs from the reference, add an entry to [CONFORMANCE.md](CONFORMANCE.md). When a
+standard package changes, run `python3 ../scripts/build-index.py` so `packages/index.json` stays
+in sync.

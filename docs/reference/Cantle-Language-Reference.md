@@ -3303,6 +3303,10 @@ The rule in plan §5.7 is three sentences: **file = module; directory = module t
 
 A file **must declare** another module in order to use it:
 
+> **In 0.1** the `cantle` interpreter loads modules directly from `use` declarations and does not
+> require a `mod` line; see 13.3.1 for the rules it implements. The `mod` form below is the
+> design for the static compiler.
+
 ```cnt
 // src/main.cnt
 mod geo
@@ -3359,6 +3363,65 @@ Rules:
 - **Prelude:** the language's core types (`Int`, `Float`, `Bool`, `Char`, `String`, `StringView`, `Option`, `Result`, `List`, `Map`, `Set`, `Array`, `Box`, `Shared`, `Weak`, `Iterator`, `Iterable`, and standard interfaces) are **automatically** visible in every file; no `use` is needed. I/O items such as `print`, `eprintln`, and file operations are **not** in the prelude: writing `use std.io.print` is required (Draft decision; S-31).
 - **Fully qualified use:** writing `std.io.print("...")` without `use` is valid; the first component of the module path is the root module or the name of an external package.
 - **Across packages:** an item from another package is accessed by the path `package_name.item` (if the dependency is declared in `Cantle.toml`); `use package_name.item` is recommended.
+
+#### 13.3.1 As implemented in 0.1
+
+The 0.1 interpreter (`cantle` 0.1.0) loads modules **directly from `use` declarations**: no `mod` declaration has to be written, and every `.cnt` file reached by a `use` is a module whose name is its file stem. The rules below are the ones the tool actually enforces today; where they are narrower than the draft above, the difference is listed in `compiler/CONFORMANCE.md`.
+
+| Form | Meaning |
+|---|---|
+| `use helpers` | Loads `helpers.cnt` next to the importing file (or `helpers/mod.cnt`), or `helpers.cnt` in the project's `src/` directory |
+| `use util.text` | Loads `util/text.cnt` (or `util/text/mod.cnt`) relative to the importing file, then `src/` |
+| `use ./util/text`, `use ../shared`, `use ./a/b/c` | Relative to the directory of the importing file; `/` separates path components and `.cnt` is appended |
+| `use helpers.greet` | Loads module `helpers` and introduces its public item `greet` directly |
+| `use ./util/text.shout` | Same, through a relative path: the longest prefix that names a file is the module, the last segment is the item |
+| `use helpers.*` | Introduces every `pub` item of `helpers` |
+| `use helpers as h` | Introduces the module under the name `h`; items are reached as `h.greet` |
+| `use json`, `use json.parse`, `use json.*` | A package dependency (or the project's own package, entry `src/<name>.cnt`); `use json` introduces the module `json` |
+| `pub use helpers.greet` | Re-exports the name from the current module |
+| `use std.env.*`, `use std.io.print` | Standard library; `std.io.print` and the prelude types are always available |
+
+Rules the 0.1 tool enforces:
+
+- **Resolution order.** A relative path (`./`, `../`) is resolved only from the importing file's directory. A plain path (`helpers`, `util.text`) is tried next to the importing file first, then in the project `src/` directory, then as a package: the first segment is looked up as a dependency in `Cantle.toml` (or the project's own package name), and the rest is a dotted path inside that package.
+- **File or directory.** For a path `a/b`, the loader looks for `a/b.cnt` and then `a/b/mod.cnt`. A module name that matches an existing file wins over an item of the same name in a parent module.
+- **Selective imports.** `use mod.item` and `use mod.*` work for relative, plain and package paths. An item imported this way is bound directly in the current scope.
+- **Visibility.** Only items declared `pub` are visible outside their module. Accessing a private item is a runtime diagnostic: `` `hidden` is private in module `secret` `` with the hint to declare it with `pub`.
+- **Load once.** A file is loaded at most once per run, however many modules import it, and its top-level `const`s and functions share that one instance.
+- **Cycles are errors.** `a.cnt` importing `b.cnt` which imports `a.cnt` fails with `circular module dependency: a.cnt -> b.cnt -> a.cnt`; mutually recursive types across files are not supported in 0.1.
+- **Diagnostics carry locations.** A missing module is reported at the `use` line with the file names that were looked for (`cannot find module `./nope`` followed by `looked for .../nope.cnt and .../nope/mod.cnt`); a missing item inside an existing package module is reported as `cannot find module `X` in package `Y``.
+- **Tests in modules.** `test` blocks in an imported file run with the module name as a prefix (`helpers::greet works`); tests in the entry file run unprefixed.
+- **Inline modules.** `mod name { ... }` parses, but the 0.1 interpreter flattens its items into the enclosing file; it does not create a separate namespace or a separate file search path.
+
+```cnt
+// examples/modules/main.cnt
+use std.io.println
+use greeter
+use util.text as text
+
+fn main() {
+    let names = ["ada", "grace", "linus"]
+    for name in names {
+        println(greeter.greet(name))
+    }
+    println(text.repeat("-", 30))
+    println(greeter.summary(names))
+}
+```
+
+```cnt
+// examples/modules/greeter.cnt — a module that itself imports another module
+use util.text
+
+const GREETING: String = "Hello"
+
+pub fn greet(name: String) -> String {
+    "{GREETING}, {text.capitalize(name)}!"
+}
+```
+
+`greeter.cnt` imports `util.text` on its own; `main.cnt` imports the same file under the alias
+`text`. The file is loaded once, and both modules see the same `capitalize` function.
 
 ### 13.4 Visibility (`pub`)
 

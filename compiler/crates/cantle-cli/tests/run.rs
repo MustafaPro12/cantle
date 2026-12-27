@@ -158,6 +158,40 @@ fn run_with_timeout(path: &str, input: Option<&str>, timeout: Duration) -> Optio
     }
 }
 
+#[test]
+fn arguments_are_evaluated_in_the_callers_scope() {
+    // Regression: parameters used to be bound one at a time while later
+    // arguments were still being evaluated, so a callee parameter name could
+    // shadow the caller's variable inside a later argument.
+    let dir = TempDir::new("arg-scope");
+    let src = dir.write(
+        "scope.cnt",
+        r#"use std.io.println
+fn join2(xs: List<Int>, ys: List<Int>) -> String {
+    let a = xs.join("-")
+    let b = ys.join("-")
+    "{a}|{b}"
+}
+fn first(xs: List<Int>, n: Int) -> List<Int> {
+    var out = List::new()
+    var i = 0
+    while i < n && i < xs.len() {
+        out.push(xs[i])
+        i = i + 1
+    }
+    out
+}
+fn main() {
+    let xs = [1, 2, 3, 4]
+    println(join2(xs, first(xs, 2)))
+    println(join2(first(xs, 1), xs))
+}
+"#,
+    );
+    let o = cantle(&["run", &src]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "1-2-3-4|1-2\n1|1-2-3-4\n");
+}
 // ----------------------------------------------------------------------
 // `cantle run` on the shipped examples
 // ----------------------------------------------------------------------
@@ -305,6 +339,20 @@ fn existing_turkish_examples_still_run() {
     let o = cantle(&["run", &example("tur.cnt")]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert_eq!(stdout(&o), "Toplam alan: 9.14159Uzaklık: 5.0");
+}
+#[test]
+fn multi_file_example_runs() {
+    let o = cantle(&["run", &example("modules/main.cnt")]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stderr(&o), "");
+    assert_eq!(
+        stdout(&o),
+        "Hello, Ada!\nHello, Grace!\nHello, Linus!\n------------------------------\nHello, Ada! | Hello, Grace! | Hello, Linus!\n"
+    );
+    // The same files pass `cantle check` without diagnostics.
+    let c = cantle(&["check", &example("modules/main.cnt")]);
+    assert_eq!(code(&c), 0, "{}", stderr(&c));
+    assert!(stdout(&c).trim_end().ends_with(": no errors"), "{}", stdout(&c));
 }
 
 // ----------------------------------------------------------------------
@@ -625,7 +673,7 @@ fn check_parse_and_lex_are_unchanged() {
     let fizz = example("fizzbuzz.cnt");
     let o = cantle(&["check", &fizz]);
     assert_eq!(code(&o), 0);
-    assert!(stdout(&o).contains("hata yok"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("no errors"), "{}", stdout(&o));
 
     let o = cantle(&["lex", &fizz]);
     assert_eq!(code(&o), 0);

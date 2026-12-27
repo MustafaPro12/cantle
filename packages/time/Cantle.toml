@@ -1,0 +1,7 @@
+[package]
+name = "time"
+version = "1.0.0"
+entry = "src/time.cnt"
+description = "UTC dates and times, timestamps, stopwatch and human-readable durations"
+license = "MIT"
+authors = ["Cantle contributors"]

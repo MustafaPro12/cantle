@@ -1,0 +1,312 @@
+// collections — list and map utilities that work on any element type.
+// Functions never change their arguments; they return new lists.
+
+/// The integers from `start` up to `end` (end excluded), stepping by 1.
+pub fn range(start: Int, end: Int) -> List<Int> {
+    range_step(start, end, 1)
+}
+
+/// The integers from `start` towards `end` (end excluded), stepping by `step`.
+pub fn range_step(start: Int, end: Int, step: Int) -> List<Int> {
+    if step == 0 { panic("range_step needs a non-zero step") }
+    var out = List::new()
+    var i = start
+    if step > 0 {
+        while i < end {
+            out.push(i)
+            i = i + step
+        }
+    } else {
+        while i > end {
+            out.push(i)
+            i = i + step
+        }
+    }
+    out
+}
+
+/// Splits `xs` into consecutive groups of at most `size` elements.
+/// The last group may be shorter. Panics when `size <= 0`.
+pub fn chunk<T>(xs: List<T>, size: Int) -> List<List<T>> {
+    if size <= 0 { panic("chunk needs a positive size, got {size}") }
+    var out = List::new()
+    var current = List::new()
+    for x in xs {
+        current.push(x)
+        if current.len() == size {
+            out.push(current)
+            current = List::new()
+        }
+    }
+    if !current.is_empty() { out.push(current) }
+    out
+}
+
+/// All consecutive runs of `size` elements: `windows([1,2,3], 2)` gives `[[1,2],[2,3]]`.
+pub fn windows<T>(xs: List<T>, size: Int) -> List<List<T>> {
+    if size <= 0 { panic("windows needs a positive size, got {size}") }
+    var out = List::new()
+    if size > xs.len() { return out }
+    var i = 0
+    while i + size <= xs.len() {
+        var win = List::new()
+        var j = i
+        while j < i + size {
+            win.push(xs[j])
+            j = j + 1
+        }
+        out.push(win)
+        i = i + 1
+    }
+    out
+}
+
+/// Removes duplicates while keeping the first occurrence of each value, in order.
+pub fn unique<T>(xs: List<T>) -> List<T> {
+    var out = List::new()
+    for x in xs {
+        if !out.contains(x) { out.push(x) }
+    }
+    out
+}
+
+/// Flattens a list of lists into a single list.
+pub fn flatten<T>(xs: List<List<T>>) -> List<T> {
+    var out = List::new()
+    for inner in xs {
+        for x in inner {
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// Pairs elements by position; stops at the shorter list.
+pub fn zip<A, B>(xs: List<A>, ys: List<B>) -> List<(A, B)> {
+    var out = List::new()
+    var n = xs.len()
+    if ys.len() < n { n = ys.len() }
+    var i = 0
+    while i < n {
+        out.push((xs[i], ys[i]))
+        i = i + 1
+    }
+    out
+}
+
+/// Unzips pairs into two lists.
+pub fn unzip<A, B>(pairs: List<(A, B)>) -> (List<A>, List<B>) {
+    var left = List::new()
+    var right = List::new()
+    for pair in pairs {
+        left.push(pair.0)
+        right.push(pair.1)
+    }
+    (left, right)
+}
+
+/// How often each string appears in `xs`.
+pub fn frequencies(xs: List<String>) -> Map<String, Int> {
+    var counts = Map::new()
+    for x in xs {
+        let current = match counts.get(x) {
+            Some(n) => n,
+            None => 0,
+        }
+        counts.insert(x, current + 1)
+    }
+    counts
+}
+
+/// How often each integer appears in `xs`.
+pub fn frequencies_int(xs: List<Int>) -> Map<Int, Int> {
+    var counts = Map::new()
+    for x in xs {
+        let current = match counts.get(x) {
+            Some(n) => n,
+            None => 0,
+        }
+        counts.insert(x, current + 1)
+    }
+    counts
+}
+
+/// A sorted copy of `xs`; the argument is left untouched.
+pub fn sorted_copy<T>(xs: List<T>) -> List<T> {
+    var copy = xs
+    copy.sort()
+    copy
+}
+
+/// True when `xs` is in ascending order (equal neighbours are allowed).
+pub fn is_sorted(xs: List<Int>) -> Bool {
+    var i = 1
+    while i < xs.len() {
+        if xs[i - 1] > xs[i] { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Index of `target` in a list sorted in ascending order, or `None`.
+pub fn binary_search(xs: List<Int>, target: Int) -> Option<Int> {
+    var lo = 0
+    var hi = xs.len() - 1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == target { return Some(mid) }
+        if xs[mid] < target { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    None
+}
+
+/// Index of the first element equal to `value`, or -1.
+pub fn find_index<T>(xs: List<T>, value: T) -> Int {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == value { return i }
+        i = i + 1
+    }
+    -1
+}
+
+/// Sum of a list of integers.
+pub fn sum(xs: List<Int>) -> Int {
+    var total = 0
+    for x in xs { total = total + x }
+    total
+}
+
+/// Sum of a list of floats.
+pub fn sum_floats(xs: List<Float>) -> Float {
+    var total = 0.0
+    for x in xs { total = total + x }
+    total
+}
+
+/// Arithmetic mean of a non-empty list of integers.
+pub fn average(xs: List<Int>) -> Float {
+    if xs.is_empty() { panic("average of an empty list") }
+    sum(xs).to_float() / xs.len().to_float()
+}
+
+/// Smallest value of a non-empty list of integers.
+pub fn min_of(xs: List<Int>) -> Int {
+    if xs.is_empty() { panic("min_of of an empty list") }
+    var best = xs[0]
+    for x in xs {
+        if x < best { best = x }
+    }
+    best
+}
+
+/// Largest value of a non-empty list of integers.
+pub fn max_of(xs: List<Int>) -> Int {
+    if xs.is_empty() { panic("max_of of an empty list") }
+    var best = xs[0]
+    for x in xs {
+        if x > best { best = x }
+    }
+    best
+}
+
+/// The first `n` elements (`n` larger than the list returns a copy).
+pub fn take_first<T>(xs: List<T>, n: Int) -> List<T> {
+    var out = List::new()
+    var i = 0
+    while i < n && i < xs.len() {
+        out.push(xs[i])
+        i = i + 1
+    }
+    out
+}
+
+/// Everything except the first `n` elements.
+pub fn drop_first<T>(xs: List<T>, n: Int) -> List<T> {
+    var out = List::new()
+    var i = n
+    if i < 0 { i = 0 }
+    while i < xs.len() {
+        out.push(xs[i])
+        i = i + 1
+    }
+    out
+}
+
+/// A new list with `xs` followed by `ys`.
+pub fn concat<T>(xs: List<T>, ys: List<T>) -> List<T> {
+    var out = List::new()
+    for x in xs { out.push(x) }
+    for y in ys { out.push(y) }
+    out
+}
+
+/// Moves the first `n` elements to the end (wrapping around).
+pub fn rotate_left<T>(xs: List<T>, n: Int) -> List<T> {
+    let len = xs.len()
+    if len == 0 { return List::new() }
+    var shift = n % len
+    if shift < 0 { shift = shift + len }
+    let left = drop_first(xs, shift)
+    let right = take_first(xs, shift)
+    return concat(left, right)
+}
+
+/// Moves the last `n` elements to the front (wrapping around).
+pub fn rotate_right<T>(xs: List<T>, n: Int) -> List<T> {
+    let len = xs.len()
+    if len == 0 { return List::new() }
+    return rotate_left(xs, len - (n % len))
+}
+
+/// Merges two ascending lists into one ascending list.
+pub fn merge_sorted(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out = List::new()
+    var i = 0
+    var j = 0
+    while i < a.len() && j < b.len() {
+        if a[i] <= b[j] {
+            out.push(a[i])
+            i = i + 1
+        } else {
+            out.push(b[j])
+            j = j + 1
+        }
+    }
+    while i < a.len() {
+        out.push(a[i])
+        i = i + 1
+    }
+    while j < b.len() {
+        out.push(b[j])
+        j = j + 1
+    }
+    out
+}
+
+/// Repeats the whole list `n` times.
+pub fn repeat_list<T>(xs: List<T>, n: Int) -> List<T> {
+    var out = List::new()
+    var k = 0
+    while k < n {
+        for x in xs { out.push(x) }
+        k = k + 1
+    }
+    out
+}
+
+/// The elements of `xs` in reverse order.
+pub fn reversed<T>(xs: List<T>) -> List<T> {
+    xs.rev()
+}
+
+/// A list of `count` copies of `value`.
+pub fn filled<T>(value: T, count: Int) -> List<T> {
+    var out = List::new()
+    var i = 0
+    while i < count {
+        out.push(value)
+        i = i + 1
+    }
+    out
+}

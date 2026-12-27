@@ -1,0 +1,342 @@
+// strings — text helpers built on the String methods of the standard library.
+// Lengths are counted in characters (not bytes) unless a function says otherwise.
+
+/// The lines of `text`, without the trailing newline characters.
+pub fn lines(text: String) -> List<String> {
+    text.lines()
+}
+
+/// The words of `text`, split on runs of whitespace.
+pub fn words(text: String) -> List<String> {
+    text.split_whitespace()
+}
+
+/// Joins `parts` with `separator` between them.
+pub fn join(parts: List<String>, separator: String) -> String {
+    parts.join(separator)
+}
+
+/// Reverses the characters of `text`.
+pub fn reverse(text: String) -> String {
+    let cs = text.chars()
+    var sb = StringBuilder::new()
+    var i = cs.len() - 1
+    while i >= 0 {
+        sb.push_char(cs[i])
+        i = i - 1
+    }
+    sb.build()
+}
+
+/// Reverses the order of the words in `text` and joins them with single spaces.
+pub fn reverse_words(text: String) -> String {
+    let ws = words(text)
+    ws.rev().join(" ")
+}
+
+/// Uppercases the first character of `text` and keeps the rest unchanged.
+pub fn capitalize(text: String) -> String {
+    let cs = text.chars()
+    if cs.is_empty() { return "" }
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        if i == 0 { sb.push_char(cs[i].to_uppercase()) } else { sb.push_char(cs[i]) }
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Uppercases the first character of every whitespace-separated word.
+pub fn title_case(text: String) -> String {
+    let ws = words(text)
+    var out = List::new()
+    for w in ws {
+        out.push(capitalize(w))
+    }
+    out.join(" ")
+}
+
+/// Splits `text` into lowercase words on whitespace, `_`, `-` and camelCase boundaries.
+fn split_words(text: String) -> List<String> {
+    var out = List::new()
+    var sb = StringBuilder::new()
+    var prev_lower = false
+    for c in text.chars() {
+        if c == ' ' || c == '_' || c == '-' || c == '\t' || c == '\n' || c == '\r' || c == '.' || c == '/' {
+            if !sb.is_empty() {
+                out.push(sb.build())
+                sb.clear()
+            }
+            prev_lower = false
+        } else if c.is_uppercase() && prev_lower {
+            out.push(sb.build())
+            sb.clear()
+            sb.push_char(c.to_lowercase())
+            prev_lower = false
+        } else {
+            sb.push_char(c.to_lowercase())
+            prev_lower = c.is_lowercase() || c.is_numeric()
+        }
+    }
+    if !sb.is_empty() { out.push(sb.build()) }
+    out
+}
+
+/// `helloWorld` style: the first word lowercase, every following word capitalized.
+pub fn camel_case(text: String) -> String {
+    let ws = split_words(text)
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < ws.len() {
+        if i == 0 { sb.push(ws[i]) } else { sb.push(capitalize(ws[i])) }
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// `HelloWorld` style: every word capitalized and joined without separators.
+pub fn pascal_case(text: String) -> String {
+    let ws = split_words(text)
+    var sb = StringBuilder::new()
+    for w in ws {
+        sb.push(capitalize(w))
+    }
+    sb.build()
+}
+
+/// `hello_world` style: lowercase words joined with underscores.
+pub fn snake_case(text: String) -> String {
+    split_words(text).join("_")
+}
+
+/// `hello-world` style: lowercase words joined with hyphens.
+pub fn kebab_case(text: String) -> String {
+    split_words(text).join("-")
+}
+
+/// Pads `text` on the left with `fill` until it is `width` characters wide.
+pub fn pad_left(text: String, width: Int, fill: Char) -> String {
+    let count = text.char_count()
+    if count >= width { return text }
+    var sb = StringBuilder::new()
+    var i = count
+    while i < width {
+        sb.push_char(fill)
+        i = i + 1
+    }
+    sb.push(text)
+    sb.build()
+}
+
+/// Pads `text` on the right with `fill` until it is `width` characters wide.
+pub fn pad_right(text: String, width: Int, fill: Char) -> String {
+    let count = text.char_count()
+    if count >= width { return text }
+    var sb = StringBuilder::new()
+    sb.push(text)
+    var i = count
+    while i < width {
+        sb.push_char(fill)
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Centers `text` in `width` characters, putting any extra fill on the right.
+pub fn center(text: String, width: Int, fill: Char) -> String {
+    let count = text.char_count()
+    if count >= width { return text }
+    let left = (width - count) / 2
+    return pad_right(pad_left(text, count + left, fill), width, fill)
+}
+
+/// The first `max_chars` characters of `text` (the whole text when it is shorter).
+pub fn truncate(text: String, max_chars: Int) -> String {
+    if max_chars <= 0 { return "" }
+    let cs = text.chars()
+    if cs.len() <= max_chars { return text }
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < max_chars {
+        sb.push_char(cs[i])
+        i = i + 1
+    }
+    sb.build()
+}
+
+/// Shortens `text` to at most `max_chars` characters, ending with `ellipsis` when cut.
+/// When `max_chars` is smaller than the ellipsis, the result is the ellipsis cut to size.
+pub fn truncate_with(text: String, max_chars: Int, ellipsis: String) -> String {
+    if max_chars <= 0 { return "" }
+    if text.char_count() <= max_chars { return text }
+    let keep = max_chars - ellipsis.char_count()
+    if keep <= 0 { return truncate(ellipsis, max_chars) }
+    "{truncate(text, keep)}{ellipsis}"
+}
+
+/// Number of non-overlapping occurrences of `needle` in `text`.
+pub fn count(text: String, needle: String) -> Int {
+    if needle.is_empty() { return 0 }
+    var total = 0
+    var rest = text
+    var scanning = true
+    while scanning {
+        match rest.find(needle) {
+            Some(at) => {
+                total = total + 1
+                rest = rest.slice(at + needle.len(), rest.len())
+            }
+            None => { scanning = false }
+        }
+    }
+    total
+}
+
+/// Removes `prefix` from the start of `text` when it is there.
+pub fn strip_prefix(text: String, prefix: String) -> String {
+    if prefix.is_empty() || !text.starts_with(prefix) { return text }
+    text.slice(prefix.len(), text.len())
+}
+
+/// Removes `suffix` from the end of `text` when it is there.
+pub fn strip_suffix(text: String, suffix: String) -> String {
+    if suffix.is_empty() || !text.ends_with(suffix) { return text }
+    text.slice(0, text.len() - suffix.len())
+}
+
+/// True when `text` is empty or only whitespace.
+pub fn is_blank(text: String) -> Bool {
+    text.trim().is_empty()
+}
+
+/// Repeats `text` `n` times (`n <= 0` gives an empty string).
+pub fn repeat(text: String, n: Int) -> String {
+    if n <= 0 { return "" }
+    text.repeat(n)
+}
+
+/// Collapses every run of whitespace into a single space and trims the ends.
+pub fn squish(text: String) -> String {
+    words(text).join(" ")
+}
+
+/// Lowercase text with every run of non-alphanumeric characters turned into one `-`.
+/// Useful for URLs and file names: `"Hello, World!"` becomes `"hello-world"`.
+pub fn slugify(text: String) -> String {
+    var sb = StringBuilder::new()
+    var last_dash = false
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            sb.push_char(c.to_lowercase())
+            last_dash = false
+        } else if !sb.is_empty() && !last_dash {
+            sb.push_char('-')
+            last_dash = true
+        }
+    }
+    strip_suffix(sb.build(), "-")
+}
+
+/// Prefixes every line of `text` with `spaces` spaces.
+pub fn indent(text: String, spaces: Int) -> String {
+    if spaces <= 0 { return text }
+    var pad = StringBuilder::new()
+    var i = 0
+    while i < spaces {
+        pad.push_char(' ')
+        i = i + 1
+    }
+    let prefix = pad.build()
+    var out = StringBuilder::new()
+    let ls = text.lines()
+    var j = 0
+    while j < ls.len() {
+        if j > 0 { out.push("\n") }
+        out.push(prefix)
+        out.push(ls[j])
+        j = j + 1
+    }
+    out.build()
+}
+
+/// The part of `text` between the first `start` marker and the next `end` marker.
+/// Returns `None` when either marker is missing or `end` comes before `start`.
+pub fn between(text: String, start: String, end: String) -> Option<String> {
+    let from = match text.find(start) {
+        Some(i) => i + start.len(),
+        None => { return None }
+    }
+    let rest = text.slice(from, text.len())
+    match rest.find(end) {
+        Some(i) => Some(rest.slice(0, i)),
+        None => None,
+    }
+}
+
+/// Greedy word wrap: breaks `text` into lines of at most `width` characters.
+/// Words longer than `width` are split in the middle.
+pub fn wrap(text: String, width: Int) -> List<String> {
+    if width <= 0 { panic("wrap needs a positive width, got {width}") }
+    var out = List::new()
+    for paragraph in text.split("\n") {
+        wrap_paragraph(paragraph, width, out)
+    }
+    out
+}
+
+fn wrap_paragraph(paragraph: String, width: Int, inout out: List<String>) {
+    let ws = paragraph.split_whitespace()
+    if ws.is_empty() {
+        out.push("")
+        return
+    }
+    var current = StringBuilder::new()
+    var cur_len = 0
+    for word in ws {
+        let wlen = word.char_count()
+        if cur_len == 0 {
+            if wlen <= width {
+                current.push(word)
+                cur_len = wlen
+            } else {
+                let rest = break_word(word, width, out)
+                current.push(rest)
+                cur_len = rest.char_count()
+            }
+        } else if cur_len + 1 + wlen <= width {
+            current.push(" ")
+            current.push(word)
+            cur_len = cur_len + 1 + wlen
+        } else {
+            out.push(current.build())
+            current.clear()
+            cur_len = 0
+            if wlen <= width {
+                current.push(word)
+                cur_len = wlen
+            } else {
+                let rest = break_word(word, width, out)
+                current.push(rest)
+                cur_len = rest.char_count()
+            }
+        }
+    }
+    if cur_len > 0 { out.push(current.build()) }
+}
+
+/// Emits every full `width` chunk of `word` to `out` and returns the leftover.
+fn break_word(word: String, width: Int, inout out: List<String>) -> String {
+    let cs = word.chars()
+    var sb = StringBuilder::new()
+    var i = 0
+    while i < cs.len() {
+        sb.push_char(cs[i])
+        if sb.len() >= width && i < cs.len() - 1 {
+            out.push(sb.build())
+            sb.clear()
+        }
+        i = i + 1
+    }
+    sb.build()
+}
