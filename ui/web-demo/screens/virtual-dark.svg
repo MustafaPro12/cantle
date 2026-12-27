@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#6366f1" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="8" flood-color="#000000" flood-opacity="0.251"/></filter><clipPath id="cp2"><rect x="36.00" y="143.04" width="814.00" height="620.96"/></clipPath><linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="1026.00" y1="248.61" x2="1026.00" y2="290.61"><stop offset="0.0000" stop-color="#34d399" stop-opacity="0.322"/><stop offset="1.0000" stop-color="#34d399" stop-opacity="0.000"/></linearGradient></defs>
+    <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#0b0d12"/>
+    <rect x="22.00" y="31.30" width="36.00" height="36.00" rx="10.80" fill="#6366f1" filter="url(#sh0)"/>
+    <text x="34.11" y="56.29" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="18.00" font-weight="700" fill="#ffffff" text-anchor="start"><tspan x="34.11" dy="0.00">C</tspan></text>
+    <text x="70.00" y="50.40" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#eef1f7" text-anchor="start"><tspan x="70.00" dy="0.00">Cantle Virtual List</tspan></text>
+    <text x="70.00" y="73.46" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="70.00" dy="0.00">100,000 rows · only the visible window is laid out and painted</tspan></text>
+    <rect x="935.27" y="38.30" width="90.71" height="22.00" rx="11.00" fill="#202445"/>
+    <text x="980.63" y="53.96" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#6366f1" text-anchor="middle"><tspan x="980.63" dy="0.00">100,000 rows</tspan></text>
+    <rect x="1037.98" y="31.30" width="140.02" height="36.00" rx="10.00" fill="#14171f" stroke="#3a4255" stroke-width="1"/>
+    <line x1="1055.98" y1="45.30" x2="1063.98" y2="53.30" stroke="#eef1f7" stroke-width="1.33" stroke-linecap="round"/>
+    <line x1="1063.98" y1="45.30" x2="1055.98" y2="53.30" stroke="#eef1f7" stroke-width="1.33" stroke-linecap="round"/>
+    <text x="1073.98" y="54.55" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="1073.98" dy="0.00">Clear selection</tspan></text>
+    <rect x="22.00" y="88.61" width="842.00" height="689.39" rx="14.00" fill="#14171f" stroke="#272d3b" stroke-width="1" filter="url(#sh1)"/>
+    <polyline points="44.00,106.34 50.00,109.67 44.00,113.01 38.00,109.67 44.00,106.34" fill="none" stroke="#6366f1" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="38.00,113.01 44.00,116.34 50.00,113.01" fill="none" stroke="#6366f1" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="38.00,115.67 44.00,119.01 50.00,115.67" fill="none" stroke="#6366f1" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="62.00" y="117.58" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="62.00" dy="0.00">Row #000004 selected · index 3</tspan></text>
+    <text x="698.17" y="117.00" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#6e778c" text-anchor="start"><tspan x="698.17" dy="0.00">latency 2.3 ms · 1239 events</tspan></text>
+    <rect x="36.00" y="132.06" width="814.00" height="1.00" rx="0.00" fill="#272d3b"/>
+    <g clip-path="url(#cp2)">
+    <text x="50.00" y="159.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000001 · Page view</tspan></text>
+    <text x="50.00" y="178.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">web · Istanbul · 120 ms</tspan></text>
+    <rect x="48.00" y="186.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="187.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="203.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000002 · Sign up</tspan></text>
+    <text x="50.00" y="222.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">ios · Berlin · 127 ms</tspan></text>
+    <rect x="48.00" y="230.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="247.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000003 · Purchase</tspan></text>
+    <text x="50.00" y="266.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">android · Tokyo · 134 ms</tspan></text>
+    <rect x="48.00" y="274.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="275.04" width="806.00" height="44.00" rx="0.00" fill="#202445"/>
+    <rect x="36.00" y="275.04" width="3.00" height="44.00" rx="0.00" fill="#6366f1"/>
+    <text x="50.00" y="291.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000004 · Invite</tspan></text>
+    <text x="50.00" y="310.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">api · Austin · 141 ms</tspan></text>
+    <rect x="48.00" y="318.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="335.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000005 · Export</tspan></text>
+    <text x="50.00" y="354.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">web · São Paulo · 148 ms</tspan></text>
+    <rect x="48.00" y="362.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="363.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="379.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000006 · Page view</tspan></text>
+    <text x="50.00" y="398.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">ios · Istanbul · 155 ms</tspan></text>
+    <rect x="48.00" y="406.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="423.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000007 · Sign up</tspan></text>
+    <text x="50.00" y="442.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">android · Berlin · 162 ms</tspan></text>
+    <rect x="48.00" y="450.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="451.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="467.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000008 · Purchase</tspan></text>
+    <text x="50.00" y="486.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">api · Tokyo · 169 ms</tspan></text>
+    <rect x="48.00" y="494.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="511.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000009 · Invite</tspan></text>
+    <text x="50.00" y="530.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">web · Austin · 176 ms</tspan></text>
+    <rect x="48.00" y="538.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="539.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="555.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000010 · Export</tspan></text>
+    <text x="50.00" y="574.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">ios · São Paulo · 183 ms</tspan></text>
+    <rect x="48.00" y="582.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="599.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000011 · Page view</tspan></text>
+    <text x="50.00" y="618.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">android · Istanbul · 190 ms</tspan></text>
+    <rect x="48.00" y="626.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="627.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="643.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000012 · Sign up</tspan></text>
+    <text x="50.00" y="662.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">api · Berlin · 197 ms</tspan></text>
+    <rect x="48.00" y="670.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="687.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000013 · Purchase</tspan></text>
+    <text x="50.00" y="706.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">web · Tokyo · 204 ms</tspan></text>
+    <rect x="48.00" y="714.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <rect x="36.00" y="715.04" width="806.00" height="44.00" rx="0.00" fill="rgba(27,31,42,0.349)"/>
+    <text x="50.00" y="731.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000014 · Invite</tspan></text>
+    <text x="50.00" y="750.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">ios · Austin · 211 ms</tspan></text>
+    <rect x="48.00" y="758.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    <text x="50.00" y="775.59" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#d1d6e1" text-anchor="start"><tspan x="50.00" dy="0.00">Event #000015 · Export</tspan></text>
+    <text x="50.00" y="794.32" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="50.00" dy="0.00">android · São Paulo · 218 ms</tspan></text>
+    <rect x="48.00" y="802.04" width="794.00" height="1.00" rx="0.00" fill="rgba(39,45,59,0.549)"/>
+    </g>
+    <rect x="842.00" y="147.04" width="4.00" height="612.96" rx="2.00" fill="#1b1f2a"/>
+    <rect x="842.00" y="147.04" width="4.00" height="24.00" rx="2.00" fill="#3a4255"/>
+    <rect x="878.00" y="88.61" width="300.00" height="689.39" rx="14.00" fill="#14171f" stroke="#272d3b" stroke-width="1" filter="url(#sh1)"/>
+    <text x="894.00" y="116.88" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="700" fill="#6366f1" text-anchor="start"><tspan x="894.00" dy="0.00">WHY IT STAYS FAST</tspan></text>
+    <rect x="894.00" y="132.61" width="54.22" height="64.00" rx="16.00" fill="#202445"/>
+    <text x="907.34" y="173.93" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="24.00" font-weight="700" fill="#6366f1" text-anchor="start"><tspan x="907.34" dy="0.00">16</tspan></text>
+    <text x="962.22" y="152.35" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="962.22" dy="0.00">rows on screen at once</tspan></text>
+    <text x="962.22" y="171.27" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="962.22" dy="0.00">of 100,000 — only these become</tspan><tspan x="962.22" dy="17.00">commands</tspan></text>
+    <rect x="894.00" y="208.61" width="268.00" height="1.00" rx="0.00" fill="#272d3b"/>
+    <text x="894.00" y="236.85" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="894.00" dy="0.00">Frame time by list size</tspan></text>
+    <path d="M 897.00 290.61 L 920.45 280.11 L 943.91 290.61 L 967.36 269.61 L 990.82 280.11 L 1014.27 259.11 L 1037.73 269.61 L 1061.18 259.11 L 1084.64 248.61 L 1108.09 259.11 L 1131.55 248.61 L 1155.00 248.61 L 1155.00 290.61 L 897.00 290.61 Z" fill="url(#g3)"/>
+    <path d="M 897.00 290.61 L 920.45 280.11 L 943.91 290.61 L 967.36 269.61 L 990.82 280.11 L 1014.27 259.11 L 1037.73 269.61 L 1061.18 259.11 L 1084.64 248.61 L 1108.09 259.11 L 1131.55 248.61 L 1155.00 248.61" fill="none" stroke="#34d399" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="1155.00" cy="248.61" r="3.00" fill="#34d399" stroke="#14171f" stroke-width="1.5"/>
+    <text x="894.00" y="310.77" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="894.00" dy="0.00">1k to 1M rows: flat, because paint cost depends</tspan><tspan x="894.00" dy="17.00">on the viewport, not the data.</tspan></text>
+    <rect x="894.00" y="343.61" width="268.00" height="1.00" rx="0.00" fill="#272d3b"/>
+    <text x="894.00" y="371.85" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="894.00" dy="0.00">Built in</tspan></text>
+    <text x="894.00" y="395.77" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="894.00" dy="0.00">Scroll with the wheel or trackpad, drag the</tspan><tspan x="894.00" dy="17.00">scrollbar, jump with Page Up / Page Down, select</tspan><tspan x="894.00" dy="17.00">with the arrow keys.</tspan></text>
+    <circle cx="919.00" cy="676.00" r="11.00" fill="rgba(99,102,241,0.161)"/>
+    <polyline points="915.50,678.92 916.38,677.46 916.38,674.83 917.54,672.79 919.00,672.21 920.46,672.79 921.62,674.83 921.62,677.46 922.50,678.92 915.50,678.92" fill="none" stroke="#6366f1" stroke-width="1.17" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="917.83" y1="680.67" x2="920.17" y2="680.67" stroke="#6366f1" stroke-width="1.17" stroke-linecap="round"/>
+    <text x="938.00" y="682.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#eef1f7" text-anchor="start"><tspan x="938.00" dy="0.00">Constant memory</tspan></text>
+    <text x="938.00" y="703.55" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="400" fill="#9ca5b8" text-anchor="start"><tspan x="938.00" dy="0.00">Rows are generated on demand</tspan><tspan x="938.00" dy="19.00">from their index — no row widgets</tspan><tspan x="938.00" dy="19.00">are allocated up front.</tspan></text>
+</svg>

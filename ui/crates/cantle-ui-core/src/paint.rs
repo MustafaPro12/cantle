@@ -10,27 +10,32 @@ use crate::arena::Id;
 use crate::node::Node;
 use std::sync::Arc;
 use crate::layout::Rect;
-use crate::render_cmd::{DrawCtx, RenderCommand, TextAlign};
+use crate::render_cmd::{BoxShadow, DrawCtx, RenderCommand, TextAlign, Transform};
 use crate::theme::{Border, Color, Shadow, Style, Theme, Weight};
 use crate::widget::*;
+
+/// Where a painted node's commands ended up in the frame's command list.
+/// Collected during the paint walk and consumed by `commit_paint_cache`.
+pub(crate) struct PaintRecord {
+    id: Id<Node>,
+    start: usize,
+    len: usize,
+    nodes: usize,
+    /// Children served from the paint cache (the node is then not cached).
+    hits: usize,
+    /// Records pushed for this subtree, including its own (post-order blocks
+    /// are contiguous, so a chosen subtree can skip its descendants in O(1)).
+    rec_count: usize,
+}
 
 struct BoxPaint {
     bg: Option<Color>,
     radius: f32,
     border: Option<Border>,
     shadow: Option<Shadow>,
-    opacity: f32,
 }
 
-fn with_opacity(c: Color, op: f32) -> Color {
-    if op >= 0.999 {
-        c
-    } else {
-        c.fade(op)
-    }
-}
-
-fn tone_colors(tone: Tone, theme: &Theme) -> (Color, Color) {
+pub(crate) fn tone_colors(tone: Tone, theme: &Theme) -> (Color, Color) {
     // (soft background, strong foreground)
     match tone {
         Tone::Neutral => (theme.surface_alt, theme.text_muted),
@@ -97,19 +102,85 @@ fn button_palette(variant: ButtonVariant, theme: &Theme, hovered: bool, pressed:
 }
 
 impl Ui {
-    pub(crate) fn paint_frame(&mut self) -> Vec<RenderCommand> {
-        // Reuse the last frame's command count as a capacity hint so the
-        // display list grows once instead of logarithmically.
-        let mut out: Vec<RenderCommand> = Vec::with_capacity(self.stats.commands + 64);
+    /// Paint the current tree into `out` (cleared by the caller). Static
+    /// subtrees with a valid cache entry are copied from the paint cache
+    /// instead of being walked node by node.
+    pub(crate) fn paint_frame(&mut self, out: &mut Vec<RenderCommand>) {
         let mut nodes = 0usize;
+        // Reuse the record buffer across frames (no allocation once warm).
+        let mut records = std::mem::take(&mut self.paint_records);
+        records.clear();
         if let Some(root) = self.root {
-            self.paint_node(root, &mut out, &mut nodes);
+            self.paint_node(root, out, &mut nodes, &mut records);
         }
-        self.paint_overlays(&mut out, &mut nodes);
+        self.paint_overlays(out, &mut nodes, &mut records);
+        self.commit_paint_cache(out, &records);
         self.stats.paint_nodes = nodes;
-        out
+        self.paint_records = records;
     }
-    fn paint_overlays(&self, out: &mut Vec<RenderCommand>, nodes: &mut usize) {
+
+    /// Copy a cached static subtree into `out` when one exists.
+    fn paint_cached_subtree(&self, id: Id<Node>, out: &mut Vec<RenderCommand>, nodes: &mut usize) -> bool {
+        let cache = self.paint_cache.borrow();
+        match cache.get(&id) {
+            Some(entry) => {
+                out.extend(entry.cmds.iter().cloned());
+                self.frame_cached.set(self.frame_cached.get() + entry.nodes);
+                *nodes += entry.nodes;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Store the commands emitted by a clean subtree so later frames can reuse
+    /// them. Descendant entries are dropped so only the largest static
+    /// subtrees stay cached.
+    ///
+    /// Runs once per frame over the paint records (post-order, walked in
+    /// reverse so parents come first): the top-most eligible subtrees are
+    /// cloned into the cache and everything below them is skipped, so no
+    /// command list is ever cloned twice. A subtree is eligible when it
+    /// emitted at least [`crate::app::PAINT_CACHE_MIN`] commands, is not the
+    /// mounted root, and was painted in full (no child came from the cache —
+    /// otherwise the entry would duplicate the child's cached commands).
+    fn commit_paint_cache(&self, out: &[RenderCommand], records: &[PaintRecord]) {
+        if records.is_empty() {
+            return;
+        }
+        let mut cache = self.paint_cache.borrow_mut();
+        let mut i = records.len();
+        while i > 0 {
+            i -= 1;
+            let rec = &records[i];
+            if rec.hits > 0 || rec.len < crate::app::PAINT_CACHE_MIN {
+                continue;
+            }
+            // The mounted root is never cached (its children cover the screen).
+            if !self.arena.get(rec.id).map(|n| n.parent.is_some()).unwrap_or(false) {
+                continue;
+            }
+            // This subtree wins over any entry stored for its descendants.
+            if !cache.is_empty() {
+                let mut stack = vec![rec.id];
+                while let Some(nid) = stack.pop() {
+                    if let Some(n) = self.arena.get(nid) {
+                        for &c in &n.children {
+                            cache.remove(&c);
+                            stack.push(c);
+                        }
+                    }
+                }
+            }
+            cache.insert(
+                rec.id,
+                crate::app::CachedPaint { cmds: out[rec.start..rec.start + rec.len].to_vec(), nodes: rec.nodes },
+            );
+            // Descendant records form a contiguous block right before this one.
+            i -= rec.rec_count.saturating_sub(1).min(i);
+        }
+    }
+    fn paint_overlays(&self, out: &mut Vec<RenderCommand>, nodes: &mut usize, records: &mut Vec<PaintRecord>) {
         for &oid in &self.overlays {
             let Some(n) = self.arena.get(oid) else { continue };
             match &n.widget {
@@ -118,13 +189,70 @@ impl Ui {
                 }
                 _ => {}
             }
-            self.paint_node(oid, out, nodes);
+            self.paint_node(oid, out, nodes, records);
         }
     }
+    /// Style actually painted for a node: the animated style while a
+    /// transition runs, otherwise the node's target style.
+    pub(crate) fn node_style<'a>(&self, n: &'a Node) -> &'a Style {
+        n.anim_style.as_deref().unwrap_or(&n.style)
+    }
+
+    /// Conservative bounding box of a node's whole subtree (used to size
+    /// opacity / blur layers).
+    fn subtree_bounds(&self, id: Id<Node>) -> Rect {
+        let Some(n) = self.arena.get(id) else { return Rect::ZERO };
+        let style = self.node_style(n);
+        let mut b = n.rect;
+        let shadow_pad = style
+            .shadows
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|s| !s.inset)
+                    .map(|s| s.blur + s.spread.abs() + s.x.abs().max(s.y.abs()))
+                    .fold(0.0f32, f32::max)
+            })
+            .unwrap_or(0.0)
+            + style.shadow.map(|s| s.blur + s.x.abs().max(s.y.abs())).unwrap_or(0.0);
+        if shadow_pad > 0.0 {
+            b = b.outset(crate::layout::EdgeInsets::all(shadow_pad + 2.0));
+        }
+        if let Some(t) = Self::node_transform(n.rect, style) {
+            b = t.map_rect(b);
+        }
+        if style.backdrop_blur.is_some() {
+            b = b.outset(crate::layout::EdgeInsets::all(style.backdrop_blur.unwrap_or(0.0) * 2.0));
+        }
+        for &c in &n.children {
+            let cb = self.subtree_bounds(c);
+            let x0 = b.x.min(cb.x);
+            let y0 = b.y.min(cb.y);
+            let x1 = b.right().max(cb.right());
+            let y1 = b.bottom().max(cb.bottom());
+            b = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
+        b
+    }
+
+    /// Effective transform of a node: its style transform applied around
+    /// `transform_origin`. Shared by painting and hit-testing.
+    pub(crate) fn node_transform(rect: Rect, style: &Style) -> Option<Transform> {
+        let t = style.transform?;
+        if t.is_identity() {
+            return None;
+        }
+        let (ox, oy) = style.transform_origin.unwrap_or((0.5, 0.5));
+        Some(t.around(rect.x + rect.w * ox, rect.y + rect.h * oy))
+    }
+
     /// Paint one node and its subtree. Takes `&self`: the paint pass never
     /// mutates the tree, so nodes are borrowed in place and nothing is cloned
     /// per node (a steady frame allocates only the text payloads it emits).
-    fn paint_node(&self, id: Id<Node>, out: &mut Vec<RenderCommand>, nodes: &mut usize) {
+    fn paint_node(&self, id: Id<Node>, out: &mut Vec<RenderCommand>, nodes: &mut usize, records: &mut Vec<PaintRecord>) {
+        let my_start = out.len();
+        let nodes_before = *nodes;
+        let rec_start = records.len();
         let n = match self.arena.get(id) {
             Some(n) => n,
             None => return,
@@ -134,20 +262,79 @@ impl Ui {
         }
         let widget = &n.widget;
         let rect = n.rect;
-        let style = &n.style;
         let (hovered, pressed, focused) = (n.state.hovered, n.state.pressed, n.state.focused);
         let (scroll, content_size) = (n.scroll, n.content_size);
         *nodes += 1;
         let theme = &self.theme;
 
-        // 1. Box
+        // Theme-level per-component override merges on top of the node style.
+        let merged;
+        let base_style = self.node_style(n);
+        let style = match theme.component(widget.name()) {
+            Some(comp) => {
+                merged = base_style.merge(comp);
+                &merged
+            }
+            None => base_style,
+        };
+
+        // 0. Group effects around the whole node: transform, then opacity,
+        //    then blur, so the subtree is composited as one layer.
+        let transform = Self::node_transform(rect, style);
+        if let Some(t) = transform {
+            out.push(RenderCommand::PushTransform(t));
+        }
+        let opacity = style.opacity.unwrap_or(1.0) * if widget.is_disabled() { 0.5 } else { 1.0 };
+        let group_opacity = opacity < 0.999;
+        let layer_bounds = if group_opacity || style.blur.map(|b| b > 0.05).unwrap_or(false) {
+            self.subtree_bounds(id)
+        } else {
+            rect
+        };
+        if group_opacity {
+            out.push(RenderCommand::PushOpacity { opacity: opacity.clamp(0.0, 1.0), bounds: layer_bounds });
+        }
+        let blur = style.blur.filter(|b| *b > 0.05);
+        if let Some(b) = blur {
+            out.push(RenderCommand::PushBlur { radius: b, bounds: layer_bounds.outset(crate::layout::EdgeInsets::all(b * 2.0)) });
+        }
+
+        // Frosted glass: blur what is already behind this node.
+        if let Some(b) = style.backdrop_blur.filter(|b| *b > 0.05) {
+            let radius = style.radius.unwrap_or(0.0);
+            out.push(RenderCommand::BackdropBlur {
+                rect,
+                radius,
+                blur: b,
+                tint: style.backdrop_tint.unwrap_or(Color::TRANSPARENT),
+            });
+        }
+
+        // 1. Box: outer shadows → fill / gradient → inset shadows.
         if let Some(bp) = self.resolve_box(widget, style, hovered, pressed, focused) {
             let bg = bp.bg.unwrap_or(Color::TRANSPARENT);
-            let bg = with_opacity(bg, bp.opacity);
-            let border = bp.border.map(|b| Border::new(b.width, with_opacity(b.color, bp.opacity)));
-            let shadow = bp.shadow.map(|s| Shadow { color: with_opacity(s.color, bp.opacity), ..s });
-            if bg.a > 0 || border.is_some() || shadow.is_some() {
-                out.push(RenderCommand::boxed(rect, bg, bp.radius, border, shadow));
+            let radius = bp.radius;
+            let border = bp.border;
+            let shadow = bp.shadow;
+            if let Some(list) = &style.shadows {
+                let outer: Vec<BoxShadow> = list.iter().copied().filter(|s| !s.inset).collect();
+                if !outer.is_empty() {
+                    out.push(RenderCommand::shadows(rect, radius, outer));
+                }
+            }
+            if let Some(g) = &style.gradient {
+                if bg.a > 0 {
+                    out.push(RenderCommand::fill(rect, bg, radius));
+                }
+                out.push(RenderCommand::Gradient { rect, radius, gradient: g.clone(), border });
+            } else if bg.a > 0 || border.is_some() || shadow.is_some() {
+                out.push(RenderCommand::boxed(rect, bg, radius, border, shadow));
+            }
+            if let Some(list) = &style.shadows {
+                let inset: Vec<BoxShadow> = list.iter().copied().filter(|s| s.inset).collect();
+                if !inset.is_empty() {
+                    out.push(RenderCommand::shadows(rect, radius, inset));
+                }
             }
         }
 
@@ -167,17 +354,51 @@ impl Ui {
         // 3. Content
         self.paint_content(id, widget, rect, style, hovered, pressed, focused, scroll, content_size, theme, out);
 
-        // 4. Children
+        // 4. Children, optionally clipped to the node's rounded box and to the
+        //    scroll viewport for scroll containers.
+        let pushed_round = if let Some(r) = style.clip_radius {
+            out.push(RenderCommand::PushClipRounded { rect, radius: r.max(0.0) });
+            true
+        } else {
+            false
+        };
         let clip = matches!(widget, Widget::Scroll(_) | Widget::List(_) | Widget::Table(_));
         if clip {
             out.push(RenderCommand::PushClip(rect));
         }
-        for &c in &n.children {
-            self.paint_node(c, out, nodes);
+        let skip_children = matches!(&n.widget, Widget::Collapsible(p) if !p.open.get());
+        let mut hits = 0usize;
+        for &c in n.children.iter().filter(|_| !skip_children) {
+            if self.paint_cached_subtree(c, out, nodes) {
+                hits += 1;
+                continue;
+            }
+            self.paint_node(c, out, nodes, records);
         }
         if clip {
             out.push(RenderCommand::PopClip);
         }
+        if pushed_round {
+            out.push(RenderCommand::PopClip);
+        }
+
+        if blur.is_some() {
+            out.push(RenderCommand::PopBlur);
+        }
+        if group_opacity {
+            out.push(RenderCommand::PopOpacity);
+        }
+        if transform.is_some() {
+            out.push(RenderCommand::PopTransform);
+        }
+        records.push(PaintRecord {
+            id,
+            start: my_start,
+            len: out.len() - my_start,
+            nodes: *nodes - nodes_before,
+            hits,
+            rec_count: records.len() - rec_start + 1,
+        });
     }
 
     fn resolve_box(&self, widget: &Widget, style: &Style, hovered: bool, pressed: bool, focused: bool) -> Option<BoxPaint> {
@@ -188,15 +409,14 @@ impl Ui {
                 radius: theme.radius_lg,
                 border: Some(Border::new(1.0, theme.border)),
                 shadow: Some(theme.card_shadow()),
-                opacity: 1.0,
             }),
             Widget::Button(p) => {
                 let (bg, _, border, shadow) = button_palette(p.variant, theme, hovered, pressed);
-                Some(BoxPaint { bg: Some(bg), radius: theme.radius_md, border, shadow, opacity: 1.0 })
+                Some(BoxPaint { bg: Some(bg), radius: theme.radius_md, border, shadow })
             }
             Widget::IconButton(p) => {
                 let (bg, _, border, shadow) = button_palette(p.variant, theme, hovered, pressed);
-                Some(BoxPaint { bg: Some(bg), radius: theme.radius_md, border, shadow, opacity: 1.0 })
+                Some(BoxPaint { bg: Some(bg), radius: theme.radius_md, border, shadow })
             }
             Widget::TextInput(p) => {
                 let border_color = if p.error {
@@ -211,15 +431,13 @@ impl Ui {
                     radius: theme.radius_md,
                     border: Some(Border::new(if focused || p.error { 1.5 } else { 1.0 }, border_color)),
                     shadow: None,
-                    opacity: 1.0,
-                })
+                    })
             }
             Widget::TextArea(p) => Some(BoxPaint {
                 bg: Some(if p.disabled { theme.surface_alt } else { theme.surface }),
                 radius: theme.radius_md,
                 border: Some(Border::new(if focused { 1.5 } else { 1.0 }, if focused { theme.accent } else { theme.border_strong })),
                 shadow: None,
-                opacity: 1.0,
             }),
             Widget::Dropdown(p) => {
                 let open = p.open.get();
@@ -228,36 +446,31 @@ impl Ui {
                     radius: theme.radius_md,
                     border: Some(Border::new(if focused || open { 1.5 } else { 1.0 }, if focused || open { theme.accent } else { theme.border_strong })),
                     shadow: None,
-                    opacity: 1.0,
-                })
+                    })
             }
             Widget::Badge(p) => Some(BoxPaint {
                 bg: Some(tone_colors(p.tone, theme).0),
                 radius: theme.radius_pill,
                 border: None,
                 shadow: None,
-                opacity: 1.0,
             }),
             Widget::Menu(_) => Some(BoxPaint {
                 bg: Some(theme.surface_raised),
                 radius: theme.radius_md,
                 border: Some(Border::new(1.0, theme.border)),
                 shadow: Some(Shadow { x: 0.0, y: 8.0, blur: 28.0, color: theme.shadow }),
-                opacity: 1.0,
             }),
             Widget::Tabs(p) if matches!(p.variant, TabsVariant::Pills) => Some(BoxPaint {
                 bg: Some(theme.surface_alt),
                 radius: theme.radius_md,
                 border: None,
                 shadow: None,
-                opacity: 1.0,
             }),
             Widget::Dialog(_) => Some(BoxPaint {
                 bg: Some(theme.surface),
                 radius: theme.radius_xl,
                 border: Some(Border::new(1.0, theme.border)),
                 shadow: Some(Shadow { x: 0.0, y: 18.0, blur: 56.0, color: Color::rgba(0, 0, 0, if theme.mode == crate::theme::ThemeMode::Light { 0x38 } else { 0x88 }) }),
-                opacity: 1.0,
             }),
             Widget::Sheet(p) => Some(BoxPaint {
                 bg: Some(theme.surface),
@@ -267,26 +480,23 @@ impl Ui {
                 },
                 border: Some(Border::new(1.0, theme.border)),
                 shadow: Some(Shadow { x: 0.0, y: 0.0, blur: 40.0, color: Color::rgba(0, 0, 0, 0x50) }),
-                opacity: 1.0,
             }),
             Widget::Toast(_) => Some(BoxPaint {
                 bg: Some(theme.surface_raised),
                 radius: theme.radius_lg,
                 border: Some(Border::new(1.0, theme.border)),
                 shadow: Some(Shadow { x: 0.0, y: 8.0, blur: 28.0, color: theme.shadow }),
-                opacity: 1.0,
             }),
             Widget::Image(p) => Some(BoxPaint {
                 bg: Some(tone_colors(p.tone, theme).0),
                 radius: p.radius.unwrap_or(theme.radius_md),
                 border: None,
                 shadow: None,
-                opacity: 1.0,
             }),
             _ => None,
         };
         if style.background.is_some() || style.border.is_some() || style.shadow.is_some() || style.radius.is_some() {
-            let mut b = bp.unwrap_or(BoxPaint { bg: None, radius: 0.0, border: None, shadow: None, opacity: 1.0 });
+            let mut b = bp.unwrap_or(BoxPaint { bg: None, radius: 0.0, border: None, shadow: None });
             if let Some(c) = style.background {
                 b.bg = Some(c);
             }
@@ -300,16 +510,6 @@ impl Ui {
                 b.shadow = Some(sh);
             }
             bp = Some(b);
-        }
-        if let Some(op) = style.opacity {
-            if let Some(b) = &mut bp {
-                b.opacity *= op;
-            }
-        }
-        if widget.is_disabled() {
-            if let Some(b) = &mut bp {
-                b.opacity *= 0.5;
-            }
         }
         bp
     }
@@ -1075,11 +1275,12 @@ impl Ui {
                 }
             }
             Widget::Spacer | Widget::Column | Widget::Row | Widget::Stack | Widget::Grid(_) | Widget::Card => {}
+            other => self.paint_extra_content(other, rect, style, hovered, pressed, focused, scroll, theme, out),
         }
     }
 }
 
-fn paint_scrollbar(out: &mut Vec<RenderCommand>, rect: Rect, content_h: f32, scroll: f32, theme: &Theme) {
+pub(crate) fn paint_scrollbar(out: &mut Vec<RenderCommand>, rect: Rect, content_h: f32, scroll: f32, theme: &Theme) {
     let track = Rect::new(rect.right() - 8.0, rect.y + 4.0, 4.0, rect.h - 8.0);
     out.push(RenderCommand::fill(track, theme.surface_alt, 2.0));
     let thumb_h = ((rect.h / content_h) * track.h).max(24.0).min(track.h);
@@ -1097,6 +1298,12 @@ fn translate_cmd(cmd: RenderCommand, dx: f32, dy: f32) -> RenderCommand {
             border,
             shadow: shadow.map(|s| Shadow { x: s.x, y: s.y, ..s }),
         },
+        RenderCommand::Gradient { rect, radius, gradient, border } => {
+            RenderCommand::Gradient { rect: rect.translate(dx, dy), radius, gradient, border }
+        }
+        RenderCommand::Shadows { rect, radius, shadows } => {
+            RenderCommand::Shadows { rect: rect.translate(dx, dy), radius, shadows }
+        }
         RenderCommand::Text { x, y, max_width, text, size, weight, color, align, line_height } => {
             RenderCommand::Text { x: x + dx, y: y + dy, max_width, text, size, weight, color, align, line_height }
         }
@@ -1106,8 +1313,26 @@ fn translate_cmd(cmd: RenderCommand, dx: f32, dy: f32) -> RenderCommand {
             RenderCommand::Polyline { points: points.into_iter().map(|(x, y)| (x + dx, y + dy)).collect(), color, width }
         }
         RenderCommand::Arc { cx, cy, r, start_deg, sweep_deg, color, width } => RenderCommand::Arc { cx: cx + dx, cy: cy + dy, r, start_deg, sweep_deg, color, width },
+        RenderCommand::Path { path, fill, stroke } => RenderCommand::Path {
+            path: Arc::new((*path).clone().translated(dx, dy)),
+            fill,
+            stroke,
+        },
+        RenderCommand::Image { rect, data, fit, radius } => RenderCommand::Image { rect: rect.translate(dx, dy), data, fit, radius },
+        RenderCommand::BackdropBlur { rect, radius, blur, tint } => {
+            RenderCommand::BackdropBlur { rect: rect.translate(dx, dy), radius, blur, tint }
+        }
         RenderCommand::PushClip(r) => RenderCommand::PushClip(r.translate(dx, dy)),
+        RenderCommand::PushClipRounded { rect, radius } => RenderCommand::PushClipRounded { rect: rect.translate(dx, dy), radius },
         RenderCommand::PopClip => RenderCommand::PopClip,
+        RenderCommand::PushOpacity { opacity, bounds } => {
+            RenderCommand::PushOpacity { opacity, bounds: bounds.translate(dx, dy) }
+        }
+        RenderCommand::PopOpacity => RenderCommand::PopOpacity,
+        RenderCommand::PushTransform(t) => RenderCommand::PushTransform(t.then(Transform::translate(dx, dy))),
+        RenderCommand::PopTransform => RenderCommand::PopTransform,
+        RenderCommand::PushBlur { radius, bounds } => RenderCommand::PushBlur { radius, bounds: bounds.translate(dx, dy) },
+        RenderCommand::PopBlur => RenderCommand::PopBlur,
     }
 }
 
@@ -1415,18 +1640,40 @@ mod tests {
             RenderCommand::Arc { cx: 1.0, cy: 2.0, r: 3.0, start_deg: 0.0, sweep_deg: 90.0, color: Color::BLACK, width: 1.0 },
             RenderCommand::PushClip(Rect::new(1.0, 2.0, 3.0, 4.0)),
             RenderCommand::PopClip,
+            RenderCommand::gradient(Rect::new(1.0, 2.0, 3.0, 4.0), 0.0, crate::render_cmd::Gradient::linear(0.0, Color::BLACK, Color::WHITE)),
+            RenderCommand::shadows(Rect::new(1.0, 2.0, 3.0, 4.0), 0.0, vec![BoxShadow::new(0.0, 1.0, 2.0, 0.0, Color::BLACK)]),
+            RenderCommand::path(crate::render_cmd::PathData::new().move_to(1.0, 2.0).line_to(3.0, 4.0), None, None),
+            RenderCommand::image(Rect::new(1.0, 2.0, 3.0, 4.0), crate::render_cmd::ImageData::solid(1, 1, Color::BLACK), crate::render_cmd::ImageFit::Cover, 0.0),
+            RenderCommand::BackdropBlur { rect: Rect::new(1.0, 2.0, 3.0, 4.0), radius: 0.0, blur: 4.0, tint: Color::TRANSPARENT },
+            RenderCommand::PushClipRounded { rect: Rect::new(1.0, 2.0, 3.0, 4.0), radius: 2.0 },
+            RenderCommand::PushOpacity { opacity: 0.5, bounds: Rect::new(1.0, 2.0, 3.0, 4.0) },
+            RenderCommand::PopOpacity,
+            RenderCommand::PushTransform(Transform::identity()),
+            RenderCommand::PopTransform,
+            RenderCommand::PushBlur { radius: 2.0, bounds: Rect::new(1.0, 2.0, 3.0, 4.0) },
+            RenderCommand::PopBlur,
         ];
         for c in cmds {
             let t = translate_cmd(c, 10.0, 20.0);
             match t {
                 RenderCommand::Rect { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::Gradient { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::Shadows { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
                 RenderCommand::Text { x, y, .. } => assert_eq!((x, y), (11.0, 22.0)),
                 RenderCommand::Circle { cx, cy, .. } => assert_eq!((cx, cy), (11.0, 22.0)),
                 RenderCommand::Line { x1, y1, .. } => assert_eq!((x1, y1), (11.0, 22.0)),
                 RenderCommand::Polyline { points, .. } => assert_eq!(points[0], (11.0, 22.0)),
                 RenderCommand::Arc { cx, cy, .. } => assert_eq!((cx, cy), (11.0, 22.0)),
+                RenderCommand::Path { path, .. } => assert_eq!(path.segs[0], crate::render_cmd::PathSeg::MoveTo(11.0, 22.0)),
+                RenderCommand::Image { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::BackdropBlur { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
                 RenderCommand::PushClip(r) => assert_eq!(r, Rect::new(11.0, 22.0, 3.0, 4.0)),
-                RenderCommand::PopClip => {}
+                RenderCommand::PushClipRounded { rect, .. } => assert_eq!(rect, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::PushTransform(t) => assert_eq!(t.apply(0.0, 0.0), (10.0, 20.0)),
+                RenderCommand::PushOpacity { bounds, .. } => assert_eq!(bounds, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::PushBlur { bounds, .. } => assert_eq!(bounds, Rect::new(11.0, 22.0, 3.0, 4.0)),
+                RenderCommand::PopOpacity | RenderCommand::PopBlur => {}
+                RenderCommand::PopClip | RenderCommand::PopTransform => {}
             }
         }
     }

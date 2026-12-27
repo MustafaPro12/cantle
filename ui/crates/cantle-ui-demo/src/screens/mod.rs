@@ -2,12 +2,16 @@
 //! a complete UI tree. The same functions feed the screenshot renderer, the
 //! web demo and the tests.
 
+pub mod analytics;
 pub mod counter;
 pub mod dashboard;
+pub mod effects;
 pub mod gallery;
+pub mod kitchen_sink;
 pub mod login;
 pub mod overlays;
 pub mod tasks;
+pub mod virtual_list;
 
 use cantle_ui::prelude::*;
 
@@ -40,6 +44,10 @@ fn light_screens() -> Vec<ScreenSpec> {
         ScreenSpec { file: "login-light", title: "Sign in · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: login::login },
         ScreenSpec { file: "gallery-light", title: "Widget gallery · light", width: 1200.0, height: GALLERY_H, scale: 1.0, theme, build: gallery::gallery },
         ScreenSpec { file: "overlays-light", title: "Overlays · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: overlays::overlays },
+        ScreenSpec { file: "effects-light", title: "Paint effects · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: effects::effects },
+        ScreenSpec { file: "analytics-light", title: "Analytics · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: analytics::analytics },
+        ScreenSpec { file: "kitchen-sink-light", title: "Kitchen sink · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: kitchen_sink::kitchen_sink },
+        ScreenSpec { file: "virtual-light", title: "Virtual list · light", width: 1200.0, height: 800.0, scale: 1.0, theme, build: virtual_list::virtual_screen },
         ScreenSpec { file: "dashboard@2x", title: "Dashboard · 2x HiDPI", width: 1200.0, height: 800.0, scale: 2.0, theme, build: dashboard::dashboard },
     ]
 }
@@ -53,6 +61,10 @@ fn dark_screens() -> Vec<ScreenSpec> {
         ScreenSpec { file: "login-dark", title: "Sign in · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: login::login },
         ScreenSpec { file: "gallery-dark", title: "Widget gallery · dark", width: 1200.0, height: GALLERY_H, scale: 1.0, theme, build: gallery::gallery },
         ScreenSpec { file: "overlays-dark", title: "Overlays · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: overlays::overlays },
+        ScreenSpec { file: "effects-dark", title: "Paint effects · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: effects::effects },
+        ScreenSpec { file: "analytics-dark", title: "Analytics · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: analytics::analytics },
+        ScreenSpec { file: "kitchen-sink-dark", title: "Kitchen sink · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: kitchen_sink::kitchen_sink },
+        ScreenSpec { file: "virtual-dark", title: "Virtual list · dark", width: 1200.0, height: 800.0, scale: 1.0, theme, build: virtual_list::virtual_screen },
     ]
 }
 

@@ -1,26 +1,30 @@
 # Cantle UI
 
-Cantle UI is a small, headless Rust UI toolkit and an experimental foundation for Cantle's future interface layer. It provides a declarative widget tree, signal-based state, a layout engine, input dispatch, themes, accessibility metadata, and a shared display list. A CPU renderer turns that list into PNG images; SVG and HTML renderers produce web-friendly snapshots.
+Cantle UI is a headless, retained-mode Rust UI toolkit: a declarative widget tree, signal-based state, a flexbox-like layout engine, input dispatch, themes, accessibility metadata and one shared display list. A CPU renderer turns that list into PNG images, SVG and self-contained HTML.
 
-The tree uses an arena and generational IDs rather than a tracing garbage collector. The API and renderer are implemented here; font rasterization and PNG encoding use the pure-Rust `fontdue` and `png` crates. This is a Rust prototype, not yet a Cantle language binding or a production desktop framework.
+It is built to stay fast when a screen is full of heavy visuals. Gradients, layered shadows, glow, frosted glass, transforms, blur layers and anti-aliased vector paths are plain render commands — no shaders, no GPU — and the engine repaints incrementally: one signal write damages about 0.1 % of a 10,000-node dashboard and costs a fraction of a millisecond to build and rasterise.
 
-![A light dashboard built with Cantle UI](screenshots/dashboard-light.png)
+The tree uses an arena and generational IDs rather than a tracing garbage collector. Font rasterisation and PNG encoding use the pure-Rust `fontdue` and `png` crates. This is a Rust library and demo suite; there is no Cantle language binding and no native window backend yet (see [Current boundaries](#current-boundaries)).
+
+![Paint effects screen](screenshots/effects-light.png)
 
 ## Get started
 
-Install Rust and Cargo (see the [Cargo guide](https://doc.rust-lang.org/cargo/getting-started/)). The manifests declare Rust 1.80 or newer; the build in this workspace was verified with Rust 1.97.1.
+Install Rust and Cargo (see the [Cargo guide](https://doc.rust-lang.org/cargo/getting-started/)). The manifests declare Rust 1.80 or newer; this workspace was verified with Rust 1.97.1.
 
 From this directory:
 
 ```sh
 cargo build --release
-cargo test
-cargo run --release -p cantle-ui-demo -- --screenshots
-cargo run --release -p cantle-ui-demo -- --web
-cargo run --release -p cantle-ui-demo -- --bench
+cargo test --workspace
+cargo run --release -p cantle-ui-demo -- --screenshots   # 21 PNGs
+cargo run --release -p cantle-ui-demo -- --frames        # 24 animation frames
+cargo run --release -p cantle-ui-demo -- --web           # web viewer + player
+cargo run --release -p cantle-ui-demo -- --bench         # benchmarks
+cargo run --release -p cantle-ui-demo -- --all           # everything above
 ```
 
-Open `web-demo/index.html` in a browser to see the interactive JavaScript counter and screen snapshots. For example, serve it locally:
+Open `web-demo/index.html` in a browser to browse every screen in both themes and to play the animation sequence. For example, serve it locally:
 
 ```sh
 cd web-demo
@@ -28,7 +32,7 @@ python3 -m http.server 8000
 # Open http://localhost:8000/
 ```
 
-The demo supports `--list`, `--screenshots [filter]`, `--web`, `--bench`, and `--all`. `--web` copies existing PNGs, so generate screenshots first. The index counter is plain JavaScript/DOM, not the Rust runtime compiled to WebAssembly; the other screens are static snapshots.
+`--web` copies the PNGs, so generate screenshots first (`--all` does the right order). The demo also supports `--list` and `--screenshots [filter]`.
 
 ## A first UI
 
@@ -57,26 +61,115 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Call `ui.dispatch(event)` for synthetic pointer, keyboard, text, scroll or resize input; the returned display list represents the resulting frame. Use `ui.update(new_view)` to reconcile a changed element tree. Signals automatically notify their explicitly connected bindings; they do not automatically rebuild arbitrary Rust closures into new widget trees.
+Call `ui.dispatch(event)` for synthetic pointer, keyboard, text, scroll or resize input; it routes the event, paints the resulting frame and returns the display list. Use `ui.update(new_view)` to reconcile a changed element tree.
+
+### Effects and motion in one screen
+
+```rust
+use cantle_ui::prelude::*;
+
+let view = column()
+    .padding(24.0)
+    .gap(12.0)
+    .child(
+        card()
+            .padding(18.0)
+            .style(Style::new()
+                .gradient_linear(120.0, Color::rgb(79, 70, 229), Color::rgb(6, 182, 212))
+                .radius(18.0)
+                .shadows(vec![BoxShadow::new(0.0, 12.0, 32.0, -8.0, Color::rgba(0, 0, 0, 60))])
+                .transition(Transition::new(220.0).easing(Easing::EaseOut)))
+            .child(text("Glass").color(Color::WHITE)),
+    )
+    .child(
+        row().padding(14.0).style(Style::new().glass(18.0, Color::rgba(255, 255, 255, 60)))
+            .child(text("Frosted panel")),
+    );
+
+let progress = signal(0.0_f32);
+let mut ui = Ui::new(Theme::dark(), 640.0, 420.0);
+ui.mount(view);
+// Drives `progress` from 0 to 1 over 900 ms; call ui.tick(dt) from the host
+// loop. For custom work use ui.animate(duration, delay, easing, |t| ..),
+// whose callback returns true to keep running.
+ui.tween(progress.clone(), 0.0, 1.0, 900.0, Easing::EaseInOut);
+```
 
 ## What's included
 
-The widgets cover text and rich text; buttons and icon buttons; text inputs and areas; checkbox, radio, switch, slider and dropdown controls; virtualized list painting, table and tabs; dialogs, sheets, menus, tooltips and toasts; progress, spinner, image placeholder and icons; and custom canvas drawing. Layout primitives include column, row, stack, grid, card, spacer, divider and scroll. There is no native `Window` widget yet.
+### Paint effects (CPU raster, SVG and HTML)
 
-Styles are typed Rust values rather than CSS strings. `Theme::light()` and `Theme::dark()` provide color, typography, spacing and radius tokens; `Style` can override background, border, radius, shadow, typography and opacity. Layout supports padding, margins, gap, intrinsic sizing, fixed and percentage sizes, minimum/maximum sizes, flex growth and shrink, alignment, grid, stacks and absolute positioning. Percentages use `0.0..=100.0`. The mounted root always fills the supplied viewport; wrap a fixed-size panel in a root container.
+Every effect is a `RenderCommand` and every backend understands all of them:
+
+- **Gradients** — linear (any angle), radial (centre + radius) and conic, with arbitrary colour stops.
+- **Layered box shadows** — any number of outer or inset shadows per node, plus `Theme::elevation(Elevation::Xs..Xl)` presets and `Theme::glow(color, blur)`.
+- **Frosted glass** — `Style::glass(blur, tint)` / `backdrop_blur(radius)` + `backdrop_tint(color)`: blurs only what was painted behind the node, then lays the tinted fill on top.
+- **Group effects** — `blur(radius)` blurs a whole subtree as one layer; `opacity` composites the subtree into a layer before blending; `transform` (translate / rotate / scale, with `transform_origin`) moves paint **and** hit testing.
+- **Rounded clips** — `clip_radius` clips children to the node's rounded box.
+- **Vectors** — `PathData` (SVG path syntax), `Stroke` with line caps/joins, dashes and anti-aliased rasterisation, arcs for rings and gauges, polylines for sparklines and charts.
+- **Images** — RGBA bitmaps with fit modes.
+
+### Animation
+
+- `Easing` — linear, ease-in, ease-out, ease-in-out, cubic-bezier, spring (stiffness / damping / mass), bounce and elastic. Springs report `is_monotonic()` so reduced-motion and layout code can reason about them.
+- `Transition` — attach `transition: Transition::new(220.0).easing(...).delay(...)` to a `Style`; when a node's style changes, the engine animates colour, radius, opacity, shadow, transform and other animatable properties from the old value to the new one.
+- `Animated<T>` — a host-owned value that eases toward a target (`to(target, ms)`), usable outside the engine (frame scenes, tests, custom drivers).
+- `Keyframes<T>` — multi-stop timelines with per-keyframe easing; `Stagger` computes per-index delays for lists.
+- `Ui::tick(dt_ms)` advances the clock, drivers, transitions and `Animated` values in the tree; `Ui::animate(duration, delay, easing, callback)` registers a driver whose callback returns `true` to keep running; `Ui::tween(signal, from, to, duration, easing)` drives a signal; `Ui::is_animating()` and `Ui::transition_count()` report work in flight; `Ui::set_reduced_motion(true)` snaps every animation to its end state and makes new ones instant.
+
+### Components
+
+Thirteen new interactive widgets join the existing set (text, buttons, inputs, checkbox, radio, switch, slider, dropdown, tabs, list, table, dialogs, sheets, menus, tooltips, toasts, progress, spinner, canvas):
+
+| Widget | Builder | Interaction |
+|---|---|---|
+| Segmented control | `segmented(options, &signal)` | click, ←/→, Home/End |
+| Star rating | `rating(&signal, max)` | click a star, ←/→, Home/End |
+| Number input | `number_input(&signal, min, max, step)` | −/+ buttons, ↑/↓, Home/End |
+| Collapsible section | `collapsible(title, &open)` | header click, Enter/Space; closed bodies neither paint nor hit-test |
+| Alert | `alert(title).hint(..).tone(..).dismissible(true)` | dismiss button, Enter/Space on the focused banner; a dismissed alert collapses out of layout, paint, focus order and the accessibility tree |
+| Chip | `chip(label).selected_signal(..).dismissible(true)` | click toggles, remove zone, Enter/Space |
+| Pagination | `pagination(&page, pages)` | arrows, page buttons, ←/→, Home/End |
+| Breadcrumb | `breadcrumb(items)` | click an ancestor |
+| Colour picker | `color_picker(&signal)` | drag the saturation/value field, hue strip and alpha strip, hex readout |
+| Stepper | `stepper(steps, &active)` | click a step, ←/→, Home/End |
+| Virtual list | `virtual_list(count, row_height, label)` | click, ↑/↓, Home/End; only the visible window is painted |
+| Circular progress | `circular_progress(value)` | ring with optional centre label |
+| Sparkline | `sparkline(values)` | area/line chart |
+
+Every one of them paints through the shared theme tokens, reports an accessible role, name and value, and is keyboard reachable.
+
+### Theming and customisation
+
+- `Theme::light()`, `Theme::dark()`, `Theme::by_mode(mode)`, `Theme::flipped()`.
+- `Theme::from_seed(color)` / `from_seed_mode(color, mode)` derive a full `Palette` — primary, secondary, success, warning, danger and neutral `Ramp`s with eleven shades each (`Ramp::STEPS`, `ramp.shade(500)`) — from one seed colour.
+- `Density` (compact / comfortable / spacious) and `motion_scale` are theme-level knobs: `with_density`, `with_motion_scale`.
+- Per-component style overrides: `with_component("button", Style::new().radius(10.0))`; `theme.component(name)` is merged over a node's own style at paint time.
+- `Elevation` presets, `glow`, `space(base)` spacing scale.
+- `Style::parse("bg: linear(120, #4f46e5, #06b6d4); radius: 16; shadow: 0 12 32 -8 #00000055; transition: 220 ease-out;")` accepts a compact CSS-like syntax; `parse_with_theme` also resolves theme tokens (`accent`, `surface`, `text-muted`, `danger-soft`, ...). Rust builders remain the primary API.
+
+### Performance architecture
+
+- **Damage tracking** — every frame reports `ui.last_damage()`: the coalesced rectangles that actually changed (at most 16; more collapses to the full window).
+- **Incremental paint** — `frame_into(&mut Vec<RenderCommand>)` returns `false` when nothing is dirty (an idle frame costs ~70 µs and zero allocations) and otherwise rewrites only what changed.
+- **Paint cache** — subtrees that emit at least 12 commands and contain no dynamic child are stored as display-list slices and replayed in one `extend_from_slice`. In the benchmark 10,011 of 10,017 nodes come from the cache on a reactive frame. `invalidate_paint()` forces a repaint for canvas closures that read state the engine cannot track.
+- **Tiled `Surface`** — a persistent 64-px tiled framebuffer; `render_damaged(commands, damage)` re-rasterises only the tiles the damage touches (2 of 345 in the benchmark, 0.6 ms) and `blit` copies the changed tiles to the window buffer.
+- **Text layout cache** — `FontdueMeasure` caches shaped text layouts and glyph runs, so repeated strings cost a lookup.
+- **Command merging** — `merge_commands` drops fully transparent fills and joins adjacent compatible rectangles in place, zero-clone.
+- **Virtualisation** — `virtual_list(100_000, 44.0, ..)` keeps 38 nodes and paints 95 commands; scrolling one row plus a full `frame_into` takes 0.018 ms.
 
 ## Workspace
 
 ```text
 crates/
-  cantle-ui-core/     Arena, signals, widgets, layout, events, accessibility
-  cantle-ui-render/   Software rasterizer, PNG, SVG, HTML, embedded Roboto fonts
+  cantle-ui-core/     Arena, signals, widgets, layout, events, accessibility,
+                      animation, theme ramps, CSS-like parser, incremental paint
+  cantle-ui-render/   CPU rasterizer, tiled Surface, blur, PNG, SVG, HTML, fonts
   cantle-ui/          Public facade and prelude
-  cantle-ui-demo/     Demo screens, screenshot/web generators, benchmark
-screenshots/          13 generated light, dark and HiDPI PNGs
-web-demo/             Interactive counter and snapshot viewer
-  screens/            PNG, SVG and self-contained HTML for each screen
-docs/ARCHITECTURE.md  Engine details and current tradeoffs
+  cantle-ui-demo/     Demo screens, frames, screenshot/web generators, benchmark
+screenshots/          21 generated light, dark and HiDPI PNGs
+web-demo/             Viewer, animation player, 24 frames, per-screen PNG/SVG/HTML
+docs/ARCHITECTURE.md  Engine internals and tradeoffs
 ```
 
 A single tree produces the three snapshot formats:
@@ -85,7 +178,7 @@ A single tree produces the three snapshot formats:
 Element builders + signals
           |
           v
- Arena<Node> + layout + events
+ Arena<Node> + layout + events + animation clock
           |
           v
   Vec<RenderCommand> --------> accessibility tree
@@ -94,37 +187,80 @@ Element builders + signals
      PNG     SVG     HTML <------ semantic HTML
 ```
 
-The PNG renderer runs entirely on the CPU and supports a device scale factor. The HTML renderer embeds the SVG, Roboto fonts and a hidden semantic tree. It is a static representation, not an interactive application or a screen-reader bridge to a native window.
-
 ## Screenshots
 
-Six screens are available in both light and dark themes: counter, task board, dashboard, login, widget gallery, and overlays. Most are 1200 × 800 pixels; the full gallery is 1200 × 2420. `dashboard@2x.png` is 2400 × 1600. See the [`screenshots/`](screenshots/) directory or use the generated web viewer.
+Twenty-one screens: eleven light captures (counter, task board, dashboard, sign in, widget gallery, overlays, paint effects, analytics, kitchen sink, virtual list, plus `dashboard@2x`) and ten dark twins. Most are 1200 × 800; the widget gallery is 1200 × 2420; `dashboard@2x.png` is 2400 × 1600.
 
-![Widget gallery in dark mode](screenshots/gallery-dark.png)
+| | |
+|---|---|
+| ![Kitchen sink](screenshots/kitchen-sink-light.png) | ![Analytics](screenshots/analytics-dark.png) |
+| ![Virtual list](screenshots/virtual-light.png) | ![Effects, dark](screenshots/effects-dark.png) |
+
+The new screens are:
+
+- **effects** — gradients, elevation shadows, transforms, vector paths, frosted glass, glow buttons and an opacity stack, all as plain commands.
+- **analytics** — range segmented control, funnel stepper, filter chips, dismissible alerts, star rating, pagination and sparklines driven by signals.
+- **kitchen-sink** — all thirteen new components on one page, every one interactive.
+- **virtual** — 100,000-row event list with selection readout and keyboard navigation.
+
+The `web-demo/` viewer shows every screen in both themes with PNG/SVG/HTML links, and includes an **animation player**: 24 pre-rendered frames of the Cantle Motion scene (progress bar, three easing rings, staggered bars, counting number), play/pause, a frame slider, a frame counter and millisecond readout. It honours `prefers-reduced-motion` by starting paused with a badge.
 
 ## Benchmark
 
-Run `cargo run --release -p cantle-ui-demo -- --bench`. An example run on a 2-vCPU aarch64 Neoverse-N1 Linux sandbox with Rust 1.97.1, 200 iterations, and a 10,017-node tree reported:
+Run `cargo run --release -p cantle-ui-demo -- --bench`. The figures below are from a 2-vCPU aarch64 Neoverse-N1 Linux sandbox with Rust 1.97.1, 200 iterations and the 10,017-node card grid (1440 × 900, 9,247 render commands, one dirty root per update). "Before" is the engine before this work, measured on the same machine.
 
-| Operation | Measurement |
+| Operation | Before | Now |
+|---|---:|---:|
+| Build element tree, mount, first layout | 81.58 ms | 80.72 ms |
+| First command-list paint (all nodes) | 1.82 ms | 6.03 ms |
+| Steady command-list build, avg / p95 | 0.961 / 1.001 ms | 0.547 / 0.560 ms |
+| One signal update + partial layout + build, avg / p95 | 1.175 / 1.109 ms | 0.723 / 0.585 ms |
+| CPU rasterisation, one 1440 × 900 frame | 58.68 ms | 65.28 ms |
+| Steady frame allocations | 3 | 3 |
+| Update frame allocations | 1,237.5 | 1,152.0 |
+
+New incremental pipeline, same tree:
+
+| Metric | Value |
 |---|---:|
-| Build element tree, mount and first full layout | 79.00 ms |
-| First command-list paint | 1.93 ms |
-| Steady command-list build, average / p95 | 0.988 / 1.281 ms |
-| One signal update, partial layout and command-list build, average / p95 | 1.618 / 1.897 ms |
-| CPU rasterization, one 1440 × 900 frame | 57.48 ms |
-| Steady command-list allocations | 3 per frame |
-| Reactive-update allocations | 1,237.5 per frame |
+| `frame_into` (partial layout + cached paint) | 0.621 ms |
+| Idle `frame_into` (nothing dirty) | 69.9 µs, 0 allocations |
+| Damage per reactive frame | 1,244 px² in 1 rect (0.10 % of the window) |
+| Nodes served from the paint cache | 10,011 of 10,017 |
+| `Surface` full raster / damaged raster avg | 62.93 ms / 0.598 ms (2 of 345 tiles) |
+| `Surface` blit to the window buffer | 1.457 ms |
+| Virtual list (100,000 rows): nodes / commands / scroll + frame | 38 / 95 / 0.018 ms |
+| SVG export / HTML export of the full frame | 13.13 ms (1,477 KB) / 19.44 ms (3,927 KB) |
 
-The steady/update figures measure command generation and **exclude rasterization and display presentation**; they are not end-to-end FPS. The CPU-raster result is a single sample. The benchmark is illustrative, varies by workload and machine, and does not establish 60/120 FPS or zero allocations. Allocation counts use a per-thread counting allocator. The tree has 9,247 render commands and the tested update marks one dirty root.
+What the numbers mean:
+
+- **Steady and reactive builds are ~1.4–1.6× faster** and the p95 is much tighter (0.585 ms vs 1.109 ms) because clean subtrees are replayed from the paint cache and the record buffer is reused.
+- **The first paint is slower (6.03 ms vs 1.82 ms)** because it runs the full effect pipeline for the first time and fills the paint cache (it clones each cached subtree once). It is a one-off cost on the first frame after mount.
+- **The full CPU raster is ~11 % slower (65.28 ms vs 58.68 ms)** because the command stream now goes through the layer/state-stack pipeline (gradient, shadow, blur and clip bounds) even when a frame has no effects. The incremental `Surface` path replaces it for interactive frames: 0.6 ms per damaged frame instead of 65 ms.
+- **Allocation counts** include a per-thread counting allocator. Build allocations (426,584, 42.6 per node) include the one-time parsing of the embedded Roboto fonts; when the demo runs benchmarks after rendering screenshots in the same process the same build shows 154,177 allocations. Steady frames allocate 3 buffers; update frames allocate 1,152 (text payloads for the changed card plus damage vectors).
+- Command-only timings exclude pixel rendering and presentation and are not displayed FPS. Results vary by machine and workload.
 
 ## Current boundaries
 
-- No native window, GPU renderer, OS event loop, IME, clipboard, drag-and-drop, or OS accessibility bridge. The API currently accepts synthetic events.
-- The embedded Roboto fonts do not cover CJK or emoji; complex shaping, bidirectional text, font fallback and full international text support are not implemented. Text editing is append/backspace-oriented and lacks cursor selection and IME.
-- `Image` is a labeled placeholder, not an image decoder. Spinners are static; gradients and rounded clipping are not implemented.
-- HTML/SVG outputs are snapshots. The web viewer's counter is a separate JavaScript example. The login screen only demonstrates local validation; it does not authenticate.
-- The task demo stores added titles but does not add visible rows, filter the list, or update every KPI; those are examples rather than a complete task app.
-- Cantle bindings, `@noalloc`, `@hot`, live inspection, platform and GPU backends are future work. The benchmark shows heap allocations today; temporary regions and full no-allocation frame paths are not implemented.
+- **No native window backend yet.** `cantle-ui-core` and `cantle-ui-render` contain no OS windowing or GPU dependencies on purpose; they expose a persistent `Surface` framebuffer, `Ui::tick`, `frame_into`, `last_damage`, full pointer/keyboard/text/scroll/resize events and `ui.set_focus` so a winit + softbuffer (or WASM canvas) host can be added without touching the engine. The HTML export is a snapshot, not an interactive runtime.
+- **The paint cache is conservative.** A cached subtree must be static (no dynamic child) and emit at least 12 commands. A canvas closure that reads state the engine cannot track (a plain `Cell`, a file, the clock) will not repaint when that state changes unless the host calls `ui.invalidate_paint()`. Re-caching after a descendant change re-uses cached grandchildren, so a card whose child is cached repaints its own commands until the next full invalidation.
+- **Virtual list needs a bounded height.** `virtual_list` fills the height it is given; inside an unbounded column give it `.height(..)` or wrap it in a scroll container with a fixed size, otherwise it measures its full content height.
+- **Fonts.** The embedded Roboto fonts cover Latin, Greek and Cyrillic but not CJK, emoji, or symbols such as "→"; text is measured with a simple advance model (no shaping, BiDi or fallback). Text editing is append/backspace-oriented.
+- **CSS-like parser is a subset**: background/gradient, foreground, border, radius, clip-radius, shadow, padding, font-size, font-weight, opacity, transform, transform-origin, blur, backdrop-blur, backdrop-tint and transition. It has no selectors, inheritance or stylesheet model.
+- **Command merging removes nothing in the card benchmark** (0 of 9,247): every card has a radius or border, which the merger treats as incompatible. It helps flat, radius-less lists.
+- **The effects screen's glow buttons are interactive for hover/press feedback but have no action**; the analytics and kitchen-sink screens demonstrate controls, not a real reporting backend. The login screen only validates locally.
+- **Accessibility** is metadata (roles, names, values, focus, checked, disabled) plus hidden ARIA in the HTML export; there is no native UIA/NSAccessibility/AT-SPI bridge.
+- No Cantle language binding, `@noalloc`, hot reload, live inspector or GPU renderer yet.
 
-See [Architecture](docs/ARCHITECTURE.md) for ownership, dirty tracking, layout, event routing, renderer behavior and future integration notes.
+See [Architecture](docs/ARCHITECTURE.md) for ownership, the animation clock, damage tracking, the paint cache, the tiled surface, layout, event routing and renderer behaviour.
+
+## Tests
+
+`cargo test --workspace` runs 195 tests with zero warnings:
+
+| Crate | Tests |
+|---|---:|
+| `cantle-ui-core` | 63 unit, 23 engine, 29 extras (effects, animation, damage, cache, merging, 13 components, self-dismissing alerts, compact nodes) + 4 doc |
+| `cantle-ui-render` | 31 unit (raster, blur regression, SVG, HTML, fonts) + 1 doc |
+| `cantle-ui-demo` | 1 unit (web index) + 42 screen tests (all 21 screens × PNG/SVG/HTML, interactions, animation sequence, frame export, fuzz, benchmark smoke) |
+| `cantle-ui` | 1 doc |

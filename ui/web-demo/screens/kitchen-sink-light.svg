@@ -1,0 +1,246 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.078"/></filter><filter id="sh2" x="-80%" y="-80%" width="260%" height="260%" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="1.50" result="b0"/><feOffset in="b0" dx="0.00" dy="1.00" result="o0"/><feFlood flood-color="#0f172a" flood-opacity="0.035" result="f0"/><feComposite in="f0" in2="o0" operator="in" result="s0"/><feMerge><feMergeNode in="s0"/></feMerge></filter><linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="665.73" y1="584.17" x2="665.73" y2="624.17"><stop offset="0.0000" stop-color="#4f46e5" stop-opacity="0.322"/><stop offset="1.0000" stop-color="#4f46e5" stop-opacity="0.000"/></linearGradient><linearGradient id="g4" gradientUnits="userSpaceOnUse" x1="768.00" y1="203.17" x2="980.00" y2="203.17"><stop offset="0.0000" stop-color="#ffffff" stop-opacity="1.000"/><stop offset="1.0000" stop-color="#ffffff" stop-opacity="0.000"/></linearGradient><linearGradient id="g5" gradientUnits="userSpaceOnUse" x1="874.00" y1="136.17" x2="874.00" y2="270.17"><stop offset="0.0000" stop-color="#000000" stop-opacity="0.000"/><stop offset="1.0000" stop-color="#000000" stop-opacity="1.000"/></linearGradient><linearGradient id="g6" gradientUnits="userSpaceOnUse" x1="768.00" y1="286.17" x2="980.00" y2="286.17"><stop offset="0.0000" stop-color="#ff0000" stop-opacity="1.000"/><stop offset="0.1667" stop-color="#ffff00" stop-opacity="1.000"/><stop offset="0.3333" stop-color="#00ff00" stop-opacity="1.000"/><stop offset="0.5000" stop-color="#00ffff" stop-opacity="1.000"/><stop offset="0.6667" stop-color="#0000ff" stop-opacity="1.000"/><stop offset="0.8333" stop-color="#ff00ff" stop-opacity="1.000"/><stop offset="1.0000" stop-color="#ff0000" stop-opacity="1.000"/></linearGradient><clipPath id="cp7"><rect x="768.00" y="367.17" width="396.00" height="186.00"/></clipPath></defs>
+    <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#f3f4f7"/>
+    <rect x="22.00" y="31.59" width="36.00" height="36.00" rx="10.80" fill="#4f46e5" filter="url(#sh0)"/>
+    <text x="34.11" y="56.58" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="18.00" font-weight="700" fill="#ffffff" text-anchor="start"><tspan x="34.11" dy="0.00">C</tspan></text>
+    <text x="70.00" y="50.68" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="70.00" dy="0.00">Cantle Kitchen Sink</tspan></text>
+    <text x="70.00" y="73.75" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="70.00" dy="0.00">Thirteen extended components, every one keyboard accessible and themed from the same tokens</tspan></text>
+    <rect x="983.72" y="38.59" width="101.74" height="22.00" rx="11.00" fill="#eceefd"/>
+    <text x="1034.59" y="54.25" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="1034.59" dy="0.00">13 components</tspan></text>
+    <rect x="1097.46" y="31.59" width="80.54" height="36.00" rx="10.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1"/>
+    <line x1="1116.13" y1="52.92" x2="1122.79" y2="46.25" stroke="#12141a" stroke-width="1.33" stroke-linecap="round"/>
+    <polyline points="1116.79,46.25 1122.79,46.25 1122.79,52.25" fill="none" stroke="#12141a" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1133.46" y="54.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="1133.46" dy="0.00">Docs</tspan></text>
+    <rect x="22.00" y="89.17" width="352.00" height="216.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="36.00" y="120.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="36.00" dy="0.00">Inputs</tspan></text>
+    <text x="204.17" y="119.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="204.17" dy="0.00">Segmented · Rating · Number</tspan></text>
+    <text x="36.00" y="149.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="36.00" dy="0.00">Billing period</tspan></text>
+    <rect x="36.00" y="158.17" width="222.67" height="36.00" rx="10.00" fill="#f0f2f6"/>
+    <rect x="40.00" y="162.17" width="73.20" height="28.00" rx="6.00" fill="#000" filter="url(#sh2)"/>
+    <rect x="40.00" y="162.17" width="73.20" height="28.00" rx="6.00" fill="#ffffff"/>
+    <rect x="40.00" y="162.17" width="73.20" height="28.00" rx="6.00" fill="none" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="76.60" y="181.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="76.60" dy="0.00">Monthly</tspan></text>
+    <text x="152.86" y="181.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="152.86" dy="0.00">Quarterly</tspan></text>
+    <text x="223.60" y="181.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="223.60" dy="0.00">Yearly</tspan></text>
+    <text x="36.00" y="217.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="36.00" dy="0.00">Plan rating</tspan></text>
+    <path d="M 49.00 229.17 L 51.72 236.43 L 59.46 236.77 L 53.39 241.60 L 55.47 249.07 L 49.00 244.79 L 42.53 249.07 L 44.61 241.60 L 38.54 236.77 L 46.28 236.43 Z" fill="#f5a623"/>
+    <path d="M 75.00 229.17 L 77.72 236.43 L 85.46 236.77 L 79.39 241.60 L 81.47 249.07 L 75.00 244.79 L 68.53 249.07 L 70.61 241.60 L 64.54 236.77 L 72.28 236.43 Z" fill="#f5a623"/>
+    <path d="M 101.00 229.17 L 103.72 236.43 L 111.46 236.77 L 105.39 241.60 L 107.47 249.07 L 101.00 244.79 L 94.53 249.07 L 96.61 241.60 L 90.54 236.77 L 98.28 236.43 Z" fill="#f5a623"/>
+    <path d="M 127.00 229.17 L 129.72 236.43 L 137.46 236.77 L 131.39 241.60 L 133.47 249.07 L 127.00 244.79 L 120.53 249.07 L 122.61 241.60 L 116.54 236.77 L 124.28 236.43 Z" fill="#f5a623"/>
+    <path d="M 153.00 229.17 L 155.72 236.43 L 163.46 236.77 L 157.39 241.60 L 159.47 249.07 L 153.00 244.79 L 146.53 249.07 L 148.61 241.60 L 142.54 236.77 L 150.28 236.43 Z" fill="#f0f2f6" stroke="#c9ced9" stroke-width="1.20" stroke-linecap="butt" stroke-linejoin="round"/>
+    <text x="205.00" y="217.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="205.00" dy="0.00">Seats</tspan></text>
+    <rect x="296.00" y="234.17" width="1.00" height="22.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="328.00" y="234.17" width="1.00" height="22.00" rx="0.00" fill="#e1e4eb"/>
+    <line x1="307.92" y1="245.17" x2="316.08" y2="245.17" stroke="#5b6272" stroke-width="1.17" stroke-linecap="round"/>
+    <line x1="344.00" y1="241.09" x2="344.00" y2="249.25" stroke="#5b6272" stroke-width="1.17" stroke-linecap="round"/>
+    <line x1="339.92" y1="245.17" x2="348.08" y2="245.17" stroke="#5b6272" stroke-width="1.17" stroke-linecap="round"/>
+    <text x="217.00" y="250.61" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="217.00" dy="0.00">12</tspan></text>
+    <text x="36.00" y="287.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="36.00" dy="0.00">12 seats</tspan></text>
+    <rect x="22.00" y="317.17" width="352.00" height="127.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="36.00" y="348.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="36.00" dy="0.00">Chips</tspan></text>
+    <text x="274.24" y="347.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="274.24" dy="0.00">Toggle · remove</tspan></text>
+    <rect x="36.00" y="364.17" width="64.56" height="28.00" rx="14.00" fill="#eceefd" stroke="rgba(79,70,229,0.502)" stroke-width="1"/>
+    <text x="47.00" y="383.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#4f46e5" text-anchor="start"><tspan x="47.00" dy="0.00">Design</tspan></text>
+    <rect x="108.56" y="364.17" width="92.29" height="28.00" rx="14.00" fill="#e3f5ea" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="119.56" y="383.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#158a4a" text-anchor="start"><tspan x="119.56" dy="0.00">Engineering</tspan></text>
+    <rect x="208.85" y="364.17" width="78.31" height="28.00" rx="14.00" fill="#eceefd" stroke="rgba(79,70,229,0.502)" stroke-width="1"/>
+    <text x="219.85" y="383.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#4f46e5" text-anchor="start"><tspan x="219.85" dy="0.00">Research</tspan></text>
+    <rect x="295.15" y="364.17" width="48.12" height="28.00" rx="14.00" fill="#f0f2f6" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="306.15" y="383.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="306.15" dy="0.00">Ops</tspan></text>
+    <rect x="36.00" y="402.17" width="71.88" height="28.00" rx="14.00" fill="#f0f2f6" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="47.00" y="421.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="47.00" dy="0.00">v2.4</tspan></text>
+    <line x1="90.88" y1="413.17" x2="96.88" y2="419.17" stroke="rgba(91,98,114,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <line x1="96.88" y1="413.17" x2="90.88" y2="419.17" stroke="rgba(91,98,114,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <rect x="115.88" y="402.17" width="72.66" height="28.00" rx="14.00" fill="#eceefd" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="126.88" y="421.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#4f46e5" text-anchor="start"><tspan x="126.88" dy="0.00">beta</tspan></text>
+    <line x1="171.55" y1="413.17" x2="177.55" y2="419.17" stroke="rgba(79,70,229,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <line x1="177.55" y1="413.17" x2="171.55" y2="419.17" stroke="rgba(79,70,229,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <rect x="196.55" y="402.17" width="82.31" height="28.00" rx="14.00" fill="#e3f5ea" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="207.55" y="421.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.50" font-weight="500" fill="#158a4a" text-anchor="start"><tspan x="207.55" dy="0.00">stable</tspan></text>
+    <line x1="261.86" y1="413.17" x2="267.86" y2="419.17" stroke="rgba(21,138,74,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <line x1="267.86" y1="413.17" x2="261.86" y2="419.17" stroke="rgba(21,138,74,0.851)" stroke-width="1.10" stroke-linecap="round"/>
+    <rect x="22.00" y="456.17" width="352.00" height="209.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="36.00" y="487.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="36.00" dy="0.00">Alerts</tspan></text>
+    <text x="282.28" y="486.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="282.28" dy="0.00">Tone · dismiss</tspan></text>
+    <circle cx="61.00" cy="526.17" r="11.00" fill="rgba(21,138,74,0.161)"/>
+    <polyline points="56.92,526.46 59.83,529.38 65.08,523.25" fill="none" stroke="#158a4a" stroke-width="1.17" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="80.00" y="532.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="80.00" dy="0.00">Deployment ready</tspan></text>
+    <text x="80.00" y="553.72" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="80.00" dy="0.00">The preview build passed all 232 checks</tspan><tspan x="80.00" dy="19.00">in 41 seconds.</tspan></text>
+    <line x1="333.50" y1="520.67" x2="340.50" y2="527.67" stroke="#5b6272" stroke-width="1.17" stroke-linecap="round"/>
+    <line x1="340.50" y1="520.67" x2="333.50" y2="527.67" stroke="#5b6272" stroke-width="1.17" stroke-linecap="round"/>
+    <circle cx="61.00" cy="626.17" r="11.00" fill="rgba(79,70,229,0.161)"/>
+    <polyline points="57.50,629.09 58.38,627.63 58.38,625.00 59.54,622.96 61.00,622.38 62.46,622.96 63.62,625.00 63.62,627.63 64.50,629.09 57.50,629.09" fill="none" stroke="#4f46e5" stroke-width="1.17" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="59.83" y1="630.84" x2="62.17" y2="630.84" stroke="#4f46e5" stroke-width="1.17" stroke-linecap="round"/>
+    <text x="80.00" y="632.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="80.00" dy="0.00">Review requested</tspan></text>
+    <rect x="388.00" y="89.17" width="352.00" height="218.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="402.00" y="120.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="402.00" dy="0.00">Collapsible</tspan></text>
+    <text x="653.62" y="119.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="653.62" dy="0.00">Open · closed</tspan></text>
+    <text x="416.00" y="156.61" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.00" font-weight="500" fill="#242830" text-anchor="start"><tspan x="416.00" dy="0.00">Rendering pipeline</tspan></text>
+    <text x="416.00" y="175.14" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.50" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="416.00" dy="0.00">How commands become pixels</tspan></text>
+    <polyline points="700.00,160.17 704.00,156.17 708.00,160.17" fill="none" stroke="#5b6272" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="402.00" y="179.17" width="324.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <text x="406.00" y="193.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="406.00" dy="0.00">Layout, paint, damage merge, CPU rasterizer.</tspan></text>
+    <text x="406.00" y="214.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="406.00" dy="0.00">Static subtrees are cached as display-list slices.</tspan></text>
+    <rect x="402.00" y="238.17" width="324.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <text x="416.00" y="269.61" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.00" font-weight="500" fill="#242830" text-anchor="start"><tspan x="416.00" dy="0.00">Advanced options</tspan></text>
+    <text x="416.00" y="288.14" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.50" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="416.00" dy="0.00">Hidden until expanded</tspan></text>
+    <polyline points="700.00,269.17 704.00,273.17 708.00,269.17" fill="none" stroke="#5b6272" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="402.00" y="292.17" width="324.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="388.00" y="319.17" width="352.00" height="193.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="402.00" y="350.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="402.00" dy="0.00">Navigation</tspan></text>
+    <text x="594.35" y="349.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="594.35" dy="0.00">Breadcrumb · Pagination</tspan></text>
+    <text x="402.00" y="384.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="402.00" dy="0.00">Workspace</tspan></text>
+    <polyline points="478.04,376.17 481.04,379.17 478.04,382.17" fill="none" stroke="#8a91a2" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="489.54" y="384.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="489.54" dy="0.00">Projects</tspan></text>
+    <polyline points="548.25,376.17 551.25,379.17 548.25,382.17" fill="none" stroke="#8a91a2" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="559.75" y="384.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="559.75" dy="0.00">Cantle UI</tspan></text>
+    <polyline points="623.03,376.17 626.03,379.17 623.03,382.17" fill="none" stroke="#8a91a2" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="634.53" y="384.41" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="634.53" dy="0.00">Components</tspan></text>
+    <polyline points="419.00,414.17 415.00,418.17 419.00,422.17" fill="none" stroke="#5b6272" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="448.00" y="423.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="448.00" dy="0.00">1</tspan></text>
+    <text x="480.00" y="423.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="480.00" dy="0.00">2</tspan></text>
+    <rect x="498.00" y="404.17" width="28.00" height="28.00" rx="6.00" fill="#4f46e5"/>
+    <text x="512.00" y="423.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#ffffff" text-anchor="middle"><tspan x="512.00" dy="0.00">3</tspan></text>
+    <text x="544.00" y="423.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="544.00" dy="0.00">4</tspan></text>
+    <text x="576.00" y="423.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="576.00" dy="0.00">5</tspan></text>
+    <polyline points="605.00,414.17 609.00,418.17 605.00,422.17" fill="none" stroke="#5b6272" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="664.69" y="422.44" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="700" fill="#4f46e5" text-anchor="start"><tspan x="664.69" dy="0.00">STEP 2 OF 4</tspan></text>
+    <rect x="458.50" y="462.67" width="49.00" height="3.00" rx="1.50" fill="#4f46e5"/>
+    <rect x="539.50" y="462.67" width="49.00" height="3.00" rx="1.50" fill="#e1e4eb"/>
+    <rect x="620.50" y="462.67" width="49.00" height="3.00" rx="1.50" fill="#e1e4eb"/>
+    <circle cx="442.50" cy="464.17" r="12.00" fill="#4f46e5"/>
+    <polyline points="438.42,464.46 441.33,467.38 446.58,461.25" fill="none" stroke="#ffffff" stroke-width="1.17" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="442.50" y="499.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="442.50" dy="0.00">Draft</tspan></text>
+    <circle cx="523.50" cy="464.17" r="15.00" fill="none" stroke="#eceefd" stroke-width="4"/>
+    <circle cx="523.50" cy="464.17" r="12.00" fill="#4f46e5"/>
+    <text x="523.50" y="468.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#ffffff" text-anchor="middle"><tspan x="523.50" dy="0.00">2</tspan></text>
+    <text x="523.50" y="499.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="523.50" dy="0.00">Review</tspan></text>
+    <circle cx="604.50" cy="464.17" r="15.00" fill="none" stroke="#c9ced9" stroke-width="1.5"/>
+    <circle cx="604.50" cy="464.17" r="12.00" fill="#f0f2f6"/>
+    <text x="604.50" y="468.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="604.50" dy="0.00">3</tspan></text>
+    <text x="604.50" y="499.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="604.50" dy="0.00">Build</tspan></text>
+    <circle cx="685.50" cy="464.17" r="15.00" fill="none" stroke="#c9ced9" stroke-width="1.5"/>
+    <circle cx="685.50" cy="464.17" r="12.00" fill="#f0f2f6"/>
+    <text x="685.50" y="468.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="685.50" dy="0.00">4</tspan></text>
+    <text x="685.50" y="499.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="685.50" dy="0.00">Ship</tspan></text>
+    <rect x="388.00" y="524.17" width="352.00" height="125.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="402.00" y="555.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="402.00" dy="0.00">Progress</tspan></text>
+    <text x="637.76" y="554.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="637.76" dy="0.00">Rings · Sparkline</tspan></text>
+    <circle cx="426.91" cy="604.17" r="21.41" fill="none" stroke="#f0f2f6" stroke-width="7"/>
+    <polyline points="426.91,582.76 428.02,582.79 429.13,582.88 430.24,583.02 431.33,583.22 432.41,583.48 433.48,583.79 434.53,584.16 435.56,584.59 436.57,585.06 437.55,585.59 438.50,586.17 439.42,586.79 440.31,587.47 441.16,588.19 441.97,588.95 442.74,589.75 443.47,590.59 444.15,591.47 444.79,592.39 445.38,593.33 445.91,594.31 446.40,595.31 446.83,596.33 447.22,597.38 447.54,598.44 447.81,599.52 448.02,600.62 448.18,601.72 448.28,602.83 448.32,603.94 448.30,605.05 448.23,606.16 448.10,607.27 447.91,608.36 447.66,609.45 447.36,610.52 447.00,611.58 446.59,612.61 446.12,613.62 445.61,614.61 445.04,615.56 444.42,616.49 443.76,617.39 443.05,618.24 442.29,619.06 441.50,619.84 440.67,620.58 439.79,621.27 438.89,621.92 437.95,622.52 436.98,623.07 435.98,623.56 434.96,624.01 433.92,624.40 432.86,624.74 431.78,625.02 430.69,625.24 429.59,625.41 428.49,625.52 427.37,625.58 426.26,625.57 425.15,625.51 424.04,625.39 422.94,625.21 421.86,624.98 420.78,624.69 419.72,624.34 418.69,623.94 417.67,623.48 416.68,622.98 415.71,622.42 414.78,621.81 413.88,621.16 413.01,620.46 412.19,619.71 411.40,618.93 410.65,618.10 409.95,617.24 409.29,616.34 408.69,615.41 408.13,614.44 407.62,613.45 407.16,612.44 406.76,611.40 406.41,610.34 406.12,609.27 405.88,608.18" fill="none" stroke="#4f46e5" stroke-width="7.00" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="426.91" y="609.20" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.95" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="426.91" dy="0.00">72%</tspan></text>
+    <circle cx="494.73" cy="604.17" r="21.41" fill="none" stroke="#f0f2f6" stroke-width="7"/>
+    <polyline points="494.73,582.76 495.84,582.79 496.95,582.88 498.06,583.02 499.15,583.22 500.24,583.48 501.30,583.79 502.35,584.16 503.38,584.59 504.39,585.06 505.37,585.59 506.32,586.17 507.24,586.79 508.13,587.47 508.98,588.19 509.79,588.95 510.56,589.75 511.29,590.59 511.97,591.47 512.61,592.39 513.20,593.33 513.73,594.31 514.22,595.31 514.66,596.33 515.04,597.38 515.36,598.44 515.63,599.52 515.85,600.62 516.00,601.72 516.10,602.83 516.14,603.94 516.12,605.05 516.05,606.16 515.92,607.27 515.73,608.36 515.48,609.45 515.18,610.52 514.82,611.58 514.41,612.61 513.94,613.62 513.43,614.61 512.86,615.56 512.24,616.49 511.58,617.39 510.87,618.24 510.12,619.06 509.32,619.84 508.49,620.58 507.62,621.27 506.71,621.92 505.77,622.52 504.80,623.07 503.81,623.56 502.79,624.01 501.74,624.40 500.68,624.74 499.61,625.02 498.52,625.24 497.42,625.41" fill="none" stroke="#158a4a" stroke-width="7.00" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="494.73" y="609.20" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.95" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="494.73" dy="0.00">48%</tspan></text>
+    <circle cx="562.55" cy="604.17" r="21.41" fill="none" stroke="#f0f2f6" stroke-width="7"/>
+    <polyline points="562.55,582.76 563.67,582.79 564.78,582.88 565.88,583.02 566.97,583.22 568.06,583.48 569.12,583.79 570.17,584.16 571.20,584.58 572.21,585.06 573.19,585.59 574.14,586.17 575.06,586.79 575.95,587.47 576.80,588.18 577.61,588.95 578.38,589.75 579.11,590.59 579.79,591.47 580.43,592.38 581.01,593.32 581.55,594.30 582.04,595.30 582.47,596.32 582.85,597.37 583.18,598.43 583.45,599.51 583.67,600.60 583.82,601.71 583.92,602.81 583.96,603.93 583.95,605.04 583.87,606.15 583.74,607.25 583.55,608.35 583.31,609.44 583.01,610.51 582.65,611.56 582.24,612.60 581.77,613.61 581.26,614.59 580.69,615.55 580.07,616.48 579.41,617.37 578.70,618.23 577.95,619.05 577.16,619.83 576.32,620.57 575.45,621.26 574.55,621.91 573.61,622.51 572.64,623.06 571.65,623.55 570.63,624.00 569.59,624.39 568.53,624.73 567.45,625.01 566.36,625.24 565.26,625.41 564.15,625.52 563.04,625.58 561.93,625.57 560.82,625.51 559.71,625.39 558.61,625.22 557.53,624.98 556.45,624.69 555.39,624.35 554.35,623.95 553.34,623.50 552.35,622.99 551.38,622.44 550.45,621.83 549.55,621.18 548.68,620.48 547.85,619.74 547.06,618.95 546.32,618.13 545.61,617.26 544.96,616.37 544.35,615.44 543.79,614.47 543.28,613.49 542.82,612.47 542.41,611.43 542.06,610.38 541.77,609.31 541.53,608.22 541.35,607.12 541.22,606.02 541.16,604.90 541.15,603.79 541.19,602.68 541.30,601.57 541.46,600.47 541.69,599.38 541.96,598.30 542.30,597.24 542.68,596.20 543.12,595.18 543.62,594.18 544.16,593.21 544.76,592.27 545.40,591.36 546.09,590.49 546.82,589.65 547.60,588.85 548.41,588.09 549.27,587.38 550.16,586.71 551.08,586.09" fill="none" stroke="#b45d09" stroke-width="7.00" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="562.55" y="609.20" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.95" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="562.55" dy="0.00">91%</tspan></text>
+    <path d="M 608.46 624.17 L 618.88 616.39 L 629.29 619.73 L 639.70 609.73 L 650.11 611.95 L 660.53 603.06 L 670.94 606.39 L 681.35 596.39 L 691.76 599.73 L 702.18 590.84 L 712.59 593.06 L 723.00 584.17 L 723.00 624.17 L 608.46 624.17 Z" fill="url(#g3)"/>
+    <path d="M 608.46 624.17 L 618.88 616.39 L 629.29 619.73 L 639.70 609.73 L 650.11 611.95 L 660.53 603.06 L 670.94 606.39 L 681.35 596.39 L 691.76 599.73 L 702.18 590.84 L 712.59 593.06 L 723.00 584.17" fill="none" stroke="#4f46e5" stroke-width="2.00" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="723.00" cy="584.17" r="3.00" fill="#4f46e5" stroke="#ffffff" stroke-width="1.5"/>
+    <rect x="754.00" y="89.17" width="424.00" height="219.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="768.00" y="120.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="768.00" dy="0.00">Color picker</tspan></text>
+    <text x="1098.64" y="119.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="1098.64" dy="0.00">HSV + alpha</tspan></text>
+    <rect x="768.00" y="136.17" width="212.00" height="134.00" rx="6.00" fill="#0e00ff"/>
+    <rect x="768.00" y="136.17" width="212.00" height="134.00" rx="6.00" fill="url(#g4)"/>
+    <rect x="768.00" y="136.17" width="212.00" height="134.00" rx="6.00" fill="url(#g5)"/>
+    <circle cx="915.20" cy="149.83" r="7.00" fill="none" stroke="#ffffff" stroke-width="3"/>
+    <circle cx="915.20" cy="149.83" r="8.50" fill="none" stroke="rgba(0,0,0,0.549)" stroke-width="1"/>
+    <rect x="768.00" y="278.17" width="212.00" height="16.00" rx="8.00" fill="url(#g6)" stroke="#e1e4eb" stroke-width="1.00"/>
+    <circle cx="911.33" cy="286.17" r="9.50" fill="none" stroke="#ffffff" stroke-width="2.5"/>
+    <circle cx="911.33" cy="286.17" r="11.00" fill="none" stroke="rgba(0,0,0,0.431)" stroke-width="1"/>
+    <rect x="994.00" y="170.67" width="64.00" height="64.00" rx="14.00" fill="#4f46e5" stroke="#e1e4eb" stroke-width="1"/>
+    <text x="994.00" y="255.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="994.00" dy="0.00">#4F46E5 · alpha 255</tspan></text>
+    <rect x="754.00" y="320.17" width="424.00" height="247.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="768.00" y="351.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="768.00" dy="0.00">Virtual list</tspan></text>
+    <text x="1083.25" y="350.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="1083.25" dy="0.00">40 rows · 30 px</tspan></text>
+    <g clip-path="url(#cp7)">
+    <text x="782.00" y="387.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #01 · Button</tspan></text>
+    <rect x="780.00" y="396.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <rect x="768.00" y="397.17" width="388.00" height="30.00" rx="0.00" fill="rgba(240,242,246,0.349)"/>
+    <text x="782.00" y="417.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #02 · Card</tspan></text>
+    <rect x="780.00" y="426.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <text x="782.00" y="447.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #03 · Dialog</tspan></text>
+    <rect x="780.00" y="456.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <rect x="768.00" y="457.17" width="388.00" height="30.00" rx="0.00" fill="rgba(240,242,246,0.349)"/>
+    <text x="782.00" y="477.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #04 · Toast</tspan></text>
+    <rect x="780.00" y="486.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <text x="782.00" y="507.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #05 · Table</tspan></text>
+    <rect x="780.00" y="516.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <rect x="768.00" y="517.17" width="388.00" height="30.00" rx="0.00" fill="rgba(240,242,246,0.349)"/>
+    <text x="782.00" y="537.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #06 · Button</tspan></text>
+    <rect x="780.00" y="546.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    <text x="782.00" y="567.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="500" fill="#2c2f39" text-anchor="start"><tspan x="782.00" dy="0.00">Component #07 · Card</tspan></text>
+    <rect x="780.00" y="576.17" width="376.00" height="1.00" rx="0.00" fill="rgba(225,228,235,0.549)"/>
+    </g>
+    <rect x="1156.00" y="371.17" width="4.00" height="178.00" rx="2.00" fill="#f0f2f6"/>
+    <rect x="1156.00" y="371.17" width="4.00" height="27.59" rx="2.00" fill="#c9ced9"/>
+    <rect x="22.00" y="668.64" width="1156.00" height="109.36" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh1)"/>
+    <text x="36.00" y="700.11" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="36.00" dy="0.00">Theme tokens</tspan></text>
+    <text x="712.88" y="698.55" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="712.88" dy="0.00">Palette ramps from one seed · radius 6/10/14/20 · density Comfortable · motion 1.0x</tspan></text>
+    <text x="36.00" y="724.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="10.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="36.00" dy="0.00">Primary</tspan></text>
+    <rect x="36.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f1f1fb"/>
+    <rect x="54.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#e4e3f8"/>
+    <rect x="73.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#c2bef8"/>
+    <rect x="92.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#9a95f4"/>
+    <rect x="111.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#6e66ef"/>
+    <rect x="130.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#473deb"/>
+    <rect x="148.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#2317e3"/>
+    <rect x="167.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#1d13be"/>
+    <rect x="186.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#171099"/>
+    <rect x="205.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#1a156a"/>
+    <rect x="224.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#100d40"/>
+    <text x="36.00" y="761.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="9.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="36.00" dy="0.00">50  300  500  700  950</tspan></text>
+    <text x="256.80" y="724.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="10.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="256.80" dy="0.00">Secondary</tspan></text>
+    <rect x="256.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fbf6f1"/>
+    <rect x="275.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f8eee3"/>
+    <rect x="294.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f8ddbe"/>
+    <rect x="313.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f4c695"/>
+    <rect x="332.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#efae66"/>
+    <rect x="350.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#eb983d"/>
+    <rect x="369.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#e38117"/>
+    <rect x="388.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#be6c13"/>
+    <rect x="407.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#995710"/>
+    <rect x="426.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#6a4215"/>
+    <rect x="444.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#40270d"/>
+    <text x="256.80" y="761.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="9.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="256.80" dy="0.00">50  300  500  700  950</tspan></text>
+    <text x="477.60" y="724.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="10.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="477.60" dy="0.00">Success</tspan></text>
+    <rect x="477.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f1fbf5"/>
+    <rect x="496.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#e3f8ea"/>
+    <rect x="515.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#bef9d4"/>
+    <rect x="534.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#94f5b8"/>
+    <rect x="552.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#66f099"/>
+    <rect x="571.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#15da5e"/>
+    <rect x="590.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#16e462"/>
+    <rect x="609.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#12bf52"/>
+    <rect x="628.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#0f9942"/>
+    <rect x="646.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#156b34"/>
+    <rect x="665.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#0c401f"/>
+    <text x="477.60" y="761.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="9.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="477.60" dy="0.00">50  300  500  700  950</tspan></text>
+    <text x="698.40" y="724.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="10.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="698.40" dy="0.00">Warning</tspan></text>
+    <rect x="698.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fcf7f0"/>
+    <rect x="717.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f9eee1"/>
+    <rect x="736.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fddeb9"/>
+    <rect x="754.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fcc88d"/>
+    <rect x="773.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fbb15b"/>
+    <rect x="792.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f98a09"/>
+    <rect x="811.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f48506"/>
+    <rect x="830.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#cc7005"/>
+    <rect x="848.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#a45a04"/>
+    <rect x="867.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#71430e"/>
+    <rect x="886.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#442808"/>
+    <text x="698.40" y="761.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="9.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="698.40" dy="0.00">50  300  500  700  950</tspan></text>
+    <text x="919.20" y="724.22" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="10.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="919.20" dy="0.00">Danger</tspan></text>
+    <rect x="919.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#fbf1f1"/>
+    <rect x="938.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f7e3e3"/>
+    <rect x="956.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f7bfbf"/>
+    <rect x="975.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#f29797"/>
+    <rect x="994.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#ec6969"/>
+    <rect x="1013.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#e52e2e"/>
+    <rect x="1032.00" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#de1b1b"/>
+    <rect x="1050.80" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#ba1717"/>
+    <rect x="1069.60" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#961313"/>
+    <rect x="1088.40" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#691717"/>
+    <rect x="1107.20" y="729.14" width="16.80" height="20.00" rx="5.00" fill="#3f0e0e"/>
+    <text x="919.20" y="761.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="9.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="919.20" dy="0.00">50  300  500  700  950</tspan></text>
+</svg>

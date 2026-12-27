@@ -15,11 +15,12 @@
 pub mod font;
 pub mod html;
 pub mod raster;
+pub mod raster_fx;
 pub mod svg;
 
-pub use font::{with_fonts, FontdueMeasure, Fonts, Glyph};
+pub use font::{with_fonts, FontdueMeasure, Fonts, Glyph, GlyphRun, TextLayout};
 pub use html::{a11y_html, base64_encode, render_html, HtmlOptions};
-pub use raster::{encode_png, render, save_png, Canvas};
+pub use raster::{encode_png, render, save_png, Canvas, RasterStats, Surface, TILE};
 pub use svg::{render_svg, xml_escape};
 
 /// Rasterize `commands` at `scale` and write an RGBA PNG to `path`.

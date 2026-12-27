@@ -4,5 +4,6 @@
 //! binary share the same screen registry.
 
 pub mod bench;
+pub mod frames;
 pub mod screens;
 pub mod web;

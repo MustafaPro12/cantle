@@ -28,13 +28,17 @@
 //! ```
 
 pub mod a11y;
+pub mod animation;
 pub mod app;
 pub mod arena;
+pub mod components;
+pub mod css;
 pub mod event;
 pub mod layout;
 pub mod layout_engine;
 pub mod node;
 pub mod paint;
+pub mod paint_extras;
 pub mod render_cmd;
 pub mod signal;
 pub mod text;
@@ -42,16 +46,24 @@ pub mod theme;
 pub mod widget;
 
 pub use a11y::{A11y, A11yNode, Role};
+pub use animation::{
+    cubic_bezier, Animated, Animatable, Easing, Keyframe, Keyframes, Stagger, Transition,
+};
 pub use app::{DiffStats, DirtySet, FrameStats, Ui};
 pub use arena::{Arena, Id};
+pub use components::*;
 pub use event::{Event, EventKind, Key, MouseButton};
 pub use layout::{Align, Direction, EdgeInsets, Justify, LayoutStyle, Position, Rect, Size};
-pub use render_cmd::{DrawCtx, RenderCommand, TextAlign};
+pub use render_cmd::{
+    BoxShadow, DrawCtx, Gradient, GradientKind, GradientStop, ImageData, ImageFit, LineCap, LineJoin,
+    Paint, PathData, PathSeg, RenderCommand, Stroke, TextAlign, Transform,
+};
 pub use signal::{
     batch, computed, effect, in_batch, signal, Computed, Effect, Signal, Subscription, Track,
 };
 pub use text::{HeuristicMeasure, TextMeasure};
 pub use theme::{
-    Border, Color, Shadow, Style, TextStyle, Theme, ThemeMode, Weight,
+    Border, Color, Density, Elevation, Palette, Ramp, Shadow, Style, TextStyle, Theme, ThemeMode,
+    Weight,
 };
 pub use widget::*;

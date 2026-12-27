@@ -1,13 +1,18 @@
 //! The `Ui` application object: arena + signals + dirty set + event loop.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
 use crate::a11y::{A11y, A11yNode, Role};
+use crate::animation::Easing;
+use crate::components::*;
 use crate::arena::{Arena, Id};
 use crate::event::{Event, EventKind, Key, MouseButton};
-use crate::layout::{Position, Rect, Size};
+use crate::layout::{EdgeInsets, Position, Rect, Size};
+use crate::signal::Signal;
+use crate::theme::{Color, Style, Weight};
 use crate::node::{default_a11y, Node};
 use crate::render_cmd::RenderCommand;
 use crate::signal::Subscription;
@@ -78,7 +83,49 @@ pub struct FrameStats {
     pub paint_ms: f32,
     /// Number of partial relayouts (dirty subtree roots) in the last frame.
     pub dirty_roots: usize,
+    /// Damage rectangles reported by the last frame.
+    pub damage_rects: usize,
+    /// Total damaged area (in pixels², clamped to the window) of the last frame.
+    pub damage_area: f32,
+    /// Nodes whose cached command list was reused without walking them.
+    pub cached_nodes: usize,
+    /// Style transitions running when the last frame was painted.
+    pub transitions: usize,
+    /// Merged commands removed by the command-merging pass in the last frame.
+    pub merged_commands: usize,
 }
+
+/// A time-based animation callback driven by [`Ui::tick`].
+pub(crate) struct Driver {
+    elapsed_ms: f32,
+    duration_ms: f32,
+    delay_ms: f32,
+    easing: Easing,
+    callback: Box<dyn FnMut(f32) -> bool>,
+}
+
+/// A running style transition for one node.
+struct NodeTransition {
+    from: Style,
+    to: Style,
+    elapsed_ms: f32,
+    duration_ms: f32,
+    delay_ms: f32,
+    easing: Easing,
+}
+
+/// Commands of a static subtree kept between frames, plus how many nodes the
+/// cached list covers (so cache hits can be reported as skipped nodes).
+pub(crate) struct CachedPaint {
+    pub(crate) cmds: Vec<RenderCommand>,
+    pub(crate) nodes: usize,
+}
+
+/// Minimum number of commands a static subtree must emit before its command
+/// list is worth caching.
+pub(crate) const PAINT_CACHE_MIN: usize = 12;
+/// Maximum number of damage rectangles before falling back to the full window.
+const MAX_DAMAGE_RECTS: usize = 16;
 
 enum HitResult {
     Hit(Id<Node>),
@@ -116,7 +163,32 @@ pub struct Ui {
     /// Last known pointer position.
     pub pointer: (f32, f32),
     /// True once a layout pass has run for the current tree.
-    laid_out: bool,
+    pub(crate) laid_out: bool,
+    /// Milliseconds of animation time driven by [`Ui::tick`].
+    clock_ms: f64,
+    /// Disable style transitions and animation drivers (accessibility).
+    reduced_motion: bool,
+    /// Running time-based animation callbacks.
+    drivers: Vec<Driver>,
+    /// Style transitions currently running, keyed by node.
+    transitions: HashMap<Id<Node>, NodeTransition>,
+    /// Cached command lists for static subtrees.
+    pub(crate) paint_cache: RefCell<HashMap<Id<Node>, CachedPaint>>,
+    /// Nodes touched this frame: their subtree cache entries are invalid.
+    /// Nodes whose own signal fired since the last frame: their content changed
+    /// even if their layout box did not, so they repaint (and damage) themselves.
+    signal_dirty: Rc<RefCell<Vec<Id<Node>>>>,
+    /// Nodes served from the paint cache in the current frame.
+    pub(crate) frame_cached: Cell<usize>,
+    /// Damage accumulated between frames (for example from freed nodes).
+    pending_damage: Vec<Rect>,
+    pub(crate) layout_damage: Vec<Rect>,
+    /// Force the next frame to report the whole window as damaged.
+    needs_full_damage: bool,
+    /// Damage rectangles reported by the last painted frame.
+    last_damage: Vec<Rect>,
+    /// Reused scratch buffer of per-node paint records (see `paint.rs`).
+    pub(crate) paint_records: Vec<crate::paint::PaintRecord>,
 }
 
 impl Ui {
@@ -140,24 +212,187 @@ impl Ui {
             focus_visible: false,
             pointer: (0.0, 0.0),
             laid_out: false,
+            clock_ms: 0.0,
+            reduced_motion: false,
+            drivers: Vec::new(),
+            transitions: HashMap::new(),
+            paint_cache: RefCell::new(HashMap::new()),
+            signal_dirty: Rc::new(RefCell::new(Vec::new())),
+            frame_cached: Cell::new(0),
+            pending_damage: Vec::new(),
+            layout_damage: Vec::new(),
+            needs_full_damage: true,
+            last_damage: Vec::new(),
+            paint_records: Vec::new(),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Animation clock
+    // -----------------------------------------------------------------------
+
+    /// Advance the animation clock by `dt_ms` milliseconds.
+    ///
+    /// Runs style transitions and the callbacks registered with
+    /// [`Ui::animate`] / [`Ui::tween`]. Returns `true` when anything changed,
+    /// i.e. another frame should be painted. Call it once per host frame with
+    /// the elapsed wall-clock time.
+    pub fn tick(&mut self, dt_ms: f32) -> bool {
+        let dt = if dt_ms.is_finite() && dt_ms > 0.0 { dt_ms } else { 0.0 };
+        self.clock_ms += dt as f64;
+        let mut changed = false;
+        if !self.drivers.is_empty() {
+            let mut drivers = std::mem::take(&mut self.drivers);
+            let mut keep = Vec::with_capacity(drivers.len());
+            for mut d in drivers.drain(..) {
+                d.elapsed_ms += dt;
+                let total = d.delay_ms + d.duration_ms;
+                let raw = if d.elapsed_ms <= d.delay_ms {
+                    0.0
+                } else if d.duration_ms <= 0.0 {
+                    1.0
+                } else {
+                    ((d.elapsed_ms - d.delay_ms) / d.duration_ms).clamp(0.0, 1.0)
+                };
+                let t = d.easing.ease(raw);
+                let again = (d.callback)(t);
+                changed = true;
+                if again && d.elapsed_ms < total {
+                    keep.push(d);
+                }
+            }
+            self.drivers = keep;
+        }
+        if !self.transitions.is_empty() {
+            let ids: Vec<Id<Node>> = self.transitions.keys().copied().collect();
+            let motion = self.theme.motion_scale.max(0.0);
+            for id in ids {
+                let (from, to, eased, finished, delay_ok) = match self.transitions.get_mut(&id) {
+                    Some(tr) => {
+                        tr.elapsed_ms += dt;
+                        let dur = (tr.duration_ms * motion).max(0.0);
+                        let raw = if tr.elapsed_ms <= tr.delay_ms {
+                            0.0
+                        } else if dur <= 0.0 {
+                            1.0
+                        } else {
+                            ((tr.elapsed_ms - tr.delay_ms) / dur).clamp(0.0, 1.0)
+                        };
+                        let eased = tr.easing.ease(raw);
+                        let finished = raw >= 1.0;
+                        (tr.from.clone(), tr.to.clone(), eased, finished, tr.elapsed_ms > tr.delay_ms)
+                    }
+                    None => continue,
+                };
+                if let Some(n) = self.arena.get_mut(id) {
+                    if finished {
+                        n.anim_style = None;
+                    } else if delay_ok {
+                        n.anim_style = Some(Box::new(Style::interpolate(&from, &to, eased)));
+                    }
+                    n.paint_dirty = true;
+                }
+                if finished {
+                    self.transitions.remove(&id);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Register a time-based animation. `callback` receives the eased progress
+    /// in `0..=1` on every [`Ui::tick`] and returns `true` to keep running.
+    pub fn animate(&mut self, duration_ms: f32, delay_ms: f32, easing: Easing, callback: impl FnMut(f32) -> bool + 'static) {
+        self.drivers.push(Driver {
+            elapsed_ms: 0.0,
+            duration_ms: duration_ms.max(0.0),
+            delay_ms: delay_ms.max(0.0),
+            easing,
+            callback: Box::new(callback),
+        });
+    }
+
+    /// Animate a `Signal<f32>` from its current value (or `from`) to `to` over
+    /// `duration_ms`, writing each eased step back into the signal.
+    pub fn tween(&mut self, signal: Signal<f32>, from: f32, to: f32, duration_ms: f32, easing: Easing) {
+        self.animate(duration_ms, 0.0, easing, move |t| {
+            signal.set(from + (to - from) * t);
+            true
+        });
+    }
+
+    /// Milliseconds elapsed on the animation clock.
+    pub fn time_ms(&self) -> f64 {
+        self.clock_ms
+    }
+
+    /// True while a transition or animation driver is still running.
+    pub fn is_animating(&self) -> bool {
+        !self.drivers.is_empty() || !self.transitions.is_empty()
+    }
+
+    /// Number of style transitions currently running.
+    pub fn transition_count(&self) -> usize {
+        self.transitions.len()
+    }
+
+    /// Enable or disable reduced motion. Turning it on finishes every running
+    /// transition and animation immediately at its end state; new transitions
+    /// are skipped (styles jump straight to their target).
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if reduced {
+            let drivers = std::mem::take(&mut self.drivers);
+            for mut d in drivers {
+                (d.callback)(1.0);
+            }
+            let ids: Vec<Id<Node>> = self.transitions.keys().copied().collect();
+            for id in ids {
+                if let Some(n) = self.arena.get_mut(id) {
+                    n.anim_style = None;
+                    n.paint_dirty = true;
+                }
+            }
+            self.transitions.clear();
+        }
+    }
+
+    /// Whether reduced motion is enabled.
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Damage rectangles reported by the last painted frame. A host can pass
+    /// these straight to `Surface::render_damaged`.
+    pub fn last_damage(&self) -> &[Rect] {
+        &self.last_damage
     }
 
     /// Replace the text measurer (e.g. with the font-accurate one from
     /// `cantle-ui-render`). Marks the tree for full relayout.
     pub fn set_measure(&mut self, measure: Rc<dyn TextMeasure>) {
         self.measure = measure;
+        self.invalidate_all_caches();
         if let Some(root) = self.root {
             self.dirty.borrow_mut().mark(root);
         }
     }
 
+    /// Drop every cached command list and force a full-window damage report.
+    fn invalidate_all_caches(&mut self) {
+        self.paint_cache.borrow_mut().clear();
+        self.needs_full_damage = true;
+    }
+
     /// Replace the theme and request a full relayout + repaint.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.invalidate_all_caches();
         if let Some(root) = self.root {
             if let Some(n) = self.arena.get_mut(root) {
                 n.dirty = true;
+                n.paint_dirty = true;
             }
             self.relayout_all();
         }
@@ -167,6 +402,7 @@ impl Ui {
     pub fn resize(&mut self, width: f32, height: f32) {
         self.width = width;
         self.height = height;
+        self.invalidate_all_caches();
         if self.root.is_some() {
             self.relayout_all();
         }
@@ -185,6 +421,10 @@ impl Ui {
         self.hovered = None;
         self.pressed = None;
         self.overlays.clear();
+        self.transitions.clear();
+        self.drivers.clear();
+        self.paint_cache.borrow_mut().clear();
+        self.needs_full_damage = true;
         let root = self.build_node(&element, None);
         self.root = Some(root);
         self.laid_out = false;
@@ -211,7 +451,7 @@ impl Ui {
         stats
     }
 
-    fn merge_a11y(widget: &Widget, ov: &Option<A11y>) -> A11y {
+    fn merge_a11y(widget: &Widget, ov: Option<&A11y>) -> A11y {
         let mut a = default_a11y(widget);
         if let Some(ov) = ov {
             if !ov.label.is_empty() {
@@ -245,11 +485,16 @@ impl Ui {
 
     fn subscribe_tracks(&self, id: Id<Node>) -> Vec<Subscription> {
         let dirty = self.dirty.clone();
+        let signal_dirty = self.signal_dirty.clone();
         let mut subs = Vec::new();
         if let Some(node) = self.arena.get(id) {
             node.widget.tracks(&mut |t| {
                 let dirty = dirty.clone();
-                subs.push(t.subscribe_raw(Rc::new(move || dirty.borrow_mut().mark(id))));
+                let signal_dirty = signal_dirty.clone();
+                subs.push(t.subscribe_raw(Rc::new(move || {
+                    dirty.borrow_mut().mark(id);
+                    signal_dirty.borrow_mut().push(id);
+                })));
             });
         }
         subs
@@ -258,7 +503,8 @@ impl Ui {
     fn build_node(&mut self, el: &Element, parent: Option<Id<Node>>) -> Id<Node> {
         let mut node = Node::new(Id::from_raw(0, 0), el.widget.clone(), el.layout.clone(), el.style.clone());
         node.key = el.key.clone();
-        node.a11y = Self::merge_a11y(&el.widget, &el.a11y);
+        node.a11y = Self::merge_a11y(&el.widget, el.a11y.as_ref());
+        node.a11y_override = el.a11y.clone().map(Box::new);
         node.on_click = el.on_click.clone();
         node.parent = parent;
         node.dirty = true;
@@ -283,13 +529,20 @@ impl Ui {
 
     /// Free a node and its whole subtree (children first, then the node).
     pub fn free_subtree(&mut self, id: Id<Node>) {
-        let children = match self.arena.get(id) {
-            Some(n) => n.children.clone(),
+        let (children, bounds) = match self.arena.get(id) {
+            Some(n) => (n.children.clone(), self.effect_bounds(n)),
             None => return,
         };
+        // Whatever the subtree painted last frame is now stale: report its
+        // area as damage so the host clears it.
+        if bounds.w > 0.0 && bounds.h > 0.0 {
+            self.pending_damage.push(bounds);
+        }
         for c in children {
             self.free_subtree(c);
         }
+        self.paint_cache.borrow_mut().remove(&id);
+        self.transitions.remove(&id);
         if let Some(n) = self.arena.get_mut(id) {
             n.subs.clear();
             n.children.clear();
@@ -315,7 +568,7 @@ impl Ui {
                 n.widget.name() == el.widget.name(),
                 n.widget.clone(),
                 n.layout_style.clone(),
-                n.style.clone(),
+                (*n.style).clone(),
                 n.key.clone(),
                 n.a11y.clone(),
                 n.on_click.clone(),
@@ -329,7 +582,7 @@ impl Ui {
             stats.replaced += 1;
             return new_id;
         }
-        let new_a11y = Self::merge_a11y(&el.widget, &el.a11y);
+        let new_a11y = Self::merge_a11y(&el.widget, el.a11y.as_ref());
         let widget_changed = !old_widget.same_as(&el.widget);
         let a11y_changed = new_a11y != old_a11y;
         let key_changed = old_key != el.key;
@@ -346,6 +599,7 @@ impl Ui {
                 n.widget = el.widget.clone();
                 n.key = el.key.clone();
                 n.a11y = new_a11y;
+                n.a11y_override = el.a11y.clone().map(Box::new);
                 n.on_click = el.on_click.clone();
             }
             let subs = self.subscribe_tracks(id);
@@ -358,9 +612,43 @@ impl Ui {
             stats.kept += 1;
         }
         if layout_changed || style_changed {
+            let mut start: Option<(Style, crate::animation::Transition)> = None;
+            if style_changed {
+                if let Some(tr) = el.style.transition {
+                    if !self.reduced_motion && old_style.visually_differs(&el.style) {
+                        start = Some((old_style.clone(), tr));
+                    }
+                }
+            }
             if let Some(n) = self.arena.get_mut(id) {
                 n.layout_style = el.layout.clone();
-                n.style = el.style.clone();
+                n.style = Box::new(el.style.clone());
+            }
+            if let Some((old, tr)) = start {
+                let from = self
+                    .arena
+                    .get(id)
+                    .and_then(|n| n.anim_style.as_deref().cloned())
+                    .unwrap_or(old);
+                if let Some(n) = self.arena.get_mut(id) {
+                    n.anim_style = Some(Box::new(from.clone()));
+                }
+                self.transitions.insert(
+                    id,
+                    NodeTransition {
+                        from,
+                        to: el.style.clone(),
+                        elapsed_ms: 0.0,
+                        duration_ms: tr.duration_ms.max(0.0),
+                        delay_ms: tr.delay_ms.max(0.0),
+                        easing: tr.easing,
+                    },
+                );
+            } else {
+                self.transitions.remove(&id);
+                if let Some(n) = self.arena.get_mut(id) {
+                    n.anim_style = None;
+                }
             }
             mark_dirty = true;
         }
@@ -445,6 +733,22 @@ impl Ui {
         }
     }
 
+    /// Number of subtrees currently kept in the paint cache.
+    pub fn cached_subtrees(&self) -> usize {
+        self.paint_cache.borrow().len()
+    }
+    /// Mark every node for repaint on the next frame.
+    ///
+    /// Hosts need this when an immediate-mode `Canvas` closure reads state
+    /// the engine cannot track (for example a signal captured by the
+    /// closure): the canvas has no declarative binding, so the host asks for
+    /// a repaint after changing that state. Cached subtrees are dropped for
+    /// the frame and the damage rectangles cover the whole window.
+    pub fn invalidate_paint(&mut self) {
+        for (_, n) in self.arena.iter_mut() {
+            n.paint_dirty = true;
+        }
+    }
     /// Number of live nodes.
     pub fn node_count(&self) -> usize {
         self.arena.len()
@@ -623,8 +927,18 @@ impl Ui {
             checked: a.checked,
             level: a.level,
             focused: n.state.focused,
-            children: n.children.iter().map(|c| self.a11y_of(*c)).collect(),
+            children: n
+                .children
+                .iter()
+                .filter(|c| !self.is_dismissed_alert(**c))
+                .map(|c| self.a11y_of(*c))
+                .collect(),
         }
+    }
+
+    /// A dismissible alert the user already closed is gone from the a11y tree.
+    fn is_dismissed_alert(&self, id: Id<Node>) -> bool {
+        matches!(self.arena.get(id).map(|n| &n.widget), Some(Widget::Alert(p)) if p.dismissed.get())
     }
 
     /// Indented text dump of the mounted tree (for debugging and tests).
@@ -755,24 +1069,289 @@ impl Ui {
         self.frame()
     }
 
+    /// Conservative painted bounds of a node (its rect expanded for shadows,
+    /// blur and transform), used for damage tracking.
+    fn effect_bounds(&self, n: &Node) -> Rect {
+        self.effect_bounds_for(n, n.rect)
+    }
+
+    /// Like [`Self::effect_bounds`] but for an arbitrary rect (used to damage
+    /// the previous position of a node that moved during layout).
+    pub(crate) fn effect_bounds_for(&self, n: &Node, rect: Rect) -> Rect {
+        let style = self.node_style(n);
+        let mut r = rect;
+        if let Some(list) = &style.shadows {
+            let mut pad = 0.0f32;
+            for s in list {
+                if !s.inset {
+                    pad = pad.max(s.blur * 1.5 + s.spread.abs() + s.x.abs().max(s.y.abs()));
+                }
+            }
+            if pad > 0.0 {
+                r = r.outset(EdgeInsets::all(pad + 1.0));
+            }
+        }
+        if let Some(s) = &style.shadow {
+            let pad = s.blur + s.y.abs().max(s.x.abs()) + 1.0;
+            r = r.outset(EdgeInsets::all(pad));
+        }
+        if let Some(b) = style.blur {
+            r = r.outset(EdgeInsets::all(b * 2.0 + 1.0));
+        }
+        if let Some(b) = style.backdrop_blur {
+            r = r.outset(EdgeInsets::all(b * 2.0 + 1.0));
+        }
+        if let Some(t) = Self::node_transform(rect, style) {
+            r = t.map_rect(r);
+        }
+        r
+    }
+
+    /// Merge overlapping damage rectangles and clamp them to the window.
+    fn coalesce_damage(rects: Vec<Rect>, w: f32, h: f32) -> Vec<Rect> {
+        let full = Rect::new(0.0, 0.0, w, h);
+        let mut out: Vec<Rect> = Vec::new();
+        for r in rects {
+            let r = r.intersect(full);
+            if r.w <= 0.0 || r.h <= 0.0 {
+                continue;
+            }
+            let mut merged = r;
+            let mut i = 0;
+            while i < out.len() {
+                let o = out[i];
+                let overlap = o.x < merged.right() && merged.x < o.right() && o.y < merged.bottom() && merged.y < o.bottom();
+                if overlap {
+                    let u = Rect::new(
+                        o.x.min(merged.x),
+                        o.y.min(merged.y),
+                        o.right().max(merged.right()) - o.x.min(merged.x),
+                        o.bottom().max(merged.bottom()) - o.y.min(merged.y),
+                    );
+                    // Only merge when the union is not much larger than the parts.
+                    if u.w * u.h <= (o.w * o.h + merged.w * merged.h) * 1.6 {
+                        merged = u;
+                        out.remove(i);
+                        i = 0;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            out.push(merged);
+        }
+        if out.len() > MAX_DAMAGE_RECTS {
+            return vec![full];
+        }
+        out
+    }
+
     /// Process pending dirty nodes and paint the current frame.
     pub fn frame(&mut self) -> Vec<RenderCommand> {
+        let mut out = Vec::with_capacity(self.stats.commands + 64);
+        self.frame_into(&mut out);
+        out
+    }
+
+    /// Incremental frame: relayout only what changed, repaint only what is
+    /// invalid (static subtrees come from the paint cache) and write the
+    /// display list into `out`.
+    ///
+    /// Returns `true` when `out` was rewritten. When nothing changed since the
+    /// previous frame, `out` is left untouched and `false` is returned so a
+    /// host can skip rasterization entirely.
+    pub fn frame_into(&mut self, out: &mut Vec<RenderCommand>) -> bool {
         let t0 = Instant::now();
         self.layout_gen = self.layout_gen.wrapping_add(1).max(1);
+
+        // 1. Collect every node that needs layout or paint work this frame.
+        //    A node whose own signal fired has new content, so it repaints
+        //    even when its box stays the same size.
+        let signalled: Vec<Id<Node>> = std::mem::take(&mut *self.signal_dirty.borrow_mut());
+        for id in signalled {
+            if let Some(n) = self.arena.get_mut(id) {
+                n.paint_dirty = true;
+            }
+        }
+        let mut dirty_ids: Vec<Id<Node>> = Vec::new();
+        for (id, n) in self.arena.iter() {
+            if n.dirty || n.paint_dirty || n.anim_style.is_some() {
+                dirty_ids.push(id);
+            }
+        }
+        if !self.laid_out {
+            self.needs_full_damage = true;
+        }
+        // Nothing changed and the host already holds the previous display
+        // list: skip layout, paint and rasterization entirely.
+        if dirty_ids.is_empty() && !self.needs_full_damage && self.laid_out && !out.is_empty() {
+            return false;
+        }
+
+        // 2. Old painted bounds of the changing nodes contribute to damage.
+        let mut damage: Vec<Rect> = self.pending_damage.drain(..).collect();
+        let mut force_full = self.needs_full_damage || self.root.is_none();
+        if !dirty_ids.is_empty() && !self.overlays.is_empty() {
+            // An overlay changed: its scrim covers the window.
+            force_full = true;
+        }
+        // Nodes that repaint themselves: their own content or style changed
+        // (signal-driven content, hover/press/focus, prop changes) or a
+        // transition is animating them. Nodes that only moved are reported by
+        // the layout pass, removed nodes by `pending_damage`, and pure layout
+        // containers do not damage their whole box.
+        let mut repainted: Vec<Id<Node>> = Vec::new();
+        for id in &dirty_ids {
+            if let Some(n) = self.arena.get(*id) {
+                if n.paint_dirty || n.anim_style.is_some() {
+                    repainted.push(*id);
+                    if !force_full {
+                        damage.push(self.effect_bounds(n));
+                    }
+                }
+            }
+        }
+        // 3. Layout: only dirty subtrees, unless nothing was laid out yet.
         if !self.laid_out {
             self.relayout_all();
+            self.layout_damage.clear();
         } else {
             self.process_dirty();
+            damage.append(&mut self.layout_damage);
         }
         let t_layout = Instant::now();
-        let cmds = self.paint_frame();
+        // 4. Invalidate cache entries for the changing nodes and their
+        //    ancestors, and clear the dirty flags before painting so cached
+        //    subtrees can be stored again on this frame.
+        {
+            let mut visited: HashSet<Id<Node>> = HashSet::new();
+            let mut cache = self.paint_cache.borrow_mut();
+            for id in &dirty_ids {
+                let mut cur = Some(*id);
+                while let Some(c) = cur {
+                    if !visited.insert(c) {
+                        break;
+                    }
+                    cache.remove(&c);
+                    cur = self.arena.get(c).and_then(|n| n.parent);
+                }
+            }
+        }
+        for id in &dirty_ids {
+            if let Some(n) = self.arena.get_mut(*id) {
+                n.dirty = false;
+                n.paint_dirty = false;
+                // Refresh dynamic accessibility values (slider position,
+                // selected tab, page number, ...) so screen readers always
+                // read the current state, not the state at build time.
+                n.a11y = Self::merge_a11y(&n.widget, n.a11y_override.as_deref());
+            }
+        }
+        // 5. New painted bounds of the changed nodes.
+        if !force_full {
+            for id in &repainted {
+                if let Some(n) = self.arena.get(*id) {
+                    damage.push(self.effect_bounds(n));
+                }
+            }
+        }
+        self.needs_full_damage = false;
+        self.last_damage = if force_full {
+            self.layout_damage.clear();
+            vec![Rect::new(0.0, 0.0, self.width, self.height)]
+        } else {
+            Self::coalesce_damage(damage, self.width, self.height)
+        };
+
+        // 6. Paint.
+        self.frame_cached.set(0);
+        out.clear();
+        self.paint_frame(out);
+        let merged = Self::merge_commands(out);
         let t_end = Instant::now();
+
+        let total_area: f32 = self.last_damage.iter().map(|r| r.w * r.h).sum();
         self.stats.frames += 1;
-        self.stats.commands = cmds.len();
+        self.stats.commands = out.len();
         self.stats.layout_ms = (t_layout - t0).as_secs_f32() * 1000.0;
         self.stats.paint_ms = (t_end - t_layout).as_secs_f32() * 1000.0;
         self.stats.frame_ms = (t_end - t0).as_secs_f32() * 1000.0;
-        cmds
+        self.stats.damage_rects = self.last_damage.len();
+        self.stats.damage_area = total_area;
+        self.stats.cached_nodes = self.frame_cached.get();
+        self.stats.transitions = self.transitions.len();
+        self.stats.merged_commands = merged;
+        true
+    }
+
+    /// Merge adjacent compatible commands and drop fully transparent fills.
+    /// Returns the number of commands removed.
+    ///
+    /// Works in place: commands are inspected by reference and only moved
+    /// (swapped) when the compacted write position differs from the read
+    /// position, so the pass performs no clones and no allocations.
+    pub fn merge_commands(cmds: &mut Vec<RenderCommand>) -> usize {
+        enum Action {
+            Keep,
+            Drop,
+            MergeX(f32),
+            MergeY(f32),
+        }
+        let before = cmds.len();
+        let mut write = 0usize;
+        for read in 0..before {
+            // Decide what to do with `cmds[read]`. The borrow ends with the
+            // match, before anything is mutated.
+            let action = match &cmds[read] {
+                RenderCommand::Rect { rect, color, radius, border, shadow } => {
+                    let plain = *radius <= 0.0 && border.is_none() && shadow.is_none();
+                    // Drop invisible fills.
+                    if color.a == 0 && plain {
+                        Action::Drop
+                    } else if plain && color.a >= 255 && write > 0 {
+                        // `write - 1` is always strictly before `read`.
+                        let mut act = Action::Keep;
+                        if let RenderCommand::Rect { rect: pr, color: pc, radius: pr_r, border: pb, shadow: ps } = &cmds[write - 1] {
+                            if *pr_r <= 0.0 && pb.is_none() && ps.is_none() && *pc == *color {
+                                let same_rows = (pr.y - rect.y).abs() < 1e-4 && (pr.h - rect.h).abs() < 1e-4;
+                                let same_cols = (pr.x - rect.x).abs() < 1e-4 && (pr.w - rect.w).abs() < 1e-4;
+                                if same_rows && (pr.x + pr.w - rect.x).abs() < 1e-4 {
+                                    act = Action::MergeX(rect.w);
+                                } else if same_cols && (pr.y + pr.h - rect.y).abs() < 1e-4 {
+                                    act = Action::MergeY(rect.h);
+                                }
+                            }
+                        }
+                        act
+                    } else {
+                        Action::Keep
+                    }
+                }
+                _ => Action::Keep,
+            };
+            match action {
+                Action::Drop => continue,
+                Action::MergeX(w) => {
+                    if let RenderCommand::Rect { rect: pr, .. } = &mut cmds[write - 1] {
+                        pr.w += w;
+                    }
+                    continue;
+                }
+                Action::MergeY(h) => {
+                    if let RenderCommand::Rect { rect: pr, .. } = &mut cmds[write - 1] {
+                        pr.h += h;
+                    }
+                    continue;
+                }
+                Action::Keep => {}
+            }
+            if write != read {
+                cmds.swap(write, read);
+            }
+            write += 1;
+        }
+        cmds.truncate(write);
+        before - write
     }
 
     /// Render commands without dispatching an event.
@@ -785,7 +1364,12 @@ impl Ui {
             EventKind::PointerMove { x, y } => {
                 self.pointer = (x, y);
                 if let Some(drag) = self.drag {
-                    self.slider_set_from_x(drag, x);
+                    let is_picker = self.arena.get(drag).map(|n| matches!(n.widget, Widget::ColorPicker(_))).unwrap_or(false);
+                    if is_picker {
+                        self.color_picker_set(drag, x, y);
+                    } else {
+                        self.slider_set_from_x(drag, x);
+                    }
                     return;
                 }
                 let target = self.interactive_at(x, y);
@@ -821,9 +1405,17 @@ impl Ui {
                                 } else {
                                     self.set_focus(None, false);
                                 }
-                                if self.arena.get(t).map(|n| matches!(n.widget, Widget::Slider(_))).unwrap_or(false) {
-                                    self.drag = Some(t);
-                                    self.slider_set_from_x(t, x);
+                                let widget_kind = self.arena.get(t).map(|n| n.widget.clone());
+                                match widget_kind {
+                                    Some(Widget::Slider(_)) => {
+                                        self.drag = Some(t);
+                                        self.slider_set_from_x(t, x);
+                                    }
+                                    Some(Widget::ColorPicker(_)) => {
+                                        self.drag = Some(t);
+                                        self.color_picker_set(t, x, y);
+                                    }
+                                    _ => {}
                                 }
                             }
                             None => self.set_focus(None, false),
@@ -963,19 +1555,58 @@ impl Ui {
         if !n.visible {
             return None;
         }
-        let clips = matches!(n.widget, Widget::Scroll(_) | Widget::List(_) | Widget::Table(_));
-        if clips && !n.rect.contains(x, y) {
+        // Map the pointer into the node's local space when the node (or an
+        // ancestor) is transformed; children share this local space.
+        let (lx, ly) = match Self::node_transform(n.rect, self.node_style(n)) {
+            Some(t) => match t.inverse() {
+                Some(inv) => inv.apply(x, y),
+                None => return None,
+            },
+            None => (x, y),
+        };
+        let clips = matches!(n.widget, Widget::Scroll(_) | Widget::List(_) | Widget::Table(_) | Widget::VirtualList(_));
+        if clips && !n.rect.contains(lx, ly) {
             return None;
         }
-        if !n.rect.contains(x, y) {
-            return None;
-        }
+        // Children are tested before the node itself and are allowed to
+        // extend beyond their parent (overflow is visible, like CSS), so a
+        // translated or scaled child stays clickable where it is drawn.
         for c in n.children.iter().rev() {
-            if let Some(found) = self.hit_test_node(*c, x, y) {
+            if let Some(found) = self.hit_test_node(*c, lx, ly) {
                 return Some(found);
             }
         }
-        Some(id)
+        if n.rect.contains(lx, ly) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Convert a window-space point into the local space of node `id`,
+    /// applying the inverse of every transform from the root down to it.
+    fn local_point(&self, id: Id<Node>, x: f32, y: f32) -> (f32, f32) {
+        let mut chain: Vec<Id<Node>> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let Some(n) = self.arena.get(c) else { break };
+            chain.push(c);
+            cur = n.parent;
+        }
+        let mut px = x;
+        let mut py = y;
+        for c in chain.iter().rev() {
+            if let Some(n) = self.arena.get(*c) {
+                if let Some(t) = Self::node_transform(n.rect, self.node_style(n)) {
+                    if let Some(inv) = t.inverse() {
+                        let (nx, ny) = inv.apply(px, py);
+                        px = nx;
+                        py = ny;
+                    }
+                }
+            }
+        }
+        (px, py)
     }
 
     /// Deepest hit node, then walk up to the nearest interactive target.
@@ -1003,7 +1634,18 @@ impl Ui {
                         | Widget::Tabs(_)
                         | Widget::List(_)
                         | Widget::Menu(_)
-                );
+                        | Widget::Segmented(_)
+                        | Widget::Rating(_)
+                        | Widget::NumberInput(_)
+                        | Widget::Collapsible(_)
+                        | Widget::Chip(_)
+                        | Widget::Pagination(_)
+                        | Widget::ColorPicker(_)
+                        | Widget::Stepper(_)
+                        | Widget::VirtualList(_)
+                )
+                || matches!(&n.widget, Widget::Breadcrumb(p) if p.on_select.is_some())
+                || matches!(&n.widget, Widget::Alert(p) if p.dismissible);
             if interactive && !n.widget.is_disabled() {
                 return Some(c);
             }
@@ -1017,6 +1659,7 @@ impl Ui {
     // -----------------------------------------------------------------------
 
     fn activate(&mut self, id: Id<Node>, x: f32, y: f32) {
+        let (x, y) = self.local_point(id, x, y);
         let widget = match self.arena.get(id) {
             Some(n) => n.widget.clone(),
             None => return,
@@ -1072,6 +1715,190 @@ impl Ui {
                     if idx < p.items.len() {
                         p.selected.set(idx);
                         if let Some(cb) = p.on_select {
+                            cb(idx);
+                        }
+                        if let Some(cb) = click {
+                            cb();
+                        }
+                    }
+                }
+            }
+            Widget::Segmented(p) => {
+                if p.disabled || p.options.is_empty() {
+                    return;
+                }
+                let mut cx = rect.x + 4.0;
+                let mut hit = None;
+                for (i, o) in p.options.iter().enumerate() {
+                    let w = self.measure.measure(o, 13.0, Weight::Medium, None).0 + 26.0;
+                    if x >= cx && x < cx + w {
+                        hit = Some(i);
+                        break;
+                    }
+                    cx += w;
+                }
+                let idx = hit.unwrap_or_else(|| p.selected.get().min(p.options.len() - 1));
+                if idx != p.selected.get() || hit.is_some() {
+                    p.selected.set(idx);
+                    if let Some(cb) = p.on_change {
+                        cb();
+                    }
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::Rating(p) => {
+                if p.disabled {
+                    return;
+                }
+                let cell = p.size + 4.0;
+                let idx = (((x - rect.x) / cell).floor() as i64 + 1).clamp(1, p.max as i64) as u8;
+                p.value.set(idx);
+                if let Some(cb) = p.on_change {
+                    cb();
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::NumberInput(p) => {
+                if p.disabled {
+                    return;
+                }
+                let btn_w = 32.0;
+                let delta = if x >= rect.right() - btn_w {
+                    p.step
+                } else if x >= rect.right() - btn_w * 2.0 {
+                    -p.step
+                } else {
+                    0.0
+                };
+                if delta != 0.0 {
+                    let v = (p.value.get() + delta).clamp(p.min, p.max);
+                    p.value.set(v);
+                    if let Some(cb) = p.on_change {
+                        cb();
+                    }
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::Collapsible(p) => {
+                if y <= rect.y + COLLAPSIBLE_HEADER {
+                    p.open.set(!p.open.get());
+                    if let Some(cb) = p.on_change {
+                        cb();
+                    }
+                    if let Some(cb) = click {
+                        cb();
+                    }
+                }
+            }
+            Widget::Alert(p) => {
+                if p.dismissible && x >= rect.right() - 44.0 {
+                    p.dismissed.set(true);
+                    if let Some(cb) = p.on_dismiss {
+                        cb();
+                    }
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::Chip(p) => {
+                if p.disabled {
+                    return;
+                }
+                if p.removable && x >= rect.right() - CHIP_REMOVE_W {
+                    if let Some(cb) = p.on_remove {
+                        cb();
+                    }
+                    return;
+                }
+                if let Some(s) = &p.selected {
+                    s.set(!s.get());
+                    if let Some(cb) = p.on_change {
+                        cb();
+                    }
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::Pagination(p) => {
+                let pages = p.pages.max(1);
+                let cur = p.page.get().min(pages - 1);
+                let (start, count) = pagination_window(pages, cur);
+                let next = if x < rect.x + PAGINATION_ARROW {
+                    cur.saturating_sub(1)
+                } else if x >= rect.x + PAGINATION_ARROW + count as f32 * PAGINATION_BTN {
+                    (cur + 1).min(pages - 1)
+                } else {
+                    let i = (((x - rect.x - PAGINATION_ARROW) / PAGINATION_BTN).floor().max(0.0) as usize).min(count.saturating_sub(1));
+                    (start + i).min(pages - 1)
+                };
+                if next != cur {
+                    p.page.set(next);
+                    if let Some(cb) = p.on_change {
+                        cb();
+                    }
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::Breadcrumb(p) => {
+                let mut cx = rect.x;
+                let mut hit = None;
+                for (i, item) in p.items.iter().enumerate() {
+                    let w = self.measure.measure(item, 13.5, Weight::Medium, None).0;
+                    if x >= cx && x < cx + w {
+                        hit = Some(i);
+                        break;
+                    }
+                    cx += w + BREADCRUMB_GAP;
+                }
+                if let Some(i) = hit {
+                    if i + 1 < p.items.len() {
+                        if let Some(cb) = p.on_select.clone() {
+                            cb(i);
+                        }
+                        if let Some(cb) = click {
+                            cb();
+                        }
+                    }
+                }
+            }
+            Widget::ColorPicker(_) => {
+                self.color_picker_set(id, x, y);
+            }
+            Widget::Stepper(p) => {
+                if p.steps.is_empty() {
+                    return;
+                }
+                let seg = rect.w / p.steps.len() as f32;
+                let idx = (((x - rect.x) / seg.max(1.0)).floor() as i64).clamp(0, p.steps.len() as i64 - 1) as usize;
+                p.active.set(idx);
+                if let Some(cb) = p.on_change {
+                    cb();
+                }
+                if let Some(cb) = click {
+                    cb();
+                }
+            }
+            Widget::VirtualList(p) => {
+                let offset = self.arena.get(id).map(|n| n.scroll.1).unwrap_or(0.0);
+                let ly = y - rect.y + offset;
+                if ly >= 0.0 {
+                    let idx = (ly / p.row_height.max(1.0)) as usize;
+                    if idx < p.count {
+                        p.selected.set(Some(idx));
+                        if let Some(cb) = p.on_select.clone() {
+                            cb(idx);
+                        }
+                        if let Some(cb) = p.on_activate.clone() {
                             cb(idx);
                         }
                         if let Some(cb) = click {
@@ -1227,6 +2054,27 @@ impl Ui {
                         let r = self.arena.get(f).map(|n| n.rect).unwrap_or(Rect::ZERO);
                         self.activate(f, r.center_x(), r.center_y());
                     }
+                    Widget::Collapsible(_) | Widget::Chip(_) => {
+                        let r = self.arena.get(f).map(|n| n.rect).unwrap_or(Rect::ZERO);
+                        self.activate(f, r.x + 8.0, r.y + 8.0);
+                    }
+                    Widget::Alert(p) => {
+                        // Enter / Space dismisses a focused alert through its
+                        // close button, the same hit zone a pointer click uses.
+                        if p.dismissible {
+                            let r = self.arena.get(f).map(|n| n.rect).unwrap_or(Rect::ZERO);
+                            self.activate(f, r.right() - 8.0, r.center_y());
+                        }
+                    }
+                    Widget::VirtualList(p) => {
+                        if let Some(i) = p.selected.get() {
+                            if let Some(cb) = p.on_activate.clone() {
+                                cb(i);
+                            }
+                        } else {
+                            self.virtual_move(f, Key::ArrowDown);
+                        }
+                    }
                     Widget::Tabs(_) => {
                         if key == Key::Space {
                             let r = self.arena.get(f).map(|n| n.rect).unwrap_or(Rect::ZERO);
@@ -1294,6 +2142,100 @@ impl Ui {
                                 }
                             }
                         }
+                    }
+                    Widget::Segmented(p) => {
+                        let n = p.options.len();
+                        if n > 0 && !p.disabled {
+                            let cur = p.selected.get().min(n - 1);
+                            let next = match key {
+                                Key::ArrowLeft => (cur + n - 1) % n,
+                                Key::ArrowRight => (cur + 1) % n,
+                                Key::Home => 0,
+                                Key::End => n - 1,
+                                _ => cur,
+                            };
+                            if next != cur {
+                                p.selected.set(next);
+                                if let Some(cb) = p.on_change {
+                                    cb();
+                                }
+                            }
+                        }
+                    }
+                    Widget::Rating(p) => {
+                        if !p.disabled {
+                            let cur = p.value.get().min(p.max);
+                            let next = match key {
+                                Key::ArrowLeft | Key::ArrowDown => cur.saturating_sub(1),
+                                Key::ArrowRight | Key::ArrowUp => (cur + 1).min(p.max),
+                                Key::Home => 0,
+                                Key::End => p.max,
+                                _ => cur,
+                            };
+                            if next != cur {
+                                p.value.set(next);
+                                if let Some(cb) = p.on_change {
+                                    cb();
+                                }
+                            }
+                        }
+                    }
+                    Widget::NumberInput(p) => {
+                        if !p.disabled {
+                            let cur = p.value.get();
+                            let next = match key {
+                                Key::ArrowDown | Key::ArrowLeft => (cur - p.step).clamp(p.min, p.max),
+                                Key::ArrowUp | Key::ArrowRight => (cur + p.step).clamp(p.min, p.max),
+                                Key::Home => p.min,
+                                Key::End => p.max,
+                                _ => cur,
+                            };
+                            if (next - cur).abs() > 1e-6 {
+                                p.value.set(next);
+                                if let Some(cb) = p.on_change {
+                                    cb();
+                                }
+                            }
+                        }
+                    }
+                    Widget::Pagination(p) => {
+                        let pages = p.pages.max(1);
+                        let cur = p.page.get().min(pages - 1);
+                        let next = match key {
+                            Key::ArrowLeft => cur.saturating_sub(1),
+                            Key::ArrowRight => (cur + 1).min(pages - 1),
+                            Key::Home => 0,
+                            Key::End => pages - 1,
+                            _ => cur,
+                        };
+                        if next != cur {
+                            p.page.set(next);
+                            if let Some(cb) = p.on_change {
+                                cb();
+                            }
+                        }
+                    }
+                    Widget::Stepper(p) => {
+                        let n = p.steps.len();
+                        if n > 0 {
+                            let cur = p.active.get().min(n - 1);
+                            let next = match key {
+                                Key::ArrowLeft => cur.saturating_sub(1),
+                                Key::ArrowRight => (cur + 1).min(n - 1),
+                                Key::Home => 0,
+                                Key::End => n - 1,
+                                _ => cur,
+                            };
+                            if next != cur {
+                                p.active.set(next);
+                                if let Some(cb) = p.on_change {
+                                    cb();
+                                }
+                            }
+                        }
+                    }
+                    Widget::VirtualList(_) => {
+                        self.virtual_move(f, key);
                     }
                     Widget::Radio(p) => {
                         let n = self.count_radios(f);
@@ -1397,7 +2339,80 @@ impl Ui {
         self.append_text(f, &sanitized);
     }
 
+    /// Update a color picker from a pointer position: the upper area is the
+    /// saturation/value square, the bottom strip is the hue slider.
+    fn color_picker_set(&mut self, id: Id<Node>, x: f32, y: f32) {
+        let (x, y) = self.local_point(id, x, y);
+        let Some(n) = self.arena.get(id) else { return };
+        let rect = n.rect;
+        let p = match &n.widget {
+            Widget::ColorPicker(p) => p.clone(),
+            _ => return,
+        };
+        let strip_h = HUE_STRIP_H.min(rect.h * 0.4);
+        let sv_h = (rect.h - strip_h - 8.0).max(1.0);
+        let cur = p.value.get();
+        let (mut h, mut s, mut v) = rgb_to_hsv(cur.r as f32 / 255.0, cur.g as f32 / 255.0, cur.b as f32 / 255.0);
+        if y >= rect.y + rect.h - strip_h {
+            h = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) * 360.0;
+        } else {
+            s = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+            v = (1.0 - (y - rect.y) / sv_h).clamp(0.0, 1.0);
+        }
+        let (r, g, b) = hsv_to_rgb(h, s, v);
+        let c = Color::rgba((r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8, cur.a);
+        p.value.set(c);
+        if let Some(cb) = p.on_change {
+            cb();
+        }
+    }
+
+    /// Move the selection of a virtual list with the keyboard and keep the
+    /// selected row in view.
+    fn virtual_move(&mut self, id: Id<Node>, key: Key) {
+        let Some(n) = self.arena.get(id) else { return };
+        let rect = n.rect;
+        let p = match &n.widget {
+            Widget::VirtualList(p) => p.clone(),
+            _ => return,
+        };
+        if p.count == 0 {
+            return;
+        }
+        let cur = p.selected.get();
+        let next: Option<usize> = match key {
+            Key::ArrowDown => Some(cur.map(|c| (c + 1).min(p.count - 1)).unwrap_or(0)),
+            Key::ArrowUp => cur.map(|c| c.saturating_sub(1)),
+            Key::Home => Some(0),
+            Key::End => Some(p.count - 1),
+            _ => cur,
+        };
+        if next != cur {
+            p.selected.set(next);
+            if let Some(i) = next {
+                if let Some(cb) = p.on_select.clone() {
+                    cb(i);
+                }
+                let row_h = p.row_height;
+                let (_, sy) = self.scroll_offset(id);
+                let top = i as f32 * row_h;
+                let mut ny = sy;
+                if top < sy {
+                    ny = top;
+                } else if top + row_h > sy + rect.h {
+                    ny = top + row_h - rect.h;
+                }
+                if (ny - sy).abs() > 0.01 {
+                    self.set_scroll(id, 0.0, ny);
+                }
+            }
+        }
+    }
+
     fn slider_set_from_x(&mut self, id: Id<Node>, x: f32) {
+        // Map the window-space pointer into the slider's own space so a
+        // transformed (scaled, rotated) slider still tracks the pointer.
+        let (x, _) = self.local_point(id, x, self.pointer.1);
         let (props, rect) = match self.arena.get(id) {
             Some(n) => match &n.widget {
                 Widget::Slider(p) => (p.clone(), n.rect),
@@ -1439,6 +2454,11 @@ impl Ui {
                     return;
                 }
                 Widget::List(_) => {
+                    let sy = n.scroll.1 + dy;
+                    self.set_scroll(c, 0.0, sy);
+                    return;
+                }
+                Widget::VirtualList(_) => {
                     let sy = n.scroll.1 + dy;
                     self.set_scroll(c, 0.0, sy);
                     return;
@@ -1570,7 +2590,7 @@ impl Ui {
             "stack" | "grid" => (Some(inner.w), Some(inner.h)),
             _ => (Some(inner.w), None),
         };
-        let (mut w, h) = self.measure_node(id, avail_w, avail_h);
+        let (mut w, mut h) = self.measure_node(id, avail_w, avail_h);
         if ls.position == Position::Absolute {
             let x = ls.inset_left.map(|l| inner.x + l).or_else(|| ls.inset_right.map(|r| inner.right() - r - w)).unwrap_or(old_rect.x);
             let y = ls.inset_top.map(|t| inner.y + t).or_else(|| ls.inset_bottom.map(|b| inner.bottom() - b - h)).unwrap_or(old_rect.y);
@@ -1579,6 +2599,11 @@ impl Ui {
         }
         if parent_kind == "row" && (ls.grow > 0.0 || ls.width == Size::Fill) {
             w = old_rect.w;
+        }
+        if matches!(parent_kind, "column" | "card" | "scroll") && (ls.grow > 0.0 || ls.height == Size::Fill) {
+            // A vertically growing child keeps the height the flow gave it;
+            // incremental relayout must not shrink it to its content height.
+            h = old_rect.h;
         }
         let x = old_rect.x;
         let y = old_rect.y;
@@ -1609,4 +2634,3 @@ pub(crate) fn overlay_body_rect(rect: Rect, title_h: f32) -> Rect {
         (rect.h - title_h - OVERLAY_PAD).max(0.0),
     )
 }
-

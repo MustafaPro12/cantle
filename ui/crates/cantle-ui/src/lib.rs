@@ -35,7 +35,7 @@ pub mod prelude {
     pub use crate::{
         a11y_html, base64_encode, batch, computed, effect, encode_png, render, render_html,
         render_svg, save_frame, save_png, signal, with_fonts, Canvas, FontdueMeasure, Fonts,
-        HtmlOptions,
+        GlyphRun, HtmlOptions, RasterStats, Surface, TextLayout, TILE,
     };
     pub use cantle_ui_core::*;
 }

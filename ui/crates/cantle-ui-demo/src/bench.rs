@@ -7,6 +7,11 @@
 //! 4. Reactive update frames: one signal write, partial relayout of the dirty
 //!    path only, then repaint.
 //! 5. Software rasterisation of the 10k-node frame to an RGBA canvas.
+//! 6. Incremental pipeline: `frame_into` into a persistent display list,
+//!    paint-cache hits, damage rectangles, idle early-out, and tile-level
+//!    damaged rasterisation on a persistent `Surface` (plus the blit cost).
+//! 7. A 100,000-row `VirtualList`: tree size, commands and scroll frame cost.
+//! 8. Vector export: SVG and HTML serialisation of the full frame.
 //!
 //! A counting global allocator reports how many heap allocations a steady
 //! frame performs today (the `@noalloc` goal is zero).
@@ -183,6 +188,39 @@ pub struct BenchReport {
     pub update_allocs_per_frame: f64,
     pub raster_ms: f64,
     pub canvas_pixels: usize,
+    // --- incremental pipeline ---
+    /// Signal write → `frame_into` into a persistent list (partial layout,
+    /// cached static paint, command merging).
+    pub incremental_avg_ms: f64,
+    pub incremental_allocs_per_frame: f64,
+    /// Damage rectangles reported for the last reactive frame.
+    pub damage_rects: usize,
+    /// Mean damaged area of a reactive frame as a percentage of the window.
+    pub damage_pct: f64,
+    /// Static nodes served from the paint cache in the last reactive frame.
+    pub paint_cache_hits: usize,
+    /// Commands removed by merging in the last reactive frame.
+    pub merged_commands: usize,
+    /// `frame_into` with nothing dirty (early-out, list untouched).
+    pub idle_frame_us: f64,
+    pub idle_allocs_per_frame: f64,
+    // --- persistent Surface ---
+    pub surface_full_ms: f64,
+    pub surface_damaged_avg_ms: f64,
+    pub surface_tiles_per_frame: f64,
+    pub surface_tiles_total: f64,
+    pub surface_blit_ms: f64,
+    // --- virtual list (100,000 rows) ---
+    pub virtual_rows: usize,
+    pub virtual_nodes: usize,
+    pub virtual_commands: usize,
+    pub virtual_frame_avg_ms: f64,
+    pub virtual_scroll_allocs: f64,
+    // --- vector export ---
+    pub svg_ms: f64,
+    pub svg_bytes: usize,
+    pub html_ms: f64,
+    pub html_bytes: usize,
 }
 
 /// Run the benchmark and print a table to stdout.
@@ -241,6 +279,14 @@ pub fn run_with(cards: usize, iters: usize) -> BenchReport {
     let canvas = cantle_ui::render(&cmds, 1440.0, 900.0, 1.0);
     let raster_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
+    // 6. Incremental pipeline on a fresh tree: persistent display list,
+    //    paint cache, damage rectangles and tile-level damaged rasterisation.
+    let inc = bench_incremental(cards, iters, &theme);
+    // 7. 100k-row virtual list.
+    let virt = bench_virtual(iters, &theme);
+    // 8. Vector export of the full 10k-node frame.
+    let svg = bench_exports(&cmds, &ui, &theme);
+
     let report = BenchReport {
         nodes,
         build_allocs,
@@ -261,9 +307,179 @@ pub fn run_with(cards: usize, iters: usize) -> BenchReport {
         update_allocs_per_frame,
         raster_ms,
         canvas_pixels: canvas.width * canvas.height,
+        incremental_avg_ms: inc.avg_ms,
+        incremental_allocs_per_frame: inc.allocs,
+        damage_rects: inc.damage_rects,
+        damage_pct: inc.damage_pct,
+        paint_cache_hits: inc.paint_cache_hits,
+        merged_commands: inc.merged,
+        idle_frame_us: inc.idle_us,
+        idle_allocs_per_frame: inc.idle_allocs,
+        surface_full_ms: inc.full_ms,
+        surface_damaged_avg_ms: inc.damaged_ms,
+        surface_tiles_per_frame: inc.tiles_per_frame,
+        surface_tiles_total: inc.tiles_total,
+        surface_blit_ms: inc.blit_ms,
+        virtual_rows: virt.rows,
+        virtual_nodes: virt.nodes,
+        virtual_commands: virt.commands,
+        virtual_frame_avg_ms: virt.frame_avg_ms,
+        virtual_scroll_allocs: virt.scroll_allocs,
+        svg_ms: svg.svg_ms,
+        svg_bytes: svg.svg_bytes,
+        html_ms: svg.html_ms,
+        html_bytes: svg.html_bytes,
     };
     print_report(&report, iters);
     report
+}
+
+// ---------------------------------------------------------------------------
+// Incremental pipeline, Surface, virtual list, vector export
+// ---------------------------------------------------------------------------
+
+struct Incremental {
+    avg_ms: f64,
+    allocs: f64,
+    damage_rects: usize,
+    damage_pct: f64,
+    paint_cache_hits: usize,
+    merged: usize,
+    idle_us: f64,
+    idle_allocs: f64,
+    full_ms: f64,
+    damaged_ms: f64,
+    tiles_per_frame: f64,
+    tiles_total: f64,
+    blit_ms: f64,
+}
+
+fn bench_incremental(cards: usize, iters: usize, theme: &Theme) -> Incremental {
+    let counter = signal(0i32);
+    let tree = bench_tree(cards, theme, &counter);
+    let mut ui = build_ui(theme.clone(), 1440.0, 900.0, tree);
+    let mut list: Vec<RenderCommand> = Vec::with_capacity(8192);
+    assert!(ui.frame_into(&mut list), "the first incremental frame must paint");
+
+    // Reactive frames: one signal write per frame.
+    let mut samples = Vec::with_capacity(iters);
+    let mut damage_rects = 0usize;
+    let mut damage_pct = 0.0f64;
+    let a0 = alloc_count();
+    for _ in 0..iters {
+        counter.update(|n| *n += 1);
+        let t = Instant::now();
+        let changed = ui.frame_into(&mut list);
+        samples.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert!(changed, "a signal write must produce a frame");
+        damage_rects = ui.stats.damage_rects;
+        damage_pct = ui.stats.damage_area as f64 / (1440.0 * 900.0) * 100.0;
+    }
+    let allocs = (alloc_count() - a0) as f64 / iters as f64;
+    let avg_ms = samples.iter().sum::<f64>() / iters as f64;
+    let paint_cache_hits = ui.stats.cached_nodes;
+    let merged = ui.stats.merged_commands;
+
+    // Idle frames: nothing dirty, `frame_into` returns false and writes nothing.
+    let a0 = alloc_count();
+    let t = Instant::now();
+    for _ in 0..iters {
+        assert!(!ui.frame_into(&mut list), "an idle frame must not repaint");
+    }
+    let idle_us = t.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+    let idle_allocs = (alloc_count() - a0) as f64 / iters as f64;
+
+    // Persistent tiled surface: one full paint, then damaged frames.
+    let mut surface = Surface::new(1440.0, 900.0, 1.0);
+    let t = Instant::now();
+    surface.render_full(&list);
+    let full_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let mut rasters = Vec::with_capacity(iters);
+    let mut tiles = 0.0f64;
+    for _ in 0..iters {
+        counter.update(|n| *n += 1);
+        let _ = ui.frame_into(&mut list);
+        let damage: Vec<Rect> = ui.last_damage().to_vec();
+        let before = surface.stats.tiles_redrawn;
+        let t = Instant::now();
+        surface.render_damaged(&list, &damage);
+        rasters.push(t.elapsed().as_secs_f64() * 1000.0);
+        tiles += (surface.stats.tiles_redrawn - before) as f64;
+    }
+    let damaged_ms = rasters.iter().sum::<f64>() / iters as f64;
+    let tiles_per_frame = tiles / iters as f64;
+    let tiles_total = surface.stats.tiles_total as f64;
+    let mut dst = Canvas::new(1440, 900);
+    let t = Instant::now();
+    surface.blit(&mut dst, 0, 0);
+    let blit_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    Incremental {
+        avg_ms,
+        allocs,
+        damage_rects,
+        damage_pct,
+        paint_cache_hits,
+        merged,
+        idle_us,
+        idle_allocs,
+        full_ms,
+        damaged_ms,
+        tiles_per_frame,
+        tiles_total,
+        blit_ms,
+    }
+}
+
+struct Virtual {
+    rows: usize,
+    nodes: usize,
+    commands: usize,
+    frame_avg_ms: f64,
+    scroll_allocs: f64,
+}
+
+fn bench_virtual(iters: usize, theme: &Theme) -> Virtual {
+    use crate::screens::virtual_list::{virtual_screen, ROWS, ROW_H};
+    let tree = virtual_screen(theme.clone());
+    let mut ui = build_ui(theme.clone(), 1200.0, 800.0, tree);
+    let list_id = ui.find_kind("virtual_list").expect("virtual list node");
+    let mut list: Vec<RenderCommand> = Vec::with_capacity(256);
+    assert!(ui.frame_into(&mut list), "the first virtual-list frame must paint");
+    let nodes = ui.node_count();
+    let commands = list.len();
+    let mut samples = Vec::with_capacity(iters);
+    let a0 = alloc_count();
+    for _ in 0..iters {
+        ui.scroll_by(list_id, 0.0, ROW_H);
+        let t = Instant::now();
+        let changed = ui.frame_into(&mut list);
+        samples.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert!(changed, "scrolling the list must produce a frame");
+    }
+    let scroll_allocs = (alloc_count() - a0) as f64 / iters as f64;
+    let frame_avg_ms = samples.iter().sum::<f64>() / iters as f64;
+    Virtual { rows: ROWS, nodes, commands, frame_avg_ms, scroll_allocs }
+}
+
+struct Exports {
+    svg_ms: f64,
+    svg_bytes: usize,
+    html_ms: f64,
+    html_bytes: usize,
+}
+
+fn bench_exports(cmds: &[RenderCommand], ui: &Ui, theme: &Theme) -> Exports {
+    let t = Instant::now();
+    let svg = render_svg(cmds, 1440.0, 900.0);
+    let svg_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let a11y = ui.a11y_tree();
+    let mut opts = HtmlOptions::new("Cantle UI benchmark", theme);
+    opts.a11y = a11y.as_ref();
+    let t = Instant::now();
+    let html = render_html(cmds, 1440.0, 900.0, &opts);
+    let html_ms = t.elapsed().as_secs_f64() * 1000.0;
+    Exports { svg_ms, svg_bytes: svg.len(), html_ms, html_bytes: html.len() }
 }
 
 fn print_report(r: &BenchReport, iters: usize) {
@@ -291,4 +507,32 @@ fn print_report(r: &BenchReport, iters: usize) {
     println!("allocations per steady frame      {:.1}", r.steady_allocs_per_frame);
     println!("allocations per update frame      {:.1}", r.update_allocs_per_frame);
     println!("canvas pixels rasterised          {}", r.canvas_pixels);
+
+    println!();
+    println!("Incremental pipeline — one signal write per frame, 1440 × 900");
+    println!("{:-<74}", "");
+    println!("{:<44}{:>14}{:>16}", "metric", "value", "reference");
+    println!("{:-<74}", "");
+    println!("{:<44}{:>11.3} ms{:>16}", "frame_into (partial layout + cached paint)", r.incremental_avg_ms, format!("{:.0}/s", fps(r.incremental_avg_ms)));
+    println!("{:<44}{:>11.1} us{:>16}", "idle frame_into (nothing dirty, early-out)", r.idle_frame_us, format!("{:.1} allocs", r.idle_allocs_per_frame));
+    println!("{:<44}{:>11.1} px²{:>16}", "damage area per reactive frame", r.damage_pct * 1440.0 * 900.0 / 100.0, format!("{:.2}% of window", r.damage_pct));
+    println!("{:<44}{:>14}{:>16}", "damage rectangles per reactive frame", r.damage_rects, "");
+    println!("{:<44}{:>14}{:>16}", "static nodes served from the paint cache", r.paint_cache_hits, format!("of {} nodes", r.nodes));
+    println!("{:<44}{:>14}{:>16}", "commands removed by merging", r.merged_commands, format!("{} kept", r.steady_commands));
+    println!("{:<44}{:>11.1}{:>16}", "allocations per frame_into update", r.incremental_allocs_per_frame, "");
+    println!("{:-<74}", "");
+    println!("{:<44}{:>11.2} ms{:>16}", "Surface full raster (all tiles)", r.surface_full_ms, "");
+    println!("{:<44}{:>11.3} ms{:>16}", "Surface damaged raster avg (reactive frame)", r.surface_damaged_avg_ms, format!("{:.0}/s", fps(r.surface_damaged_avg_ms)));
+    println!("{:<44}{:>14}{:>16}", "tiles redrawn per damaged frame", format!("{:.0}", r.surface_tiles_per_frame), format!("of {:.0}", r.surface_tiles_total));
+    println!("{:<44}{:>11.3} ms{:>16}", "Surface blit to window buffer", r.surface_blit_ms, "");
+    println!("{:-<74}", "");
+    println!("Virtual list — {} rows, 44 px each, 1200 × 800 window", r.virtual_rows);
+    println!("{:<44}{:>14}{:>16}", "nodes in the tree", r.virtual_nodes, "");
+    println!("{:<44}{:>14}{:>16}", "render commands per frame", r.virtual_commands, "");
+    println!("{:<44}{:>11.3} ms{:>16}", "scroll one row + frame_into avg", r.virtual_frame_avg_ms, format!("{:.0}/s", fps(r.virtual_frame_avg_ms)));
+    println!("{:<44}{:>11.1}{:>16}", "allocations per scroll frame", r.virtual_scroll_allocs, "");
+    println!("{:-<74}", "");
+    println!("Vector export — full {} node frame", r.nodes);
+    println!("{:<44}{:>11.2} ms{:>16}", "SVG serialisation", r.svg_ms, format!("{:.0} KB", r.svg_bytes as f64 / 1024.0));
+    println!("{:<44}{:>11.2} ms{:>16}", "HTML page (SVG + embedded fonts)", r.html_ms, format!("{:.0} KB", r.html_bytes as f64 / 1024.0));
 }

@@ -4,6 +4,7 @@
 //! cargo run -p cantle-ui-demo --release                  # render every screenshot
 //! cargo run -p cantle-ui-demo --release -- --screenshots dashboard
 //! cargo run -p cantle-ui-demo --release -- --bench
+//! cargo run -p cantle-ui-demo --release -- --frames
 //! cargo run -p cantle-ui-demo --release -- --web
 //! cargo run -p cantle-ui-demo --release -- --all
 //! ```
@@ -14,6 +15,7 @@ use std::time::Instant;
 use cantle_ui::prelude::*;
 
 use cantle_ui_demo::bench;
+use cantle_ui_demo::frames;
 use cantle_ui_demo::screens::{all_screens, build_ui};
 use cantle_ui_demo::web;
 
@@ -21,6 +23,7 @@ fn help() {
     println!("cantle-ui-demo — Cantle UI demo, screenshots, web demo and benchmark\n");
     println!("USAGE:");
     println!("  cantle-ui-demo [--screenshots [filter]]   render PNG screenshots (default)");
+    println!("  cantle-ui-demo --frames                   render the animated frame sequence");
     println!("  cantle-ui-demo --bench                    run the ~10k-node benchmark");
     println!("  cantle-ui-demo --web                      generate web-demo/");
     println!("  cantle-ui-demo --all                      screenshots + web + benchmark");
@@ -61,6 +64,28 @@ fn screenshots(filter: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Render the animated frame sequence into `web-demo/frames`.
+fn render_frames() -> Result<(), String> {
+    let dir = web::web_dir().join("frames");
+    let t0 = Instant::now();
+    let count = frames::render_frames(&dir)?;
+    let bytes: u64 = frames::frame_files()
+        .iter()
+        .filter_map(|n| fs::metadata(dir.join(n)).ok())
+        .map(|m| m.len())
+        .sum();
+    println!(
+        "{count} frame(s) · {}×{} · {} ms/frame · {:.2} MB into {}",
+        frames::FRAME_W as u32,
+        frames::FRAME_H as u32,
+        frames::FRAME_MS as u32,
+        bytes as f64 / 1_048_576.0,
+        dir.display()
+    );
+    println!("  rendered in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|s| s.as_str()).unwrap_or("--screenshots");
@@ -76,6 +101,7 @@ fn main() {
             Ok(())
         }
         "--screenshots" => screenshots(args.get(1).map(|s| s.as_str())),
+        "--frames" => render_frames(),
         "--bench" => {
             let _ = bench::run();
             Ok(())
@@ -96,6 +122,7 @@ fn main() {
         },
         "--all" => {
             let a = screenshots(None);
+            let f = render_frames();
             let b = match web::generate() {
                 Ok(rep) => {
                     println!("web-demo written to {} (index.html {} bytes, {} files)", rep.dir.display(), rep.index_bytes, rep.files.len() + 1);
@@ -105,7 +132,7 @@ fn main() {
             };
             println!();
             let _ = bench::run();
-            a.and(b)
+            a.and(f).and(b)
         }
         other => Err(format!("unknown argument: {other}\nRun with --help for usage.")),
     };

@@ -120,7 +120,7 @@ pub fn render_html(commands: &[RenderCommand], width: f32, height: f32, opts: &H
         out,
         "html,body{{margin:0;padding:0;}}
 body{{background:{bg};color:{text};font-family:'Roboto','Segoe UI',system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:28px 16px;box-sizing:border-box;}}
-.stage{{width:100%;max-width:{w}px;line-height:0;border-radius:14px;overflow:hidden;box-shadow:0 18px 50px rgba(15,23,42,.16),0 0 0 1px {border};background:{surface};}}
+.stage{{width:100%;max-width:{w}px;line-height:0;border-radius:14px;overflow:hidden;box-shadow:0 18px 50px rgba(15,23,42,.16),0 0 0 1px {border};background:{surface};isolation:isolate;}}
 .stage svg{{display:block;width:100%;height:auto;}}
 .caption{{font-size:13px;color:{muted};letter-spacing:.01em;}}
 .caption b{{font-weight:700;color:{text};}}
@@ -198,6 +198,24 @@ mod tests {
         assert!(html.contains("role=\"button\" aria-label=\"Save\""));
         assert!(html.contains("role=\"checkbox\" aria-label=\"Done\" aria-checked=\"true\""));
         assert!(html.contains("</html>"));
+    }
+
+    #[test]
+    fn html_carries_effects_through_svg() {
+        use cantle_ui_core::{Gradient, BoxShadow};
+        let theme = Theme::light();
+        let cmds = vec![
+            RenderCommand::fill(Rect::new(0.0, 0.0, 100.0, 50.0), Color::rgb(10, 20, 30), 0.0),
+            RenderCommand::gradient(Rect::new(10.0, 10.0, 80.0, 30.0), 6.0, Gradient::linear(90.0, Color::WHITE, Color::BLACK)),
+            RenderCommand::shadows(Rect::new(10.0, 10.0, 80.0, 30.0), 6.0, vec![BoxShadow::drop(0.0, 4.0, 10.0, Color::rgba(0, 0, 0, 90))]),
+            RenderCommand::BackdropBlur { rect: Rect::new(20.0, 15.0, 40.0, 20.0), radius: 4.0, blur: 6.0, tint: Color::rgba(255, 255, 255, 40) },
+        ];
+        let opts = HtmlOptions::new("Effects", &theme);
+        let html = render_html(&cmds, 100.0, 50.0, &opts);
+        assert!(html.contains("<linearGradient"));
+        assert!(html.contains("feGaussianBlur"));
+        assert!(html.contains("backdrop-filter: blur(6.00px)"));
+        assert!(html.contains("isolation:isolate"));
     }
 
     #[test]

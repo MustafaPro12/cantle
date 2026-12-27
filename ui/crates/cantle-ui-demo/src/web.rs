@@ -8,6 +8,8 @@
 //! * `screens/<name>.html` — standalone HTML pages (inline SVG + embedded
 //!   Roboto fonts + hidden semantic ARIA tree).
 //! * `screens/<name>.png` — copies of the PNG screenshots when present.
+//! * `frames/frame_NNN.png` — the animated frame sequence played by the
+//!   motion section of the index page.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,6 +78,14 @@ pub fn generate() -> std::io::Result<WebReport> {
         }
     }
 
+    // Animated frame sequence for the motion player.
+    let frames_dir = dir.join("frames");
+    crate::frames::render_frames(&frames_dir).map_err(|e| std::io::Error::other(e))?;
+    for name in crate::frames::frame_files() {
+        let len = fs::metadata(frames_dir.join(&name)).map(|m| m.len() as usize).unwrap_or(0);
+        files.push((format!("frames/{name}"), len));
+    }
+
     let index = index_html();
     fs::write(dir.join("index.html"), &index)?;
     let index_bytes = index.len();
@@ -121,9 +131,22 @@ fn screen_entries_json() -> String {
     out
 }
 
+/// JSON array of frame URLs for the motion player.
+fn frame_entries_json() -> String {
+    let mut out = String::from("[\n");
+    for (i, name) in crate::frames::frame_files().iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!("  \"frames/{name}\""));
+    }
+    out.push_str("\n]");
+    out
+}
+
 fn index_html() -> String {
     let tpl = include_str!("web_index.html");
-    tpl.replace("__SCREENS__", &screen_entries_json())
+    tpl.replace("__SCREENS__", &screen_entries_json()).replace("__FRAMES__", &frame_entries_json())
 }
 
 /// Copy a directory listing helper used by the CLI to print what was written.
@@ -139,6 +162,11 @@ mod tests {
     fn index_lists_every_screen_and_theme() {
         let html = index_html();
         assert!(!html.contains("__SCREENS__"), "the template placeholder must be replaced");
+        assert!(!html.contains("__FRAMES__"), "the frames placeholder must be replaced");
+        for name in crate::frames::frame_files() {
+            assert!(html.contains(&format!("\"frames/{name}\"")), "web-demo index is missing {name}");
+        }
+        assert!(html.contains("id=\"playBtn\""), "the animation player needs a play button");
         for s in all_screens() {
             let base = s.file.trim_end_matches("-light").trim_end_matches("-dark");
             assert!(

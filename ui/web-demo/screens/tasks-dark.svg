@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
-  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#6366f1" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#6366f1" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="8" flood-color="#000000" flood-opacity="0.251"/></filter><clipPath id="cp0"><rect x="313.00" y="724.60" width="721.61" height="36.00"/></clipPath></defs>
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#6366f1" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#6366f1" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="8" flood-color="#000000" flood-opacity="0.251"/></filter><clipPath id="cp3"><rect x="313.00" y="724.60" width="721.61" height="36.00"/></clipPath></defs>
     <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#0b0d12"/>
     <rect x="0.00" y="0.00" width="236.00" height="800.00" rx="0.00" fill="#14171f" stroke="#272d3b" stroke-width="1"/>
     <rect x="22.00" y="26.00" width="34.00" height="34.00" rx="10.20" fill="#6366f1" filter="url(#sh0)"/>
@@ -152,7 +152,7 @@
     <line x1="293.00" y1="737.35" x2="293.00" y2="747.85" stroke="#6366f1" stroke-width="1.50" stroke-linecap="round"/>
     <line x1="287.75" y1="742.60" x2="298.25" y2="742.60" stroke="#6366f1" stroke-width="1.50" stroke-linecap="round"/>
     <rect x="312.00" y="723.60" width="728.61" height="38.00" rx="10.00" fill="none"/>
-    <g clip-path="url(#cp0)">
+    <g clip-path="url(#cp3)">
     <text x="324.00" y="748.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.00" font-weight="400" fill="#6e778c" text-anchor="start"><tspan x="324.00" dy="0.00">Add a task and press Enter…</tspan></text>
     </g>
     <rect x="1050.61" y="724.60" width="103.39" height="36.00" rx="10.00" fill="#6366f1" filter="url(#sh1)"/>

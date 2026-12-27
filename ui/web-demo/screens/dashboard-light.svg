@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
-  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.078"/></filter><clipPath id="cp0"><rect x="280.00" y="588.52" width="520.00" height="180.00"/></clipPath></defs>
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.078"/></filter><clipPath id="cp3"><rect x="280.00" y="588.52" width="520.00" height="180.00"/></clipPath></defs>
     <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#f3f4f7"/>
     <rect x="0.00" y="0.00" width="236.00" height="800.00" rx="0.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1"/>
     <rect x="22.00" y="26.00" width="34.00" height="34.00" rx="10.20" fill="#4f46e5" filter="url(#sh0)"/>
@@ -734,7 +734,7 @@
     <text x="668.00" y="755.57" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="400" fill="#5b6272" text-anchor="end"><tspan x="668.00" dy="0.00">$120.00</tspan></text>
     <text x="692.00" y="755.57" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="692.00" dy="0.00">Paid</tspan></text>
     <line x1="280.00" y1="768.52" x2="800.00" y2="768.52" stroke="#e1e4eb" stroke-width="1.00" stroke-linecap="round"/>
-    <g clip-path="url(#cp0)">
+    <g clip-path="url(#cp3)">
     </g>
     <rect x="874.00" y="530.52" width="300.00" height="256.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh2)"/>
     <text x="892.00" y="565.95" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="892.00" dy="0.00">Team activity</tspan></text>

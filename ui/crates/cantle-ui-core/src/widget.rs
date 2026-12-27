@@ -39,6 +39,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::a11y::{A11y, Role};
+use crate::components::*;
 use crate::layout::{Align, Justify, LayoutStyle, Size};
 use crate::render_cmd::{DrawCtx, TextAlign};
 use crate::signal::{computed, Computed, Signal, Track};
@@ -576,6 +577,20 @@ pub enum Widget {
     Icon(IconProps),
     Scroll(ScrollProps),
     Canvas(CanvasProps),
+    // Extended component set (see `components.rs`)
+    Segmented(SegmentedProps),
+    Rating(RatingProps),
+    NumberInput(NumberInputProps),
+    Collapsible(CollapsibleProps),
+    Alert(AlertProps),
+    Chip(ChipProps),
+    Pagination(PaginationProps),
+    Breadcrumb(BreadcrumbProps),
+    ColorPicker(ColorPickerProps),
+    Stepper(StepperProps),
+    VirtualList(VirtualListProps),
+    CircularProgress(CircularProgressProps),
+    Sparkline(SparklineProps),
 }
 
 impl std::fmt::Debug for Widget {
@@ -633,6 +648,19 @@ impl Widget {
             Widget::Icon(_) => "icon",
             Widget::Scroll(_) => "scroll",
             Widget::Canvas(_) => "canvas",
+            Widget::Segmented(_) => "segmented",
+            Widget::Rating(_) => "rating",
+            Widget::NumberInput(_) => "number_input",
+            Widget::Collapsible(_) => "collapsible",
+            Widget::Alert(_) => "alert",
+            Widget::Chip(_) => "chip",
+            Widget::Pagination(_) => "pagination",
+            Widget::Breadcrumb(_) => "breadcrumb",
+            Widget::ColorPicker(_) => "color_picker",
+            Widget::Stepper(_) => "stepper",
+            Widget::VirtualList(_) => "virtual_list",
+            Widget::CircularProgress(_) => "circular_progress",
+            Widget::Sparkline(_) => "sparkline",
         }
     }
 
@@ -655,7 +683,19 @@ impl Widget {
                 | Widget::Slider(_)
                 | Widget::Dropdown(_)
                 | Widget::Tabs(_)
+                | Widget::Segmented(_)
+                | Widget::Rating(_)
+                | Widget::NumberInput(_)
+                | Widget::Collapsible(_)
+                | Widget::Chip(_)
+                | Widget::Pagination(_)
+                | Widget::Breadcrumb(_)
+                | Widget::ColorPicker(_)
+                | Widget::Stepper(_)
+                | Widget::VirtualList(_)
         )
+            // A dismissible alert exposes its close action to the keyboard.
+            || matches!(self, Widget::Alert(p) if p.dismissible && !p.dismissed.get())
     }
 
     /// Is the widget disabled?
@@ -669,6 +709,10 @@ impl Widget {
             Widget::Radio(p) => p.disabled,
             Widget::Switch(p) => p.disabled,
             Widget::Slider(p) => p.disabled,
+            Widget::Segmented(p) => p.disabled,
+            Widget::Rating(p) => p.disabled,
+            Widget::NumberInput(p) => p.disabled,
+            Widget::Chip(p) => p.disabled,
             _ => false,
         }
     }
@@ -705,6 +749,17 @@ impl Widget {
             Widget::Tabs(p) => f(&p.active),
             Widget::Dialog(p) => f(&p.open),
             Widget::Sheet(p) => f(&p.open),
+            Widget::Segmented(p) => f(&p.selected),
+            Widget::Rating(p) => f(&p.value),
+            Widget::NumberInput(p) => f(&p.value),
+            Widget::Collapsible(p) => f(&p.open),
+            Widget::Chip(p) => opt(p.selected.as_ref().map(|s| s as &dyn Track), f),
+            Widget::Pagination(p) => f(&p.page),
+            Widget::ColorPicker(p) => f(&p.value),
+            Widget::Stepper(p) => f(&p.active),
+            Widget::VirtualList(p) => f(&p.selected),
+            Widget::CircularProgress(p) => opt(p.value.track(), f),
+            Widget::Alert(p) => f(&p.dismissed),
             _ => {}
         }
     }
@@ -1021,6 +1076,10 @@ impl Element {
             Widget::ProgressBar(x) => x.tone = t,
             Widget::Avatar(x) => x.tone = t,
             Widget::Image(x) => x.tone = t,
+            Widget::Alert(x) => x.tone = t,
+            Widget::Chip(x) => x.tone = t,
+            Widget::CircularProgress(x) => x.tone = t,
+            Widget::Sparkline(x) => x.tone = t,
             _ => {}
         }
         self
@@ -1037,6 +1096,14 @@ impl Element {
             Widget::Slider(x) => x.on_change = Some(cb),
             Widget::Dropdown(x) => x.on_change = Some(cb),
             Widget::Tabs(x) => x.on_change = Some(cb),
+            Widget::Segmented(x) => x.on_change = Some(cb),
+            Widget::Rating(x) => x.on_change = Some(cb),
+            Widget::NumberInput(x) => x.on_change = Some(cb),
+            Widget::Collapsible(x) => x.on_change = Some(cb),
+            Widget::Chip(x) => x.on_change = Some(cb),
+            Widget::Pagination(x) => x.on_change = Some(cb),
+            Widget::ColorPicker(x) => x.on_change = Some(cb),
+            Widget::Stepper(x) => x.on_change = Some(cb),
             _ => {}
         }
         self
@@ -1053,6 +1120,8 @@ impl Element {
         match &mut self.widget {
             Widget::Menu(x) => x.on_select = Some(Rc::new(f)),
             Widget::List(x) => x.on_select = Some(Rc::new(f)),
+            Widget::Breadcrumb(x) => x.on_select = Some(Rc::new(f)),
+            Widget::VirtualList(x) => x.on_select = Some(Rc::new(f)),
             _ => {}
         }
         self
@@ -1063,7 +1132,94 @@ impl Element {
             Widget::Dialog(x) => x.on_dismiss = Some(Rc::new(f)),
             Widget::Sheet(x) => x.on_dismiss = Some(Rc::new(f)),
             Widget::Toast(x) => x.on_dismiss = Some(Rc::new(f)),
+            Widget::Alert(x) => x.on_dismiss = Some(Rc::new(f)),
+            Widget::Chip(x) => x.on_remove = Some(Rc::new(f)),
             _ => {}
+        }
+        self
+    }
+
+    /// Secondary line for an alert or a collapsible subtitle.
+    pub fn hint(mut self, d: impl Into<String>) -> Element {
+        let d = d.into();
+        match &mut self.widget {
+            Widget::Alert(x) => x.message = Some(d),
+            Widget::Collapsible(x) => x.subtitle = Some(d),
+            _ => {}
+        }
+        self
+    }
+
+    /// Make an alert dismissible or a chip removable.
+    pub fn dismissible(mut self, on: bool) -> Element {
+        match &mut self.widget {
+            Widget::Alert(x) => x.dismissible = on,
+            Widget::Chip(x) => x.removable = on,
+            _ => {}
+        }
+        self
+    }
+
+    /// Selection signal for a toggleable chip.
+    pub fn selected_signal(mut self, s: &Signal<bool>) -> Element {
+        if let Widget::Chip(x) = &mut self.widget {
+            x.selected = Some(s.clone());
+        }
+        self
+    }
+
+    /// Row height for tables and virtual lists, star size for ratings, size
+    /// for progress rings and sparklines, or width for a color picker.
+    pub fn size(mut self, v: f32) -> Element {
+        match &mut self.widget {
+            Widget::Rating(x) => x.size = v,
+            Widget::CircularProgress(x) => x.size = v,
+            Widget::Sparkline(x) => {
+                x.width = v;
+            }
+            Widget::ColorPicker(x) => x.width = v,
+            Widget::VirtualList(x) => x.row_height = v.max(8.0),
+            _ => {}
+        }
+        self
+    }
+
+    /// Thickness of a circular progress ring.
+    pub fn thickness(mut self, v: f32) -> Element {
+        if let Widget::CircularProgress(x) = &mut self.widget {
+            x.thickness = v;
+        }
+        self
+    }
+
+    /// Decimal places for a number input.
+    pub fn decimals(mut self, n: usize) -> Element {
+        if let Widget::NumberInput(x) = &mut self.widget {
+            x.decimals = n;
+        }
+        self
+    }
+
+    /// Activation callback for a virtual list row.
+    pub fn on_activate(mut self, f: impl Fn(usize) + 'static) -> Element {
+        if let Widget::VirtualList(x) = &mut self.widget {
+            x.on_activate = Some(Rc::new(f));
+        }
+        self
+    }
+
+    /// Subtitle closure for a virtual list.
+    pub fn row_subtitle(mut self, f: impl Fn(usize) -> String + 'static) -> Element {
+        if let Widget::VirtualList(x) = &mut self.widget {
+            x.subtitle = Some(Rc::new(f));
+        }
+        self
+    }
+
+    /// Hide the scrollbar of a virtual list.
+    pub fn hide_scrollbar(mut self) -> Element {
+        if let Widget::VirtualList(x) = &mut self.widget {
+            x.show_scrollbar = false;
         }
         self
     }
@@ -1459,6 +1615,57 @@ impl Widget {
             (Icon(a), Icon(b)) => a.name == b.name && a.size == b.size && a.color == b.color,
             (Scroll(a), Scroll(b)) => a.direction == b.direction && a.show_scrollbar == b.show_scrollbar,
             (Canvas(a), Canvas(b)) => a.width == b.width && a.height == b.height && Rc::ptr_eq(&a.on_draw, &b.on_draw),
+            (Segmented(a), Segmented(b)) => {
+                a.options == b.options && a.disabled == b.disabled && a.selected.ptr_eq(&b.selected)
+            }
+            (Rating(a), Rating(b)) => a.max == b.max && a.size == b.size && a.disabled == b.disabled && a.value.ptr_eq(&b.value),
+            (NumberInput(a), NumberInput(b)) => {
+                a.min == b.min && a.max == b.max && a.step == b.step && a.decimals == b.decimals && a.disabled == b.disabled && a.value.ptr_eq(&b.value)
+            }
+            (Collapsible(a), Collapsible(b)) => {
+                a.title == b.title && a.subtitle == b.subtitle && a.open.ptr_eq(&b.open)
+            }
+            (Alert(a), Alert(b)) => {
+                a.tone == b.tone && a.title == b.title && a.message == b.message && a.dismissible == b.dismissible
+            }
+            (Chip(a), Chip(b)) => {
+                a.label == b.label
+                    && a.tone == b.tone
+                    && a.removable == b.removable
+                    && a.disabled == b.disabled
+                    && match (&a.selected, &b.selected) { (None, None) => true, (Some(x), Some(y)) => x.ptr_eq(y), _ => false }
+            }
+            (Pagination(a), Pagination(b)) => a.pages == b.pages && a.page.ptr_eq(&b.page),
+            (Breadcrumb(a), Breadcrumb(b)) => {
+                a.items == b.items
+                    && match (&a.on_select, &b.on_select) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        _ => false,
+                    }
+            }
+            (ColorPicker(a), ColorPicker(b)) => {
+                a.width == b.width && a.height == b.height && a.value.ptr_eq(&b.value)
+            }
+            (Stepper(a), Stepper(b)) => a.steps == b.steps && a.active.ptr_eq(&b.active),
+            (VirtualList(a), VirtualList(b)) => {
+                a.count == b.count
+                    && a.row_height == b.row_height
+                    && a.show_scrollbar == b.show_scrollbar
+                    && a.selected.ptr_eq(&b.selected)
+                    && Rc::ptr_eq(&a.label, &b.label)
+                    && match (&a.subtitle, &b.subtitle) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        _ => false,
+                    }
+            }
+            (CircularProgress(a), CircularProgress(b)) => {
+                a.value.same_as(&b.value) && a.size == b.size && a.thickness == b.thickness && a.tone == b.tone && a.show_label == b.show_label
+            }
+            (Sparkline(a), Sparkline(b)) => {
+                a.values == b.values && a.width == b.width && a.height == b.height && a.tone == b.tone && a.filled == b.filled
+            }
             _ => false,
         }
     }

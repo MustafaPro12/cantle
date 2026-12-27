@@ -32,11 +32,17 @@ pub struct Node {
     pub id: Id<Node>,
     pub widget: Widget,
     pub layout_style: LayoutStyle,
-    pub style: Style,
+    /// Visual style of the node. Boxed so a node stays compact (the hot
+    /// paint / layout walks touch many nodes per frame).
+    pub style: Box<Style>,
     pub children: Vec<Id<Node>>,
     pub parent: Option<Id<Node>>,
     pub key: Option<String>,
     pub a11y: A11y,
+    /// Explicit accessibility overrides from the element; kept so dynamic
+    /// values (slider positions, selection, page numbers) can be merged back
+    /// into `a11y` whenever the node changes.
+    pub a11y_override: Option<Box<A11y>>,
     pub on_click: Option<Callback>,
 
     /// Laid-out border box in absolute window coordinates.
@@ -62,6 +68,10 @@ pub struct Node {
 
     /// Memoized measurement for the current layout generation.
     pub cache: Option<MeasureCache>,
+
+    /// Interpolated style while a [`crate::animation::Transition`] runs.
+    /// `None` means the node's own `style` is painted directly.
+    pub anim_style: Option<Box<Style>>,
 }
 
 impl Node {
@@ -71,11 +81,12 @@ impl Node {
             id,
             widget,
             layout_style,
-            style,
+            style: Box::new(style),
             children: Vec::new(),
             parent: None,
             key: None,
             a11y,
+            a11y_override: None,
             on_click: None,
             rect: Rect::ZERO,
             content_size: (0.0, 0.0),
@@ -87,12 +98,19 @@ impl Node {
             paint_dirty: true,
             visible: true,
             cache: None,
+            anim_style: None,
         }
     }
 
     /// Widget kind name.
     pub fn kind(&self) -> &'static str {
         self.widget.name()
+    }
+
+    /// Style that is actually painted (animated style wins while a transition
+    /// is running).
+    pub fn effective_style(&self) -> &Style {
+        self.anim_style.as_deref().unwrap_or(&self.style)
     }
 }
 
@@ -130,5 +148,48 @@ pub fn default_a11y(widget: &Widget) -> A11y {
         Widget::Image(p) => A11y::new(Role::Image, p.label.clone()),
         Widget::Icon(p) => A11y::new(Role::Icon, p.name).hidden(true),
         Widget::Canvas(_) => A11y::new(Role::Canvas, ""),
+        Widget::Segmented(p) => {
+            let sel = p.options.get(p.selected.get().min(p.options.len().saturating_sub(1))).cloned().unwrap_or_default();
+            A11y::new(Role::TabList, "Segmented control").value(sel).focusable(true)
+        }
+        Widget::Rating(p) => A11y::new(Role::Slider, format!("Rating out of {}", p.max))
+            .value(format!("{}/{}", p.value.get(), p.max))
+            .focusable(true),
+        Widget::NumberInput(p) => A11y::new(Role::TextInput, "Number")
+            .value(format!("{:.*}", p.decimals, p.value.get()))
+            .focusable(true),
+        Widget::Collapsible(p) => A11y::new(Role::Button, p.title.clone())
+            .value(if p.open.get() { "expanded" } else { "collapsed" })
+            .focusable(true),
+        Widget::Alert(p) => {
+            let label = match &p.message {
+                Some(m) => format!("{}: {}", p.title, m),
+                None => p.title.clone(),
+            };
+            A11y::new(Role::Group, label)
+        }
+        Widget::Chip(p) => {
+            let mut a = A11y::new(Role::Button, p.label.clone()).focusable(true);
+            if let Some(s) = &p.selected {
+                a = a.checked(s.get());
+            }
+            a
+        }
+        Widget::Pagination(p) => A11y::new(Role::Group, "Pagination").value(format!("Page {} of {}", p.page.get() + 1, p.pages)),
+        Widget::Breadcrumb(p) => A11y::new(Role::Group, p.items.join(" / ")),
+        Widget::ColorPicker(p) => A11y::new(Role::Canvas, "Color picker").value(p.value.get().css()).focusable(true),
+        Widget::Stepper(p) => {
+            let cur = p.steps.get(p.active.get().min(p.steps.len().saturating_sub(1))).cloned().unwrap_or_default();
+            A11y::new(Role::Group, format!("Steps: {}", p.steps.join(", "))).value(cur)
+        }
+        Widget::VirtualList(p) => {
+            let mut a = A11y::new(Role::List, format!("{} rows", p.count));
+            if let Some(sel) = p.selected.get() {
+                a = a.value(format!("Row {} of {}", sel + 1, p.count));
+            }
+            a.focusable(true)
+        }
+        Widget::CircularProgress(p) => A11y::new(Role::ProgressBar, "").value(format!("{:.0}%", p.value.get() * 100.0)),
+        Widget::Sparkline(_) => A11y::new(Role::Image, "Sparkline chart"),
     }
 }

@@ -10,6 +10,7 @@
 //! sheets, toasts) are positioned separately by `layout_overlays`.
 
 use crate::app::{overlay_body_rect, Ui, OVERLAY_PAD, OVERLAY_TITLE_H};
+use crate::components::*;
 use crate::arena::Id;
 use crate::layout::*;
 use crate::node::{MeasureCache, Node};
@@ -60,7 +61,13 @@ impl Ui {
     fn is_absolute(&self, id: Id<Node>) -> bool {
         self.arena
             .get(id)
-            .map(|n| n.layout_style.position == Position::Absolute)
+            .map(|n| {
+                n.layout_style.position == Position::Absolute
+                    // A dismissed alert leaves the flow entirely: it takes no
+                    // space and no gap, exactly like an absolutely positioned
+                    // zero-size node.
+                    || matches!(&n.widget, Widget::Alert(p) if p.dismissed.get())
+            })
             .unwrap_or(false)
     }
 
@@ -212,6 +219,63 @@ impl Ui {
                 (tw + dot + 18.0, 22.0)
             }
             Widget::Avatar(p) => (p.size, p.size),
+            Widget::Segmented(p) => {
+                let w: f32 = p.options.iter().map(|o| self.measure.measure(o, 13.0, Weight::Medium, None).0 + 26.0).sum::<f32>() + 8.0;
+                (w.max(80.0), 36.0)
+            }
+            Widget::Rating(p) => (p.max as f32 * (p.size + 4.0), p.size + 6.0),
+            Widget::NumberInput(_) => (avail_w.unwrap_or(150.0), 38.0),
+            Widget::Collapsible(p) => {
+                let w = avail_w.unwrap_or(280.0);
+                if p.open.get() && !children.is_empty() {
+                    let (cw, ch) = self.measure_flow(&children, Direction::Column, gap, avail_w, avail_h.map(|h| (h - COLLAPSIBLE_HEADER).max(0.0)));
+                    (w.max(cw), COLLAPSIBLE_HEADER + gap + ch)
+                } else {
+                    (w, COLLAPSIBLE_HEADER)
+                }
+            }
+            Widget::Alert(p) => {
+                if p.dismissed.get() {
+                    return (0.0, 0.0);
+                }
+                let w = avail_w.unwrap_or(340.0);
+                let text_w = (w - 52.0 - if p.dismissible { 32.0 } else { 14.0 }).max(40.0);
+                let th = self.measure.measure(&p.title, 13.5, Weight::Medium, Some(text_w)).1;
+                let mh = match &p.message {
+                    Some(m) => 4.0 + self.measure.measure(m, 13.0, Weight::Regular, Some(text_w)).1,
+                    None => 0.0,
+                };
+                (w, 14.0 + th + mh + 14.0)
+            }
+            Widget::Chip(p) => {
+                let tw = self.measure.measure(&p.label, 12.5, Weight::Medium, None).0;
+                (tw + 22.0 + if p.removable { CHIP_REMOVE_W } else { 4.0 }, 28.0)
+            }
+            Widget::Pagination(p) => {
+                let (_, count) = pagination_window(p.pages, p.page.get());
+                (PAGINATION_ARROW * 2.0 + count as f32 * PAGINATION_BTN, 32.0)
+            }
+            Widget::Breadcrumb(p) => {
+                let w: f32 = p
+                    .items
+                    .iter()
+                    .map(|t| self.measure.measure(t, 13.5, Weight::Medium, None).0)
+                    .sum::<f32>()
+                    + BREADCRUMB_GAP * p.items.len().saturating_sub(1) as f32;
+                (w, 22.0)
+            }
+            Widget::ColorPicker(p) => (p.width, p.height),
+            Widget::Stepper(p) => (avail_w.unwrap_or(p.steps.len() as f32 * 120.0), 52.0),
+            Widget::VirtualList(p) => {
+                let content = p.count as f32 * p.row_height;
+                let h = match avail_h {
+                    Some(a) => content.min(a),
+                    None => content,
+                };
+                (avail_w.unwrap_or(320.0), h)
+            }
+            Widget::CircularProgress(p) => (p.size, p.size),
+            Widget::Sparkline(p) => (p.width, p.height),
             Widget::Dialog(_) | Widget::Sheet(_) | Widget::Toast(_) => (0.0, 0.0),
         }
     }
@@ -312,6 +376,23 @@ impl Ui {
 
     /// Assign the final rect of `id` and arrange its children.
     pub(crate) fn layout_node(&mut self, id: Id<Node>, x: f32, y: f32, w: f32, h: f32) {
+        let new_rect = Rect::new(x, y, w, h);
+        if self.laid_out {
+            // Incremental layout: any node whose box moves or resizes leaves
+            // pixels behind at its old position, so both boxes become damage.
+            let moved = match self.arena.get(id) {
+                Some(n) if n.rect != new_rect => {
+                    let old = self.effect_bounds_for(n, n.rect);
+                    let new_b = self.effect_bounds_for(n, new_rect);
+                    Some((old, new_b))
+                }
+                _ => None,
+            };
+            if let Some((old, new_b)) = moved {
+                self.layout_damage.push(old);
+                self.layout_damage.push(new_b);
+            }
+        }
         let (widget, children, ls) = match self.arena.get_mut(id) {
             Some(n) => {
                 n.rect = Rect::new(x, y, w, h);
@@ -330,6 +411,27 @@ impl Ui {
             Widget::Scroll(p) => self.scroll_children(id, &children, inner, &ls, p),
             Widget::List(p) => {
                 let content_h = p.items.len() as f32 * p.item_height;
+                let max_y = (content_h - inner.h).max(0.0);
+                if let Some(n) = self.arena.get_mut(id) {
+                    n.content_size = (inner.w, content_h);
+                    n.scroll.0 = 0.0;
+                    n.scroll.1 = n.scroll.1.clamp(0.0, max_y);
+                }
+            }
+            Widget::Collapsible(p) => {
+                if p.open.get() {
+                    let body = Rect::new(inner.x, inner.y + COLLAPSIBLE_HEADER + ls.gap, inner.w, (inner.h - COLLAPSIBLE_HEADER - ls.gap).max(0.0));
+                    self.flow_children(&children, body, Direction::Column, &ls);
+                } else {
+                    // Closed: collapse the children to zero size so they
+                    // neither paint nor hit-test.
+                    for c in children.iter().copied() {
+                        self.layout_node(c, inner.x, inner.y + COLLAPSIBLE_HEADER, 0.0, 0.0);
+                    }
+                }
+            }
+            Widget::VirtualList(p) => {
+                let content_h = p.count as f32 * p.row_height;
                 let max_y = (content_h - inner.h).max(0.0);
                 if let Some(n) = self.arena.get_mut(id) {
                     n.content_size = (inner.w, content_h);

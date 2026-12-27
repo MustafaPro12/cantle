@@ -38,14 +38,43 @@ pub struct Glyph {
     pub missing: bool,
 }
 
-/// The embedded font family plus a glyph cache. Not `Sync`; lives in a
-/// thread-local.
+/// A cached text layout: wrapped lines, their widths and the block size.
+/// Returned as an `Rc` so repeated layout and paint passes share one result.
+#[derive(Clone, Debug)]
+pub struct TextLayout {
+    pub lines: Vec<String>,
+    /// Width of each wrapped line at the requested size (logical px).
+    pub widths: Vec<f32>,
+    /// Widest line, clamped to `max_width` when one was given.
+    pub width: f32,
+    /// Total height: line count × line height.
+    pub height: f32,
+    /// Line box height for the requested size.
+    pub line_height: f32,
+}
+
+/// A cached run of positioned glyphs for one line of text.
+#[derive(Clone, Debug)]
+pub struct GlyphRun {
+    /// `(glyph, pen x offset from the line origin)` pairs.
+    pub glyphs: Vec<(Rc<Glyph>, f32)>,
+    /// Total advance width of the run.
+    pub width: f32,
+}
+
+/// The embedded font family plus glyph, layout and glyph-run caches. Not
+/// `Sync`; lives in a thread-local.
 pub struct Fonts {
     regular: Font,
     medium: Font,
     bold: Font,
     cache: RefCell<HashMap<(char, u32, u8), Rc<Glyph>>>,
+    layouts: RefCell<HashMap<(String, u32, u8, Option<u32>), Rc<TextLayout>>>,
+    runs: RefCell<HashMap<(String, u32, u8), Rc<GlyphRun>>>,
 }
+
+/// Upper bound for the text layout / glyph-run caches before they are reset.
+const LAYOUT_CACHE_LIMIT: usize = 8192;
 
 impl Fonts {
     /// Parse the three embedded fonts. Cheap enough to do once per thread
@@ -59,6 +88,8 @@ impl Fonts {
             medium: parse(ROBOTO_MEDIUM),
             bold: parse(ROBOTO_BOLD),
             cache: RefCell::new(HashMap::new()),
+            layouts: RefCell::new(HashMap::new()),
+            runs: RefCell::new(HashMap::new()),
         }
     }
 
@@ -100,6 +131,75 @@ impl Fonts {
 
     /// Greedy word wrap at `max_width` (logical px). Explicit `\n` breaks.
     pub fn wrap(&self, text: &str, size: f32, weight: Weight, max_width: Option<f32>) -> Vec<String> {
+        self.layout(text, size, weight, max_width).lines.clone()
+    }
+
+    /// Cached text layout: wraps once per `(text, size, weight, max_width)`
+    /// and remembers line widths and the block height. Both the layout
+    /// engine (through [`Fonts::measure`]) and the paint passes use this.
+    pub fn layout(&self, text: &str, size: f32, weight: Weight, max_width: Option<f32>) -> Rc<TextLayout> {
+        let key = (text.to_string(), size.to_bits(), weight.numeric() as u8, max_width.map(|w| w.to_bits()));
+        if let Some(l) = self.layouts.borrow().get(&key) {
+            return Rc::clone(l);
+        }
+        let lines = self.wrap_raw(text, size, weight, max_width);
+        let widths: Vec<f32> = lines.iter().map(|l| self.text_width(l, size, weight)).collect();
+        let mut width = widths.iter().copied().fold(0.0f32, f32::max);
+        if let Some(limit) = max_width {
+            width = width.min(limit);
+        }
+        let lh = line_height(size, weight);
+        let layout = Rc::new(TextLayout {
+            height: lines.len().max(1) as f32 * lh,
+            width,
+            widths,
+            line_height: lh,
+            lines,
+        });
+        let mut cache = self.layouts.borrow_mut();
+        if cache.len() >= LAYOUT_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, Rc::clone(&layout));
+        layout
+    }
+
+    /// Cached glyph placement for a single line at `px` (already scaled by
+    /// the surface scale). Kerning and advances are resolved once per line.
+    pub fn glyph_run(&self, line: &str, px: f32, weight: Weight) -> Rc<GlyphRun> {
+        let key = (line.to_string(), px.to_bits(), weight.numeric() as u8);
+        if let Some(r) = self.runs.borrow().get(&key) {
+            return Rc::clone(r);
+        }
+        let mut glyphs = Vec::with_capacity(line.chars().count());
+        let mut pen = 0.0f32;
+        let mut prev: Option<char> = None;
+        for ch in line.chars() {
+            if let Some(p) = prev {
+                pen += self.kern(p, ch, px, weight);
+            }
+            let g = self.glyph(ch, px, weight);
+            pen += g.advance;
+            glyphs.push((g, pen));
+            prev = Some(ch);
+        }
+        // Convert cumulative advances to per-glyph pen offsets.
+        let mut prev_x = 0.0f32;
+        let mut out = Vec::with_capacity(glyphs.len());
+        for (g, end) in glyphs {
+            out.push((g, prev_x));
+            prev_x = end;
+        }
+        let run = Rc::new(GlyphRun { glyphs: out, width: prev_x });
+        let mut cache = self.runs.borrow_mut();
+        if cache.len() >= LAYOUT_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, Rc::clone(&run));
+        run
+    }
+
+    fn wrap_raw(&self, text: &str, size: f32, weight: Weight, max_width: Option<f32>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for paragraph in text.split('\n') {
             let Some(limit) = max_width else {
@@ -209,12 +309,8 @@ impl Fonts {
                 (w, lines.max(1) as f32 * lh)
             }
             Some(limit) => {
-                let wrapped = self.wrap(text, size, weight, Some(limit));
-                let mut w = 0.0f32;
-                for l in &wrapped {
-                    w = w.max(self.text_width(l, size, weight));
-                }
-                (w.min(limit), wrapped.len().max(1) as f32 * lh)
+                let layout = self.layout(text, size, weight, Some(limit));
+                (layout.width, layout.height)
             }
         }
     }
@@ -300,6 +396,27 @@ mod tests {
         for l in &lines {
             assert!(m.measure(l, 16.0, Weight::Regular, None).0 <= 60.5);
         }
+    }
+
+    #[test]
+    fn layout_and_glyph_runs_are_cached() {
+        with_fonts(|f| {
+            let a = f.layout("Cache me if you can, across frames", 14.0, Weight::Regular, Some(120.0));
+            let b = f.layout("Cache me if you can, across frames", 14.0, Weight::Regular, Some(120.0));
+            assert!(Rc::ptr_eq(&a, &b), "layout must come from the cache");
+            assert!(a.lines.len() >= 2);
+            assert_eq!(a.lines.len(), a.widths.len());
+            assert!(a.height >= a.line_height);
+            assert!(a.width <= 120.0 + 0.01);
+            let r1 = f.glyph_run("Hello", 16.0, Weight::Bold);
+            let r2 = f.glyph_run("Hello", 16.0, Weight::Bold);
+            assert!(Rc::ptr_eq(&r1, &r2), "glyph run must come from the cache");
+            assert_eq!(r1.glyphs.len(), 5);
+            assert!((r1.width - f.text_width("Hello", 16.0, Weight::Bold)).abs() < 0.01);
+            // Different widths must not collide in the layout cache.
+            let c = f.layout("Cache me if you can, across frames", 14.0, Weight::Regular, Some(400.0));
+            assert!(c.lines.len() < a.lines.len());
+        });
     }
 
     #[test]
