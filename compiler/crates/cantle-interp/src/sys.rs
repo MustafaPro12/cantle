@@ -69,6 +69,7 @@ pub const PROCESS_FNS: &[&str] = &["std.process.run", "std.process.run_with_env"
 
 /// Platform constants exposed as `std.sys.*` constants.
 pub fn consts() -> Vec<(&'static str, i64)> {
+    #[allow(unused_mut)]
     let mut out = vec![
         ("std.sys.PROT_NONE", 0),
         ("std.sys.PROT_READ", 1),
@@ -517,38 +518,112 @@ fn os_uid(effective: bool) -> Option<u32> {
     Some(unix::uid(effective))
 }
 
-#[cfg(not(unix))]
-fn unsupported<T>() -> Result<T, String> {
-    Err("not supported on this platform (Unix only)".to_string())
+// ---------------------------------------------------------------------------
+// Windows virtual memory (VirtualAlloc / VirtualFree / VirtualProtect)
+// ---------------------------------------------------------------------------
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
+        fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
+        fn VirtualProtect(addr: *mut c_void, size: usize, new_protect: u32, old: *mut u32) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
+    const MEM_RELEASE: u32 = 0x8000;
+    const PAGE_NOACCESS: u32 = 0x01;
+    const PAGE_READONLY: u32 = 0x02;
+    const PAGE_READWRITE: u32 = 0x04;
+    const PAGE_EXECUTE: u32 = 0x10;
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    fn last_error() -> String {
+        format!("Windows error {}", unsafe { GetLastError() })
+    }
+    /// Maps POSIX protection bits to a Windows page protection.
+    fn protect(prot: i32) -> u32 {
+        let r = prot & 1 != 0;
+        let w = prot & 2 != 0;
+        let x = prot & 4 != 0;
+        match (r, w, x) {
+            (false, _, false) => PAGE_NOACCESS,
+            (true, false, false) => PAGE_READONLY,
+            (true, true, false) => PAGE_READWRITE,
+            (false, _, true) => PAGE_EXECUTE,
+            (true, false, true) => PAGE_EXECUTE_READ,
+            (true, true, true) => PAGE_EXECUTE_READWRITE,
+        }
+    }
+    pub fn mmap(addr: i64, len: usize, prot: i32, _flags: i32, _fd: i32, _offset: i64) -> Result<i64, String> {
+        let base = addr as usize as *mut c_void;
+        let p = unsafe { VirtualAlloc(base, len, MEM_COMMIT | MEM_RESERVE, protect(prot)) };
+        if p.is_null() {
+            return Err(last_error());
+        }
+        Ok(p as usize as i64)
+    }
+    pub fn munmap(addr: i64, _len: usize) -> Result<(), String> {
+        let ok = unsafe { VirtualFree(addr as usize as *mut c_void, 0, MEM_RELEASE) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+    pub fn mprotect(addr: i64, len: usize, prot: i32) -> Result<(), String> {
+        let mut old = 0u32;
+        let ok = unsafe { VirtualProtect(addr as usize as *mut c_void, len, protect(prot), &mut old) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
 }
-
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn os_mmap(addr: i64, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> Result<i64, String> {
+    win::mmap(addr, len, prot, flags, fd, offset)
+}
+#[cfg(windows)]
+fn os_munmap(addr: i64, len: usize) -> Result<(), String> {
+    win::munmap(addr, len)
+}
+#[cfg(windows)]
+fn os_mprotect(addr: i64, len: usize, prot: i32) -> Result<(), String> {
+    win::mprotect(addr, len, prot)
+}
+#[cfg(not(any(unix, windows)))]
+fn unsupported<T>() -> Result<T, String> {
+    Err("not supported on this platform (Unix and Windows only)".to_string())
+}
+#[cfg(not(any(unix, windows)))]
 fn os_mmap(_: i64, _: usize, _: i32, _: i32, _: i32, _: i64) -> Result<i64, String> {
     unsupported()
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn os_munmap(_: i64, _: usize) -> Result<(), String> {
     unsupported()
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn os_mprotect(_: i64, _: usize, _: i32) -> Result<(), String> {
     unsupported()
 }
 #[cfg(not(unix))]
 fn os_fork() -> Result<i32, String> {
-    unsupported()
+    Err("`std.sys.fork` is not available on Windows; use `std.process.run` to start a program".to_string())
 }
 #[cfg(not(unix))]
 fn os_exec(_: &str, _: &[String], _: Option<&[String]>) -> Result<(), String> {
-    unsupported()
+    Err("`std.sys.exec` is not available on Windows; use `std.process.run` to start a program".to_string())
 }
 #[cfg(not(unix))]
 fn os_waitpid(_: i32) -> Result<i32, String> {
-    unsupported()
+    Err("`std.sys.waitpid` is not available on Windows; `std.process.run` waits for the program itself".to_string())
 }
 #[cfg(not(unix))]
 fn os_kill(_: i32, _: i32) -> Result<(), String> {
-    unsupported()
+    Err("`std.sys.kill` is not available on Windows".to_string())
 }
 #[cfg(not(unix))]
 fn os_uid(_: bool) -> Option<u32> {

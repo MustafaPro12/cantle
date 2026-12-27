@@ -87,10 +87,27 @@ fn in_path(name: &str) -> bool {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(path) {
-        Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(path) {
+            Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows has no execute bit; a file with a runnable extension counts.
+        if !path.is_file() {
+            return false;
+        }
+        match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) => {
+                let e = ext.to_ascii_lowercase();
+                e == "exe" || e == "bat" || e == "cmd" || e == "com"
+            }
+            None => true,
+        }
     }
 }
 

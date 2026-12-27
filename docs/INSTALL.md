@@ -1,13 +1,26 @@
 # Installing Cantle
 
 The `cantle` command is a single binary that contains the lexer, parser,
-interpreter, REPL and package manager. It installs with one `curl` line on Linux
-and macOS, and it can also be built from source with Cargo.
+interpreter, REPL and package manager. It installs with one line on Linux,
+macOS and Termux (`curl ... | sh`), on Windows PowerShell (`irm ... | iex`) and
+on Windows CMD (`install.cmd`), and it can also be built from source with
+Cargo.
 
 ## One-line install
 
+Linux, macOS and Termux (POSIX `sh`):
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+```
+
+Windows 10/11, 64-bit, PowerShell 5.1 or newer:
+```powershell
+irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+```
+
+Windows 10/11, 64-bit, Command Prompt (CMD):
+```bat
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
 ```
 
 The script is plain POSIX `sh` and does this:
@@ -34,7 +47,7 @@ atomically.
 Pass options through `sh`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --version 0.2.0
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --version 0.3.0
 curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --no-modify-path
 ```
 
@@ -58,7 +71,7 @@ Fetching the source from https://github.com/MustafaPro12/cantle (main)...
 Building the compiler in release mode (this takes a minute)...
 Installed /home/ada/.cantle/bin/cantle
 Added /home/ada/.cantle/bin to PATH in /home/ada/.bashrc
-cantle 0.2.0
+cantle 0.3.0
 
 Cantle is installed. Open a new terminal, or run:
     export PATH="/home/ada/.cantle/bin:$PATH"
@@ -103,6 +116,72 @@ cantle search
 See [PACKAGES.md](PACKAGES.md) for the registry rules, `cantle add`, `install`,
 `publish` and the module system.
 
+## Windows
+`install.ps1` (PowerShell 5.1+ or PowerShell 7) detects 64-bit Windows and
+downloads `cantle-x86_64-pc-windows-gnu.zip` from the latest release (or `v<version>`
+with `-Version`), unpacks `cantle.exe` to `%CANTLE_HOME%\bin\cantle.exe`
+(default `%USERPROFILE%\.cantle\bin\cantle.exe`), adds that directory to the
+user `PATH` (no administrator rights needed; the user registry value is updated)
+and runs `cantle.exe --version`. On Windows on Arm the x64 build is installed and
+runs under the system's x64 emulation. 32-bit Windows is not supported.
+`install.cmd` is a small wrapper for CMD: it downloads `install.ps1` with the
+PowerShell that ships with Windows and runs it with the same arguments.
+
+```powershell
+# PowerShell: latest release
+irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+# a specific release
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1))) -Version 0.3.0
+# from a local checkout (run inside the checkout)
+.\install.ps1 -From C:\src\cantle
+.\install.ps1 -Help
+```
+
+```bat
+:: CMD
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
+```
+
+Open a new terminal afterwards so `PATH` is reloaded, then run `cantle --version`,
+`cantle new hello`, `cd hello` and `cantle run`.
+
+Windows notes:
+- `std.process.run` works. POSIX process calls without a Windows equivalent
+  (`std.sys.fork`, `exec`, `waitpid`, `kill`, `getuid`, `geteuid`) return an
+  error; use `std.process.run` instead.
+- `std.sys.mmap`/`munmap`/`mprotect` are backed by `VirtualAlloc`/`VirtualFree`/
+  `VirtualProtect`; `std.crypto.random_*` uses `BCryptGenRandom`.
+- The native x86 code generator (`cantle build`) needs GNU `as` and `ld`
+  (for example from MSYS2 or MinGW-w64) on `PATH`, or `CANTLE_AS`/`CANTLE_LD`
+  pointing at them; `cantle run`, `check`, `test`, `repl`, `build --target web`
+  and `cantle ui` do not need them.
+- The prebuilt `cantle.exe` is compiled with the GNU toolchain
+  (`x86_64-pc-windows-gnu`) and links only Windows system DLLs.
+
+## Termux (Android)
+In Termux on an arm64 Android device (Android 7.0 / API 24 or newer):
+```sh
+pkg install curl
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+```
+`install.sh` recognises Termux (`TERMUX_VERSION`, `PREFIX`, or the Termux
+prefix directory), downloads `cantle-aarch64-linux-android.tar.gz`, installs
+`~/.cantle/bin/cantle` (override the root with `CANTLE_HOME`) and adds it to
+`~/.bashrc` (and `~/.profile` or the fish config when present). Open a new
+Termux session or run the `export PATH=...` line it prints.
+
+Termux notes:
+- The prebuilt binary is built for Android's bionic C library (API 24+) and
+  links only `libc`, `libm` and `libdl`; no other Termux packages are required.
+- Cantle UI has no native desktop window on Android: `cantle ui run` prints a
+  hint and exits. Render interfaces headlessly instead:
+  `cantle ui render app.cnt --screenshot out.png` (also `--svg`, `--html`).
+- `cantle build` (the native x86 code generator) needs GNU `as`/`ld` for
+  aarch64, which Termux does not ship by default; use `cantle run`, `cantle test`,
+  `cantle check`, `cantle repl` and `cantle build --target web` instead.
+- 32-bit (`arm`) and `x86_64` Android devices have no prebuilt binary; the
+  installer stops with a message asking for an arm64 device.
+
 ## Building from source
 
 Requires Rust 1.75 or newer and Cargo.
@@ -130,7 +209,8 @@ cargo test --workspace
 | Linux aarch64 | `cantle-aarch64-unknown-linux-gnu.tar.gz` | Yes |
 | macOS x86_64 | `cantle-x86_64-apple-darwin.tar.gz` | Yes |
 | macOS Apple silicon | `cantle-aarch64-apple-darwin.tar.gz` | Yes |
-| Windows | Not yet — use WSL | Not tested |
+| Windows x86_64 (10/11) | `cantle-x86_64-pc-windows-gnu.zip` (`cantle.exe`) | Yes, with Rust and a C linker (MSVC Build Tools or MinGW) |
+| Termux / Android arm64 | `cantle-aarch64-linux-android.tar.gz` | Yes, with Rust and the Android NDK |
 
 A prebuilt archive is expected to contain a single executable named `cantle` at
 the top level. When no archive exists for the platform, the installer builds from

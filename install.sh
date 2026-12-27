@@ -6,6 +6,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
 #
+# Works on Linux (x86_64, aarch64), macOS (builds from source) and Termux on
+# Android (aarch64; prebuilt Android binary). Windows users run install.ps1 in
+# PowerShell or install.cmd in CMD.
+#
 # Options:
 #   --version <v>       Install release v<v> (default: the latest release)
 #   --from <dir>        Build from a local Cantle checkout instead of downloading
@@ -109,19 +113,35 @@ detect_target() {
     os="$(uname -s 2>/dev/null || echo unknown)"
     arch="$(uname -m 2>/dev/null || echo unknown)"
     case "$os" in
-        Linux) os_part="unknown-linux-gnu" ;;
+        Linux)
+            if [ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ] || [ "${PREFIX:-}" = "/data/data/com.termux/files/usr" ]; then
+                # Termux on Android: bionic libc, so the Android build is used.
+                os_part="linux-android"
+            else
+                os_part="unknown-linux-gnu"
+            fi
+            ;;
         Darwin) os_part="apple-darwin" ;;
-        *) die "unsupported operating system \`$os\`; build from source with --from <dir>" ;;
+        *) die "unsupported operating system \`$os\`; on Windows use install.ps1 (PowerShell) or install.cmd (CMD); elsewhere build from source with --from <dir>" ;;
     esac
     case "$arch" in
         x86_64|amd64) arch_part="x86_64" ;;
         arm64|aarch64) arch_part="aarch64" ;;
         *) die "unsupported processor \`$arch\`; build from source with --from <dir>" ;;
     esac
+    if [ "$os_part" = "linux-android" ] && [ "$arch_part" != "aarch64" ]; then
+        die "Termux builds are published for arm64 (aarch64) only; this device reports \`$arch\`. Build from source with --from <dir>"
+    fi
     printf '%s-%s' "$arch_part" "$os_part"
 }
 
 TARGET="$(detect_target)"
+# detect_target runs in a subshell (command substitution); remember whether
+# this is Termux here so the PATH section below can branch on it.
+case "$TARGET" in
+    *-linux-android) IS_TERMUX=1 ;;
+    *) IS_TERMUX=0 ;;
+esac
 say "Cantle installer: $(uname -s) $(uname -m) -> $TARGET"
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t cantle-install)"
@@ -265,7 +285,16 @@ if [ "$MODIFY_PATH" -eq 1 ]; then
         fish) primary="$HOME/.config/fish/config.fish" ;;
         *) primary="$HOME/.profile" ;;
     esac
-    if [ "$shell_name" = "fish" ]; then
+    if [ "$IS_TERMUX" -eq 1 ]; then
+        # Termux reads ~/.bashrc for interactive bash and ~/.profile for login shells.
+        [ -f "$HOME/.bashrc" ] || : > "$HOME/.bashrc"
+        add_block "$HOME/.bashrc" "export PATH=\"$BIN_DIR:\$PATH\"" "Added by the Cantle installer"
+        if [ "$shell_name" = "fish" ] && [ -d "$HOME/.config/fish" ]; then
+            add_block "$HOME/.config/fish/config.fish" "set -gx PATH \"$BIN_DIR\" \$PATH" "Added by the Cantle installer"
+        elif [ -f "$HOME/.profile" ]; then
+            add_block "$HOME/.profile" "export PATH=\"$BIN_DIR:\$PATH\"" "Added by the Cantle installer"
+        fi
+    elif [ "$shell_name" = "fish" ]; then
         mkdir -p "$HOME/.config/fish"
         [ -f "$primary" ] || : > "$primary"
         add_block "$primary" "set -gx PATH \"$BIN_DIR\" \$PATH" "Added by the Cantle installer"

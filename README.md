@@ -4,7 +4,7 @@
 
 **The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · 0.2.0 released — type checker, AI stack, web target, 2D games, Cantle UI from Cantle, CantleOS 0.2
+Cantle Programming Language · 0.3.0 released — runs on Linux, macOS, Windows (CMD and PowerShell) and Termux
 
 </div>
 
@@ -107,11 +107,25 @@ For the full plan see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md
 
 ## Running Cantle today
 
-Install the `cantle` command (Linux and macOS, POSIX `sh`; a prebuilt release is downloaded when one exists, otherwise the compiler is built from source with Cargo):
+Install the `cantle` command. Linux, macOS and Termux (POSIX `sh`; a prebuilt release is downloaded when one exists, otherwise the compiler is built from source with Cargo):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
 ```
+
+Windows 10/11 (64-bit), PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+```
+
+Windows CMD:
+
+```bat
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
+```
+
+On Termux install `curl` first (`pkg install curl`); the installer detects Termux, downloads the arm64 Android build and adds `~/.cantle/bin` to `~/.bashrc`. On Termux, `cantle ui run` has no desktop window: render interfaces headlessly with `cantle ui render <file> --screenshot out.png` (or `--svg`, `--html`). See [`docs/INSTALL.md`](docs/INSTALL.md) for the Windows and Termux details.
 
 Then write, run and share Cantle code:
 

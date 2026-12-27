@@ -30,23 +30,37 @@
 //! those tiles to the window.
 
 pub mod blit;
+#[cfg(not(target_os = "android"))]
 pub mod input;
 pub mod pacing;
 
 use std::fmt;
+#[cfg(not(target_os = "android"))]
 use std::num::NonZeroU32;
 use std::rc::Rc;
+#[cfg(not(target_os = "android"))]
 use std::sync::Arc;
+#[cfg(not(target_os = "android"))]
 use std::time::{Duration, Instant};
 
-use cantle_ui_core::{clock, Element, Rect, RenderCommand, Theme, Ui};
-use cantle_ui_render::{FontdueMeasure, Surface as RenderSurface};
+use cantle_ui_core::{Element, Theme, Ui};
+#[cfg(not(target_os = "android"))]
+use cantle_ui_core::{clock, Rect, RenderCommand};
+use cantle_ui_render::FontdueMeasure;
+#[cfg(not(target_os = "android"))]
+use cantle_ui_render::Surface as RenderSurface;
+#[cfg(not(target_os = "android"))]
 use winit::application::ApplicationHandler;
+#[cfg(not(target_os = "android"))]
 use winit::dpi::{LogicalSize, PhysicalSize};
+#[cfg(not(target_os = "android"))]
 use winit::event::WindowEvent;
+#[cfg(not(target_os = "android"))]
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(not(target_os = "android"))]
 use winit::window::{Window, WindowId};
 
+#[cfg(not(target_os = "android"))]
 pub use input::{button_input, key_inputs, named_key, scroll_input, InputState, Modifiers, RawInput, LINE_PX};
 pub use pacing::{NextWake, Pacing, DEFAULT_REFRESH_HZ, MAX_DT_MS};
 
@@ -191,6 +205,7 @@ impl WindowApp {
     ///
     /// Returns an error when the platform cannot provide an event loop or a
     /// window (a headless machine, a missing display server).
+#[cfg(not(target_os = "android"))]
     pub fn run(self) -> Result<(), WindowError> {
         let event_loop = EventLoop::new().map_err(|e| WindowError::EventLoop(e.to_string()))?;
         event_loop.set_control_flow(ControlFlow::Wait);
@@ -205,8 +220,20 @@ impl WindowApp {
         }
         result.map_err(|e| WindowError::EventLoop(e.to_string()))
     }
+
+    /// Android/Termux has no desktop window server (`winit` and `softbuffer`
+    /// are not linked there). The engine still renders to images, so the
+    /// caller gets a pointer to the headless renderers instead of a crash.
+    #[cfg(target_os = "android")]
+    pub fn run(self) -> Result<(), WindowError> {
+        let _ = (&self.make, &self.theme);
+        Err(WindowError::EventLoop(
+            "native windows are not available on Android/Termux; render the interface headlessly with `cantle ui render <file> --screenshot out.png` (or --svg / --html) instead".to_string(),
+        ))
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 /// One live window: platform window, presentation surface, engine and pixel
 /// buffer.
 struct Running {
@@ -228,6 +255,7 @@ struct Running {
     error: Option<WindowError>,
 }
 
+#[cfg(not(target_os = "android"))]
 /// Rolling one-second frame report printed to stderr when `CANTLE_UI_STATS`
 /// is set. It measures what the backend controls: frames presented per second,
 /// the time spent producing a frame (engine + rasteriser) and the time spent
@@ -239,6 +267,7 @@ struct Stats {
     blit_ms: f64,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Stats {
     fn enabled() -> bool {
         std::env::var_os("CANTLE_UI_STATS").is_some_and(|v| !v.is_empty() && v != "0")
@@ -270,6 +299,7 @@ impl Stats {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Running {
     fn new(config: WindowApp, event_loop: &ActiveEventLoop) -> Result<Running, WindowError> {
         let attrs = Window::default_attributes()
@@ -412,6 +442,7 @@ impl Running {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct App {
     config: Option<WindowApp>,
     running: Option<Running>,
@@ -420,6 +451,7 @@ struct App {
     trace: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
@@ -511,7 +543,7 @@ impl ApplicationHandler for App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
     use cantle_ui_core::{EventKind, Key, MouseButton};

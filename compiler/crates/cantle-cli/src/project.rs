@@ -410,6 +410,24 @@ pub fn load_project(start: &Path) -> Result<Option<Project>, String> {
     }
 }
 
+/// The user's home directory: `HOME` on Unix (Termux included), `USERPROFILE`
+/// on Windows, falling back to `HOMEDRIVE` + `HOMEPATH` and then `.`.
+pub fn home_dir() -> String {
+    if let Ok(h) = std::env::var("HOME") {
+        if !h.trim().is_empty() {
+            return h;
+        }
+    }
+    if let Ok(h) = std::env::var("USERPROFILE") {
+        if !h.trim().is_empty() {
+            return h;
+        }
+    }
+    match (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        (Ok(d), Ok(p)) if !d.trim().is_empty() => format!("{}{}", d, p),
+        _ => ".".to_string(),
+    }
+}
 /// `CANTLE_HOME`, or `~/.cantle` when it is not set.
 pub fn cantle_home() -> PathBuf {
     if let Ok(h) = std::env::var("CANTLE_HOME") {
@@ -417,7 +435,7 @@ pub fn cantle_home() -> PathBuf {
             return PathBuf::from(h);
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let home = home_dir();
     PathBuf::from(home).join(".cantle")
 }
 

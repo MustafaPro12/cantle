@@ -10,5 +10,9 @@ rust-version.workspace = true
 cantle-ui-core = { workspace = true }
 cantle-ui-render = { workspace = true }
 cantle-ui = { workspace = true }
+# The windowing crates are not available for Android/Termux (no winit event
+# loop there); the crate then builds a stub that reports the limitation and
+# points at the headless renderers.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 winit = "0.30"
 softbuffer = "0.4"

@@ -2,6 +2,14 @@
 
 This project follows [Semantic Versioning](https://semver.org/). The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.0] - 2026-12-28
+### Added
+- Windows support (64-bit Windows 10/11): prebuilt `cantle.exe` (`cantle-x86_64-pc-windows-gnu.zip`), a PowerShell installer `install.ps1` (`irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex`) and a CMD wrapper `install.cmd`; the installer adds `%CANTLE_HOME%\bin` (default `%USERPROFILE%\.cantle\bin`) to the user PATH and falls back to building with Cargo
+- Windows runtime layer: `std.crypto.random_*` uses `BCryptGenRandom`, `std.sys.mmap`/`munmap`/`mprotect` are emulated with `VirtualAlloc`/`VirtualFree`/`VirtualProtect`, the Cantle home directory honours `USERPROFILE` (`HOMEDRIVE`+`HOMEPATH`), the native toolchain lookup understands `.exe`/`.bat`/`.cmd`/`.com`, and process functions that POSIX provides but Windows does not (`std.sys.fork`, `exec`, `waitpid`, `kill`, `getuid`, `geteuid`) return a clear error pointing at `std.process.run`
+- Termux (Android) support: prebuilt `cantle-aarch64-linux-android.tar.gz` (Android API 24+, arm64), Termux detection in `install.sh` (via `TERMUX_VERSION`, `PREFIX` or the Termux prefix directory), and PATH setup in `~/.bashrc` (plus `~/.profile` or the fish config)
+- Cantle UI on Android/Termux: the native window backend (`winit`/`softbuffer`) is not linked on Android; `cantle ui run` reports that a desktop window is unavailable and points at the headless renderers (`cantle ui render <file> --screenshot out.png`, `--svg`, `--html`), which work on Termux
+### Changed
+- Version 0.3.0
 ## [0.2.0] - 2026-12-28
 
 ### Added

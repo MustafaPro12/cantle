@@ -7,6 +7,7 @@
 //! a `String` (its UTF-8 bytes are hashed) or as a `List<Int>` of byte values
 //! (`0..=255`).
 
+#[cfg(unix)]
 use std::io::Read;
 
 use cantle_diag::Span;
@@ -267,7 +268,9 @@ pub fn bytes_value(bytes: &[u8]) -> Value {
     Value::list(bytes.iter().map(|b| Value::Int(*b as i64)).collect())
 }
 
-/// Reads randomness from the operating system (`/dev/urandom`).
+/// Reads randomness from the operating system: `/dev/urandom` on Unix
+/// (Linux, macOS, Android/Termux) and `BCryptGenRandom` on Windows.
+#[cfg(unix)]
 pub fn os_random(n: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; n];
     if n == 0 {
@@ -278,6 +281,63 @@ pub fn os_random(n: usize) -> Result<Vec<u8>, String> {
     f.read_exact(&mut buf)
         .map_err(|e| format!("cannot read /dev/urandom: {}", e))?;
     Ok(buf)
+}
+/// Reads randomness from the operating system's CSPRNG
+/// (`BCryptGenRandom` with `BCRYPT_USE_SYSTEM_PREFERRED_RNG`).
+#[cfg(windows)]
+pub fn os_random(n: usize) -> Result<Vec<u8>, String> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut core::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let mut buf = vec![0u8; n];
+    if n == 0 {
+        return Ok(buf);
+    }
+    let mut done = 0usize;
+    while done < n {
+        let chunk = (n - done).min(0x1000_0000) as u32;
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                buf[done..].as_mut_ptr(),
+                chunk,
+                0x0000_0002, // BCRYPT_USE_SYSTEM_PREFERRED_RNG
+            )
+        };
+        if status < 0 {
+            return Err(format!(
+                "BCryptGenRandom failed (NTSTATUS 0x{:08x})",
+                status as u32
+            ));
+        }
+        done += chunk as usize;
+    }
+    Ok(buf)
+}
+/// Fallback for targets that are neither Unix nor Windows (for example
+/// `wasm32-unknown-unknown` in the browser playground): a deterministic
+/// xorshift seeded from the clock, good enough for tests and demos only.
+#[cfg(not(any(unix, windows)))]
+pub fn os_random(n: usize) -> Result<Vec<u8>, String> {
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15)
+        | 1;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push((state >> 24) as u8);
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
