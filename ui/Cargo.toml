@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cantle-ui-core",
+    "crates/cantle-ui-render",
+    "crates/cantle-ui",
+    "crates/cantle-ui-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+rust-version = "1.80"
+authors = ["The Cantle Project"]
+repository = "https://github.com/cantle-lang/cantle"
+
+[workspace.dependencies]
+cantle-ui-core = { path = "crates/cantle-ui-core" }
+cantle-ui-render = { path = "crates/cantle-ui-render" }
+cantle-ui = { path = "crates/cantle-ui" }
+png = "0.17"
+fontdue = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"

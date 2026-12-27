@@ -1,0 +1,12 @@
+[package]
+name = "cantle-ui-render"
+description = "Cantle UI renderers: CPU software rasterizer (PNG), SVG and HTML snapshots with embedded fonts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-ui-core = { workspace = true }
+png = { workspace = true }
+fontdue = { workspace = true }

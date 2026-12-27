@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.078"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#4f46e5" flood-opacity="1.000"/></filter></defs>
+    <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#f3f4f7"/>
+    <rect x="320.00" y="102.50" width="560.00" height="556.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh0)"/>
+    <rect x="488.38" y="142.50" width="34.00" height="34.00" rx="10.20" fill="#4f46e5" filter="url(#sh1)"/>
+    <text x="499.81" y="166.10" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="17.00" font-weight="700" fill="#ffffff" text-anchor="start"><tspan x="499.81" dy="0.00">C</tspan></text>
+    <text x="532.38" y="163.77" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="700" fill="#5b6272" text-anchor="start"><tspan x="532.38" dy="0.00">CANTLE UI</tspan></text>
+    <rect x="596.88" y="152.50" width="1.00" height="14.00" rx="0.00" fill="#e1e4eb"/>
+    <text x="607.88" y="163.77" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="700" fill="#4f46e5" text-anchor="start"><tspan x="607.88" dy="0.00">REACTIVE COUNTER</tspan></text>
+    <text x="600.00" y="314.40" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="104.00" font-weight="700" fill="#4f46e5" text-anchor="middle"><tspan x="600.00" dy="0.00">0</tspan></text>
+    <text x="600.00" y="362.21" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="16.00" font-weight="500" fill="#12141a" text-anchor="middle"><tspan x="600.00" dy="0.00">0 clicks registered</tspan></text>
+    <text x="600.00" y="405.63" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.50" font-weight="400" fill="#5b6272" text-anchor="middle"><tspan x="600.00" dy="0.00">Signals update the labels and history. The arena stores the interface</tspan><tspan x="600.00" dy="21.00">without a tracing garbage collector, while dirty tracking limits layout</tspan><tspan x="600.00" dy="21.00">work.</tspan></text>
+    <rect x="486.38" y="474.50" width="66.53" height="44.00" rx="10.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1"/>
+    <line x1="507.71" y1="496.50" x2="517.05" y2="496.50" stroke="#12141a" stroke-width="1.33" stroke-linecap="round"/>
+    <text x="526.38" y="502.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="15.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="526.38" dy="0.00">1</tspan></text>
+    <text x="580.91" y="502.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="15.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="580.91" dy="0.00">Reset</tspan></text>
+    <rect x="647.09" y="474.50" width="66.53" height="44.00" rx="10.00" fill="#4f46e5" filter="url(#sh2)"/>
+    <line x1="673.09" y1="491.83" x2="673.09" y2="501.17" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <line x1="668.43" y1="496.50" x2="677.76" y2="496.50" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <text x="687.09" y="502.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="15.00" font-weight="500" fill="#ffffff" text-anchor="start"><tspan x="687.09" dy="0.00">1</tspan></text>
+    <rect x="360.00" y="540.50" width="480.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="386.89" y="563.50" width="80.39" height="22.00" rx="11.00" fill="#eceefd"/>
+    <text x="427.08" y="579.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="427.08" dy="0.00">Signal&lt;i32&gt;</tspan></text>
+    <rect x="475.28" y="563.50" width="128.65" height="22.00" rx="11.00" fill="#f0f2f6"/>
+    <text x="539.61" y="579.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="539.61" dy="0.00">Arena-backed nodes</tspan></text>
+    <rect x="611.93" y="563.50" width="61.71" height="22.00" rx="11.00" fill="#e3f5ea"/>
+    <text x="642.79" y="579.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#158a4a" text-anchor="middle"><tspan x="642.79" dy="0.00">Zero GC</tspan></text>
+    <rect x="681.64" y="563.50" width="131.47" height="22.00" rx="11.00" fill="#fdf0dd"/>
+    <text x="747.38" y="579.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#b45d09" text-anchor="middle"><tspan x="747.38" dy="0.00">Fine-grained updates</tspan></text>
+    <text x="573.51" y="620.66" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="573.51" dy="0.00">History</tspan></text>
+    <text x="619.67" y="620.66" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="619.67" dy="0.00">0</tspan></text>
+    <text x="466.52" y="692.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="start"><tspan x="466.52" dy="0.00">Cantle UI</tspan></text>
+    <text x="531.30" y="692.63" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="531.30" dy="0.00">·</tspan></text>
+    <text x="545.08" y="692.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="545.08" dy="0.00">declarative · GC-free · headless</tspan></text>
+</svg>

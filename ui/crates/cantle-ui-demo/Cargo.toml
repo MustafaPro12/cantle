@@ -1,0 +1,14 @@
+[package]
+name = "cantle-ui-demo"
+description = "Cantle UI demo suite: gallery screens, screenshots, benchmark and web demo generator."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-ui = { workspace = true }
+
+[[bin]]
+name = "cantle-ui-demo"
+path = "src/main.rs"

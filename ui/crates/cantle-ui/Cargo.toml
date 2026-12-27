@@ -1,0 +1,11 @@
+[package]
+name = "cantle-ui"
+description = "Cantle UI facade: re-exports the core engine and the bundled renderers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-ui-core = { workspace = true }
+cantle-ui-render = { workspace = true }

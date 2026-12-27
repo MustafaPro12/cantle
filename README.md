@@ -12,7 +12,7 @@ Cantle Programming Language · Design documents complete, first compiler skeleto
 
 Cantle is a new programming language that aims to combine Rust's GC-free memory safety and raw speed, C++'s closeness to the hardware, Python's readability and JavaScript's ease on the web in a single language. It comes with **Cantle UI**, a user-interface toolkit written from scratch, with embedded tensors and automatic differentiation for AI, and with **Cantle Bridge**, which lets you use other languages' libraries through one package experience.
 
-> **Status:** The design documents are complete and the first compiler skeleton works: the `cantle` command-line tool can lex and parse Cantle source code (`cantle check file.cnt`, `cantle parse`, `cantle lex`). There is no type checker, borrow checker, interpreter or code generator yet; the first target is **0.1 "Spark"** in the roadmap below.
+> **Status:** Cantle programs run today: the `cantle` tool lexes, parses and executes Cantle source (`cantle run file.cnt`, `cantle eval`, `cantle test`). The type checker, borrow checker and native code generator do not exist yet; the first target is **0.1 "Spark"** in the roadmap below. Alongside the language, **Cantle UI** has a working headless prototype in `ui/` (arena-based tree, signals, layout, software renderer, six demo screens).
 
 ## Why Cantle?
 
@@ -96,28 +96,44 @@ fn main() {
 
 | Version | Target | Status |
 |---|---|---|
-| 0.1 "Spark" | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP | In progress — lexer and parser ready |
+| 0.1 "Spark" | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP | In progress — lexer, parser and a tree-walking interpreter (`cantle run`) are ready |
 | 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry alpha, full LSP, debugger, REPL, C++ bridge, async/actors | Planned |
 | 0.4 | Tensors, `grad`, `cantle-ml`, GPU, Python bridge, WASM Component | Planned |
-| 0.5 | **Cantle UI** desktop release | Planned |
+| 0.5 | **Cantle UI** desktop release | Prototype in `ui/` — headless Rust toolkit with renderer and demos |
 | 0.6 | Game engine support, Cantle UI for web | Planned |
 | 0.7–1.0 | Mobile, JVM/.NET bridges, stability, 1.0 | Planned |
 
 For the full plan see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md). For what makes Cantle original, see [Distinctive Features](docs/design/Distinctive-Features.md).
 
-## Compiler (first skeleton)
+## Running Cantle today
 
-Under `compiler/` there is a Rust workspace with four crates: `cantle-diag` (diagnostics), `cantle-lexer` (lexer), `cantle-parser` (parser) and `cantle-cli` (the `cantle` command).
+Under `compiler/` there is a Rust workspace with five crates: `cantle-diag` (diagnostics), `cantle-lexer` (lexer), `cantle-parser` (parser), `cantle-interp` (tree-walking interpreter) and `cantle-cli` (the `cantle` command).
 
 ```sh
 cd compiler
 cargo build --release
+./target/release/cantle run ../examples/shapes.cnt
+./target/release/cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
+./target/release/cantle test tests/language.cnt
 ./target/release/cantle check ../examples/tur.cnt
-./target/release/cantle parse --json ../examples/merhaba.cnt
-./target/release/cantle lex ../examples/merhaba.cnt
 ```
 
-Status: 86 tests pass, all 106 code blocks in the language reference parse without diagnostics, and fuzzing with 3,120 mutated inputs produced no panic. Semantic analysis, type checking, borrow checking and code generation do not exist yet; see [compiler/README.md](compiler/README.md) and [compiler/CONFORMANCE.md](compiler/CONFORMANCE.md) for details.
+What works: the 0.1 language subset — functions and closures, structs, enums and `impl` blocks, pattern matching, `Option`/`Result` with `?`, `let`/`var`, `inout`/`sink` parameters with move tracking, value semantics, `List`/`Map`/`Set`, string interpolation, `test` blocks and a small `std` library — executed by the interpreter. Diagnostics and help text are in English.
+
+Status: 159 Rust tests pass, all 106 code blocks in the language reference parse without diagnostics, and fuzzing with thousands of damaged inputs produced no panic. The interpreter is a dynamic prototype: the static type checker, borrow checker, effect system and native code generation do not exist yet. See [compiler/README.md](compiler/README.md) and [compiler/CONFORMANCE.md](compiler/CONFORMANCE.md) for the supported subset, the built-in library and known limitations.
+
+## Cantle UI
+
+**Cantle UI** is being built from scratch under [`ui/`](ui/README.md): a four-crate Rust workspace with an arena-based element tree using generational IDs (no tracing GC, no reference cycles), fine-grained signals, a flexbox-style layout engine, hit-testing and event dispatch, a light/dark theme system and a software renderer that produces PNG, SVG and HTML snapshots. Six demo screens — counter, task board, dashboard, login form, widget gallery and overlays — are rendered in both themes.
+
+```sh
+cd ui
+cargo run --release -p cantle-ui-demo -- --screenshots
+```
+
+![Cantle UI dashboard](ui/screenshots/dashboard-light.png)
+
+On 10,000 nodes the steady-state command build takes about 0.9 ms and a reactive update about 1.2 ms (excluding rasterization). The prototype is headless: there is no native window, GPU backend or Cantle language binding yet, and the CPU rasterizer is not fast enough for 60 FPS. Details, screenshots and the benchmark are in [ui/README.md](ui/README.md) and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md).
 
 ## Documentation
 
@@ -128,6 +144,8 @@ Status: 86 tests pass, all 106 code blocks in the language reference parse witho
 - [Decisions on the open questions](docs/reference/Open-Questions-Decisions.md) — how questions S-01…S-42 were closed
 - [RFCs](docs/rfcs-en/) — language change proposals; 0001–0007 accepted
 - [Architecture Decision Records](docs/decisions-en/) — decisions taken and their rationale (0001–0007)
+- [Cantle UI](ui/README.md) — the user-interface toolkit: README, architecture and screenshots
+- [Compiler and interpreter](compiler/README.md) — crate map, CLI, supported language subset and limitations
 - Türkçe: [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md), [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md), [EBNF dilbilgisi](docs/reference/grammar.ebnf), [Açık soruların kararları](docs/reference/Acik-Sorular-Kararlari.md), [RFC'ler](rfcs/), [Mimari Karar Kayıtları](decisions/README.md)
 
 ## Contributing

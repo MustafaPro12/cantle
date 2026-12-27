@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img">
+  <defs><filter id="sh0" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh1" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#4f46e5" flood-opacity="1.000"/></filter><filter id="sh2" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.078"/></filter><clipPath id="cp0"><rect x="313.00" y="724.60" width="721.61" height="36.00"/></clipPath></defs>
+    <rect x="0.00" y="0.00" width="1200.00" height="800.00" rx="0.00" fill="#f3f4f7"/>
+    <rect x="0.00" y="0.00" width="236.00" height="800.00" rx="0.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1"/>
+    <rect x="22.00" y="26.00" width="34.00" height="34.00" rx="10.20" fill="#4f46e5" filter="url(#sh0)"/>
+    <text x="33.44" y="49.60" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="17.00" font-weight="700" fill="#ffffff" text-anchor="start"><tspan x="33.44" dy="0.00">C</tspan></text>
+    <text x="66.00" y="41.10" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="17.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="66.00" dy="0.00">Cantle</tspan></text>
+    <text x="66.00" y="60.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="66.00" dy="0.00">UI workspace</tspan></text>
+    <text x="18.00" y="96.27" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="11.00" font-weight="700" fill="#8a91a2" text-anchor="start"><tspan x="18.00" dy="0.00">MENU</tspan></text>
+    <rect x="32.12" y="127.04" width="12.75" height="9.92" rx="1.42" fill="none" stroke="#5b6272" stroke-width="1.4166666"/>
+    <polyline points="32.12,128.46 38.50,132.71 44.88,128.46" fill="none" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="57.00" y="137.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="57.00" dy="0.00">Inbox</tspan></text>
+    <rect x="174.36" y="121.00" width="31.64" height="22.00" rx="11.00" fill="#f0f2f6"/>
+    <text x="190.18" y="136.66" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="190.18" dy="0.00">12</tspan></text>
+    <rect x="18.00" y="156.00" width="200.00" height="40.00" rx="10.00" fill="#eceefd"/>
+    <circle cx="38.50" cy="176.00" r="2.83" fill="none" stroke="#4f46e5" stroke-width="1.4166666"/>
+    <line x1="43.46" y1="176.00" x2="45.58" y2="176.00" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="42.01" y1="179.51" x2="43.51" y2="181.01" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="38.50" y1="180.96" x2="38.50" y2="183.08" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="34.99" y1="179.51" x2="33.49" y2="181.01" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="33.54" y1="176.00" x2="31.42" y2="176.00" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="34.99" y1="172.49" x2="33.49" y2="170.99" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="38.50" y1="171.04" x2="38.50" y2="168.92" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="42.01" y1="172.49" x2="43.51" y2="170.99" stroke="#4f46e5" stroke-width="1.42" stroke-linecap="round"/>
+    <text x="57.00" y="181.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#4f46e5" text-anchor="start"><tspan x="57.00" dy="0.00">Today</tspan></text>
+    <rect x="181.18" y="165.00" width="24.82" height="22.00" rx="11.00" fill="#eceefd"/>
+    <text x="193.59" y="180.66" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="193.59" dy="0.00">6</tspan></text>
+    <rect x="32.83" y="214.75" width="11.33" height="9.92" rx="1.42" fill="none" stroke="#5b6272" stroke-width="1.4166666"/>
+    <line x1="32.83" y1="217.58" x2="44.17" y2="217.58" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="35.67" y1="213.33" x2="35.67" y2="216.17" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="41.33" y1="213.33" x2="41.33" y2="216.17" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <text x="57.00" y="224.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="57.00" dy="0.00">Upcoming</tspan></text>
+    <polyline points="32.12,257.46 32.12,265.96 44.88,265.96 44.88,258.17 37.79,258.17 36.38,256.04 32.12,256.04 32.12,257.46" fill="none" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="57.00" y="266.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="57.00" dy="0.00">Projects</tspan></text>
+    <line x1="32.83" y1="308.67" x2="44.17" y2="308.67" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <polyline points="34.60,306.54 34.60,303.00" fill="none" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="38.50,306.54 38.50,299.46" fill="none" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="42.40,306.54 42.40,301.58" fill="none" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="57.00" y="308.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="57.00" dy="0.00">Analytics</tspan></text>
+    <circle cx="38.50" cy="345.00" r="2.12" fill="none" stroke="#5b6272" stroke-width="1.4166666"/>
+    <line x1="43.10" y1="345.00" x2="44.88" y2="345.00" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="41.76" y1="348.26" x2="43.01" y2="349.51" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="38.50" y1="349.60" x2="38.50" y2="351.38" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="35.24" y1="348.26" x2="33.99" y2="349.51" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="33.90" y1="345.00" x2="32.12" y2="345.00" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="35.24" y1="341.74" x2="33.99" y2="340.49" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="38.50" y1="340.40" x2="38.50" y2="338.62" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <line x1="41.76" y1="341.74" x2="43.01" y2="340.49" stroke="#5b6272" stroke-width="1.42" stroke-linecap="round"/>
+    <text x="57.00" y="350.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="57.00" dy="0.00">Settings</tspan></text>
+    <rect x="18.00" y="699.00" width="200.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <circle cx="37.00" cy="732.50" r="17.00" fill="#4f46e5"/>
+    <text x="37.00" y="737.52" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.92" font-weight="700" fill="#ffffff" text-anchor="middle"><tspan x="37.00" dy="0.00">AE</tspan></text>
+    <circle cx="48.00" cy="743.50" r="5.00" fill="#158a4a" stroke="#ffffff" stroke-width="2"/>
+    <text x="64.00" y="729.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="64.00" dy="0.00">Alex Erdem</tspan></text>
+    <text x="64.00" y="747.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="64.00" dy="0.00">Pro workspace</tspan></text>
+    <text x="24.00" y="774.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="24.00" dy="0.00">Signed in</tspan></text>
+    <text x="77.01" y="774.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="77.01" dy="0.00">Cantle Cloud</tspan></text>
+    <text x="149.08" y="775.13" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.50" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="149.08" dy="0.00">·</tspan></text>
+    <text x="156.86" y="774.16" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="156.86" dy="0.00">synced</tspan></text>
+    <text x="268.00" y="55.71" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="268.00" dy="0.00">Today</tspan></text>
+    <text x="268.00" y="79.78" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="268.00" dy="0.00">Tuesday, 12 March · 6 tasks scheduled</tspan></text>
+    <rect x="965.97" y="37.12" width="36.00" height="36.00" rx="10.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1"/>
+    <circle cx="983.22" cy="54.37" r="5.25" fill="none" stroke="#12141a" stroke-width="1.5"/>
+    <line x1="986.97" y1="58.12" x2="990.72" y2="61.87" stroke="#12141a" stroke-width="1.50" stroke-linecap="round"/>
+    <rect x="1013.97" y="37.12" width="36.00" height="36.00" rx="10.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1"/>
+    <polyline points="1027.47,58.87 1028.59,56.99 1028.59,53.62 1030.09,50.99 1031.97,50.24 1033.84,50.99 1035.34,53.62 1035.34,56.99 1036.47,58.87 1027.47,58.87" fill="none" stroke="#12141a" stroke-width="1.50" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="1030.47" y1="61.12" x2="1033.47" y2="61.12" stroke="#12141a" stroke-width="1.50" stroke-linecap="round"/>
+    <rect x="1061.97" y="37.12" width="106.03" height="36.00" rx="10.00" fill="#4f46e5" filter="url(#sh1)"/>
+    <line x1="1083.97" y1="50.45" x2="1083.97" y2="59.78" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <line x1="1079.30" y1="55.12" x2="1088.64" y2="55.12" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <text x="1097.97" y="60.36" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#ffffff" text-anchor="start"><tspan x="1097.97" dy="0.00">New task</tspan></text>
+    <rect x="268.00" y="98.23" width="286.40" height="116.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh2)"/>
+    <text x="284.00" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="284.00" dy="0.00">Open tasks</tspan></text>
+    <rect x="446.42" y="114.23" width="91.97" height="22.00" rx="11.00" fill="#fce8e8"/>
+    <text x="492.41" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#d12a2a" text-anchor="middle"><tspan x="492.41" dy="0.00">3 high priority</tspan></text>
+    <text x="284.00" y="173.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="284.00" dy="0.00">4</tspan></text>
+    <text x="304.92" y="173.39" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="304.92" dy="0.00">left</tspan></text>
+    <rect x="284.00" y="190.23" width="254.40" height="8.00" rx="4.00" fill="#f0f2f6"/>
+    <rect x="284.00" y="190.23" width="169.60" height="8.00" rx="4.00" fill="#4f46e5"/>
+    <rect x="568.40" y="98.23" width="299.21" height="116.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh2)"/>
+    <text x="584.40" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="584.40" dy="0.00">Completed today</tspan></text>
+    <rect x="769.72" y="114.23" width="81.88" height="22.00" rx="11.00" fill="#e3f5ea"/>
+    <text x="810.66" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#158a4a" text-anchor="middle"><tspan x="810.66" dy="0.00">33% of total</tspan></text>
+    <text x="584.40" y="173.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="584.40" dy="0.00">2</tspan></text>
+    <text x="605.31" y="173.39" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="605.31" dy="0.00">done</tspan></text>
+    <rect x="584.40" y="190.23" width="267.21" height="8.00" rx="4.00" fill="#f0f2f6"/>
+    <rect x="584.40" y="190.23" width="89.07" height="8.00" rx="4.00" fill="#158a4a"/>
+    <rect x="881.60" y="98.23" width="286.40" height="116.00" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh2)"/>
+    <text x="897.60" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="897.60" dy="0.00">Focus time</tspan></text>
+    <rect x="1090.26" y="114.23" width="61.74" height="22.00" rx="11.00" fill="#eceefd"/>
+    <text x="1121.13" y="129.89" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="1121.13" dy="0.00">on track</tspan></text>
+    <text x="897.60" y="173.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="26.00" font-weight="700" fill="#12141a" text-anchor="start"><tspan x="897.60" dy="0.00">3h 20m</tspan></text>
+    <text x="991.89" y="173.39" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="991.89" dy="0.00">today</tspan></text>
+    <rect x="897.60" y="190.23" width="254.40" height="8.00" rx="4.00" fill="#f0f2f6"/>
+    <rect x="897.60" y="190.23" width="167.90" height="8.00" rx="4.00" fill="#b45d09"/>
+    <text x="289.94" y="249.82" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="289.94" dy="0.00">All</tspan></text>
+    <rect x="278.00" y="263.08" width="23.88" height="2.50" rx="1.25" fill="#4f46e5"/>
+    <text x="341.72" y="249.82" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="341.72" dy="0.00">Open</tspan></text>
+    <text x="401.18" y="249.82" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="401.18" dy="0.00">Done</tspan></text>
+    <text x="1023.78" y="249.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="1023.78" dy="0.00">2 of 6 done · 33% complete</tspan></text>
+    <rect x="268.00" y="280.56" width="900.00" height="398.65" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1" filter="url(#sh2)"/>
+    <rect x="286.00" y="304.38" width="18.00" height="18.00" rx="5.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1.5"/>
+    <text x="314.00" y="318.63" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="309.13" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="330.00" dy="0.00">Design tokens for the dark theme</tspan></text>
+    <text x="330.00" y="329.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Design  ·  10:00</tspan></text>
+    <rect x="1064.99" y="302.38" width="55.01" height="22.00" rx="11.00" fill="#eceefd"/>
+    <text x="1092.49" y="318.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#4f46e5" text-anchor="middle"><tspan x="1092.49" dy="0.00">Design</tspan></text>
+    <polyline points="1140.00,309.38 1144.00,313.38 1140.00,317.38" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="346.18" width="900.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="286.00" y="370.98" width="18.00" height="18.00" rx="5.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1.5"/>
+    <text x="314.00" y="385.23" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="375.73" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="330.00" dy="0.00">Wire keyboard navigation for Tabs</tspan></text>
+    <text x="330.00" y="395.64" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Engineering  ·  11:30</tspan></text>
+    <rect x="1038.36" y="368.98" width="81.64" height="22.00" rx="11.00" fill="#e3f5ea"/>
+    <text x="1079.18" y="384.64" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#158a4a" text-anchor="middle"><tspan x="1079.18" dy="0.00">Engineering</tspan></text>
+    <polyline points="1140.00,375.98 1144.00,379.98 1140.00,383.98" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="412.78" width="900.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="286.00" y="437.58" width="18.00" height="18.00" rx="5.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1.5"/>
+    <text x="314.00" y="451.83" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="442.33" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="330.00" dy="0.00">Write reconciliation fuzz tests</tspan></text>
+    <text x="330.00" y="462.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Engineering  ·  13:00</tspan></text>
+    <rect x="1038.36" y="435.58" width="81.64" height="22.00" rx="11.00" fill="#e3f5ea"/>
+    <text x="1079.18" y="451.24" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#158a4a" text-anchor="middle"><tspan x="1079.18" dy="0.00">Engineering</tspan></text>
+    <polyline points="1140.00,442.58 1144.00,446.58 1140.00,450.58" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="479.38" width="900.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="286.00" y="504.18" width="18.00" height="18.00" rx="5.00" fill="#ffffff" stroke="#c9ced9" stroke-width="1.5"/>
+    <text x="314.00" y="518.43" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="508.93" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#12141a" text-anchor="start"><tspan x="330.00" dy="0.00">Review PR #128: generational arena ids</tspan></text>
+    <text x="330.00" y="528.84" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Review  ·  15:00</tspan></text>
+    <rect x="1063.71" y="502.18" width="56.29" height="22.00" rx="11.00" fill="#fdf0dd"/>
+    <text x="1091.86" y="517.84" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#b45d09" text-anchor="middle"><tspan x="1091.86" dy="0.00">Review</tspan></text>
+    <polyline points="1140.00,509.18 1144.00,513.18 1140.00,517.18" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="545.98" width="900.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="286.00" y="570.78" width="18.00" height="18.00" rx="5.00" fill="#4f46e5" stroke="#4f46e5" stroke-width="1.5"/>
+    <polyline points="291.21,580.05 293.92,582.76 298.79,577.07" fill="none" stroke="#ffffff" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="314.00" y="585.03" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="575.53" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="330.00" dy="0.00">Prepare the 10k-node benchmark report</tspan></text>
+    <text x="330.00" y="595.44" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Research  ·  16:30</tspan></text>
+    <rect x="1051.79" y="568.78" width="68.21" height="22.00" rx="11.00" fill="#f0f2f6"/>
+    <text x="1085.89" y="584.44" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="1085.89" dy="0.00">Research</tspan></text>
+    <polyline points="1140.00,575.78 1144.00,579.78 1140.00,583.78" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="612.58" width="900.00" height="1.00" rx="0.00" fill="#e1e4eb"/>
+    <rect x="286.00" y="637.38" width="18.00" height="18.00" rx="5.00" fill="#4f46e5" stroke="#4f46e5" stroke-width="1.5"/>
+    <polyline points="291.21,646.65 293.92,649.36 298.79,643.67" fill="none" stroke="#ffffff" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="314.00" y="651.63" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="400" fill="#12141a" text-anchor="start"><tspan x="314.00" dy="0.00"></tspan></text>
+    <text x="330.00" y="642.13" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#8a91a2" text-anchor="start"><tspan x="330.00" dy="0.00">Publish release notes for 0.1</tspan></text>
+    <text x="330.00" y="662.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="400" fill="#5b6272" text-anchor="start"><tspan x="330.00" dy="0.00">Docs  ·  17:00</tspan></text>
+    <rect x="1074.85" y="635.38" width="45.15" height="22.00" rx="11.00" fill="#f0f2f6"/>
+    <text x="1097.43" y="651.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="12.00" font-weight="500" fill="#5b6272" text-anchor="middle"><tspan x="1097.43" dy="0.00">Docs</tspan></text>
+    <polyline points="1140.00,642.38 1144.00,646.38 1140.00,650.38" fill="none" stroke="#8a91a2" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="268.00" y="711.21" width="900.00" height="62.79" rx="14.00" fill="#ffffff" stroke="#e1e4eb" stroke-width="1"/>
+    <line x1="293.00" y1="737.35" x2="293.00" y2="747.85" stroke="#4f46e5" stroke-width="1.50" stroke-linecap="round"/>
+    <line x1="287.75" y1="742.60" x2="298.25" y2="742.60" stroke="#4f46e5" stroke-width="1.50" stroke-linecap="round"/>
+    <rect x="312.00" y="723.60" width="728.61" height="38.00" rx="10.00" fill="none"/>
+    <g clip-path="url(#cp0)">
+    <text x="324.00" y="748.04" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="14.00" font-weight="400" fill="#8a91a2" text-anchor="start"><tspan x="324.00" dy="0.00">Add a task and press Enter…</tspan></text>
+    </g>
+    <rect x="1050.61" y="724.60" width="103.39" height="36.00" rx="10.00" fill="#4f46e5" filter="url(#sh1)"/>
+    <line x1="1072.61" y1="737.94" x2="1072.61" y2="747.27" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <line x1="1067.94" y1="742.60" x2="1077.27" y2="742.60" stroke="#ffffff" stroke-width="1.33" stroke-linecap="round"/>
+    <text x="1086.61" y="747.85" font-family="Roboto, 'Segoe UI', system-ui, sans-serif" font-size="13.50" font-weight="500" fill="#ffffff" text-anchor="start"><tspan x="1086.61" dy="0.00">Add task</tspan></text>
+</svg>

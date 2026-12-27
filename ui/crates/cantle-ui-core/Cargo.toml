@@ -1,0 +1,9 @@
+[package]
+name = "cantle-ui-core"
+description = "Cantle UI core: GC-free arena tree, fine-grained signals, layout engine, events, theming and paint commands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
