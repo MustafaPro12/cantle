@@ -1,0 +1,615 @@
+// CantleOS — a small operating-system kernel written in Cantle.
+//
+// Build:  cantle build --target i686-unknown-none os -o os/build/cantleos.bin
+// Boot:   qemu-system-x86_64 -kernel os/build/cantleos.bin -serial stdio -display none
+//
+// The kernel is compiled by the native backend (`cantle build`) into a 32-bit
+// Multiboot 1 image. It runs on bare metal: there is no operating system
+// underneath, only the intrinsics `__inb` / `__outb` (port I/O), `__read*` /
+// `__write*` (memory), `__memcpy` / `__memset` / `__memcmp` and `__halt`.
+//
+// What it does:
+//   * initialises the 16550 serial port (COM1) and the VGA text buffer
+//   * reads the Multiboot 1 boot information (magic value, usable RAM)
+//   * runs start-up self tests (arithmetic, division, memory, strings, recursion)
+//   * prints a banner, the self-test results and a short system summary
+//   * starts a line-based shell on the serial port (type `help`)
+
+const COM1: Int = 0x3F8
+const VGA_MEM: Int = 0xB8000
+const VGA_COLS: Int = 80
+const VGA_ROWS: Int = 25
+// The shell's line buffer lives in free low memory below 0x9FC00 (the EBDA).
+const SCRATCH: Int = 0x500
+const LINE_MAX: Int = 120
+const MULTIBOOT_MAGIC: Int = 0x2BADB002
+const QEMU_SHUTDOWN_PORT: Int = 0x604
+const QEMU_SHUTDOWN_VALUE: Int = 0x2000
+const BOCHS_SHUTDOWN_PORT: Int = 0xB004
+const VBOX_SHUTDOWN_PORT: Int = 0x4004
+
+// The kernel heap starts at 2 MiB: the image is linked at 1 MiB and is only a
+// few tens of KiB, so the region above 2 MiB is free in a machine with more
+// than 2 MiB of RAM. `heap_limit` is raised from the Multiboot memory map.
+const HEAP_START: Int = 0x200000
+const HEAP_MAX_ALLOC: Int = 64 * 1024 * 1024
+
+// Kernel state lives in global variables (.data / .bss of the image).
+var heap_next: Int = HEAP_START
+var heap_limit: Int = HEAP_START + 1024 * 1024
+var vga_row: Int = 0
+var vga_col: Int = 0
+var vga_attr: Int = 0x07
+var ram_kb: Int = 0
+var boot_ok: Int = 0
+// A byte typed before the kernel started; -1 means none is held.
+var serial_pending: Int = -1
+
+// ---------------------------------------------------------------------------
+// serial port (COM1, 16550 UART)
+// ---------------------------------------------------------------------------
+
+fn serial_init() {
+    __outb(COM1 + 1, 0x00) // disable UART interrupts
+    __outb(COM1 + 3, 0x80) // DLAB on: program the baud divisor
+    __outb(COM1 + 0, 0x03) // divisor 3 -> 38400 baud
+    __outb(COM1 + 1, 0x00)
+    __outb(COM1 + 3, 0x03) // 8 data bits, no parity, one stop bit
+    // A byte typed before the kernel started may already sit in the receive
+    // register. Keep it: enabling the FIFO resets the FIFO state and would
+    // otherwise drop it.
+    if (__inb(COM1 + 5) & 0x01) == 1 {
+        serial_pending = __inb(COM1)
+    }
+    __outb(COM1 + 2, 0x01) // enable the FIFOs (16-byte receive buffer)
+    __outb(COM1 + 4, 0x0B) // RTS/DSR set, OUT2 on
+}
+
+fn serial_tx_ready() -> Int {
+    return __inb(COM1 + 5) & 0x20
+}
+
+fn serial_putc(c: Int) {
+    while serial_tx_ready() == 0 {
+        __nop()
+    }
+    __outb(COM1, c)
+}
+
+fn serial_rx_ready() -> Int {
+    return __inb(COM1 + 5) & 0x01
+}
+
+fn serial_getc() -> Int {
+    if serial_pending >= 0 {
+        let c = serial_pending
+        serial_pending = -1
+        return c
+    }
+    while serial_rx_ready() == 0 {
+        __nop()
+    }
+    return __inb(COM1)
+}
+
+fn serial_puts(s: String) {
+    let n = __strlen(s)
+    var i = 0
+    while i < n {
+        serial_putc(__read8(s + i))
+        i += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VGA text buffer (80 x 25 characters at 0xB8000, two bytes per cell)
+// ---------------------------------------------------------------------------
+
+fn vga_clear() {
+    var i = 0
+    while i < VGA_COLS * VGA_ROWS {
+        __write16(VGA_MEM + i * 2, 0x0720) // space, light grey on black
+        i += 1
+    }
+    vga_row = 0
+    vga_col = 0
+}
+
+fn vga_scroll() {
+    var i = 0
+    while i < (VGA_ROWS - 1) * VGA_COLS {
+        __write16(VGA_MEM + i * 2, __read16(VGA_MEM + (i + VGA_COLS) * 2))
+        i += 1
+    }
+    var j = (VGA_ROWS - 1) * VGA_COLS
+    while j < VGA_ROWS * VGA_COLS {
+        __write16(VGA_MEM + j * 2, 0x0720)
+        j += 1
+    }
+    vga_row = VGA_ROWS - 1
+}
+
+fn vga_newline() {
+    vga_col = 0
+    vga_row += 1
+    if vga_row >= VGA_ROWS {
+        vga_scroll()
+    }
+}
+
+fn vga_putc(c: Int) {
+    if c == 10 {
+        vga_newline()
+        return
+    }
+    if c == 13 {
+        vga_col = 0
+        return
+    }
+    if c == 8 {
+        if vga_col > 0 {
+            vga_col -= 1
+            __write16(VGA_MEM + (vga_row * VGA_COLS + vga_col) * 2, (vga_attr << 8) | 32)
+        }
+        return
+    }
+    __write16(VGA_MEM + (vga_row * VGA_COLS + vga_col) * 2, (vga_attr << 8) | (c & 0xFF))
+    vga_col += 1
+    if vga_col >= VGA_COLS {
+        vga_newline()
+    }
+}
+
+fn vga_puts(s: String) {
+    let n = __strlen(s)
+    var i = 0
+    while i < n {
+        vga_putc(__read8(s + i))
+        i += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// console: every character goes to the serial port and to the screen
+// ---------------------------------------------------------------------------
+
+fn kputc(c: Int) {
+    serial_putc(c)
+    vga_putc(c)
+}
+
+fn kputs(s: String) {
+    serial_puts(s)
+    vga_puts(s)
+}
+
+fn knewline() {
+    kputc(13)
+    kputc(10)
+}
+
+fn kprintln(s: String) {
+    kputs(s)
+    knewline()
+}
+
+fn kput_uint(x: Int) {
+    if x >= 10 {
+        kput_uint(x / 10)
+    }
+    kputc(48 + x % 10)
+}
+
+fn kput_int(x: Int) {
+    if x == -2147483647 - 1 {
+        kputs("-2147483648")
+        return
+    }
+    if x < 0 {
+        kputc(45)
+        kput_uint(-x)
+        return
+    }
+    kput_uint(x)
+}
+
+// ---------------------------------------------------------------------------
+// small string and line-buffer helpers
+// ---------------------------------------------------------------------------
+
+// Compares the NUL-terminated string at `a` with the string `b`.
+fn streq(a: Int, b: String) -> Int {
+    let n = __strlen(b)
+    var i = 0
+    while i <= n {
+        if __read8(a + i) != __read8(b + i) {
+            return 0
+        }
+        i += 1
+    }
+    return 1
+}
+
+fn starts_with(a: Int, prefix: String) -> Int {
+    let n = __strlen(prefix)
+    var i = 0
+    while i < n {
+        if __read8(a + i) != __read8(prefix + i) {
+            return 0
+        }
+        i += 1
+    }
+    return 1
+}
+
+fn line_append(c: Int, len: Int) {
+    if len >= LINE_MAX - 1 {
+        return
+    }
+    __write8(SCRATCH + len, c)
+    __write8(SCRATCH + len + 1, 0)
+}
+
+fn line_pop(len: Int) {
+    __write8(SCRATCH + len - 1, 0)
+}
+
+// ---------------------------------------------------------------------------
+// bump allocator
+// ---------------------------------------------------------------------------
+
+// Hands out `size` bytes of uninitialised memory, 16-byte aligned, without ever
+// freeing it. Returns 0 when the request is invalid or the heap is exhausted.
+fn kalloc(size: Int) -> Int {
+    if size <= 0 || size > HEAP_MAX_ALLOC {
+        return 0
+    }
+    let aligned = (size + 15) & ~15
+    let p = heap_next
+    if p + aligned > heap_limit {
+        return 0
+    }
+    heap_next = p + aligned
+    return p
+}
+
+// Returns every allocation to the heap at once.
+fn kfree_all() {
+    heap_next = HEAP_START
+}
+
+fn heap_used() -> Int {
+    return heap_next - HEAP_START
+}
+
+// ---------------------------------------------------------------------------
+// self tests
+// ---------------------------------------------------------------------------
+
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn mem_test() -> Int {
+    let addr = SCRATCH + 256
+    __write32(addr, 0x12345678)
+    if __read32(addr) != 0x12345678 {
+        return 0
+    }
+    __write8(addr, 0xAB)
+    if __read8(addr) != 0xAB {
+        return 0
+    }
+    __write16(addr + 2, 0xBEEF)
+    if __read16(addr + 2) != 0xBEEF {
+        return 0
+    }
+    return 1
+}
+
+fn mem_copy_test() -> Int {
+    let src = SCRATCH + 256
+    let dst = SCRATCH + 320
+    __memcpy(src, "cantle-os", 10)
+    __memset(dst, 0, 16)
+    __memcpy(dst, src, 10)
+    if __memcmp(src, dst, 10) != 0 {
+        return 0
+    }
+    if __memcmp(src, "cantle-os", 10) != 0 {
+        return 0
+    }
+    if __memcmp(src, "cantle-oS", 10) == 0 {
+        return 0
+    }
+    return 1
+}
+
+fn alloc_test() -> Int {
+    kfree_all()
+    let a = kalloc(10)
+    let b = kalloc(16)
+    if a == 0 || b == 0 {
+        return 0
+    }
+    if a != HEAP_START {
+        return 0
+    }
+    if b - a != 16 {
+        return 0
+    }
+    if (a & 15) != 0 || (b & 15) != 0 {
+        return 0
+    }
+    __write32(a, 0xC0FFEE)
+    __write32(b, 0xBEEF)
+    if __read32(a) != 0xC0FFEE || __read32(b) != 0xBEEF {
+        return 0
+    }
+    if kalloc(-1) != 0 || kalloc(0) != 0 {
+        return 0
+    }
+    if kalloc(1 << 30) != 0 {
+        return 0
+    }
+    if heap_used() != 32 {
+        return 0
+    }
+    kfree_all()
+    if heap_used() != 0 || kalloc(8) != HEAP_START {
+        return 0
+    }
+    kfree_all()
+    return 1
+}
+
+fn check(name: String, ok: Int) -> Int {
+    kputs("  [")
+    if ok == 1 {
+        kputs("ok")
+    } else {
+        kputs("FAIL")
+    }
+    kputs("] ")
+    kprintln(name)
+    if ok == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn selftest() -> Int {
+    var passed = 0
+    passed += check("arithmetic: 6 * 7 == 42", 6 * 7 == 42)
+    passed += check("division: -7 / 2 == -3 and -7 % 2 == -1", (-7 / 2 == -3) && (-7 % 2 == -1))
+    passed += check("division by zero yields 0", (5 / 0 == 0) && (5 % 0 == 0))
+    passed += check("bitwise: (0xF0 | 0x0F) == 0xFF", (0xF0 | 0x0F) == 0xFF)
+    passed += check("shift: 1 << 10 == 1024", (1 << 10) == 1024)
+    passed += check("memory: 8, 16 and 32-bit reads and writes", mem_test() == 1)
+    passed += check("memory: memcpy, memset and memcmp", mem_copy_test() == 1)
+    passed += check("strings: __strlen(\"cantle\") == 6", __strlen("cantle") == 6)
+    passed += check("recursion: fib(15) == 610", fib(15) == 610)
+    passed += check("allocator: kalloc returns aligned, non-overlapping blocks", alloc_test() == 1)
+    kputs("  ")
+    kput_int(passed)
+    kprintln(" of 10 self tests passed")
+    return passed
+}
+
+// ---------------------------------------------------------------------------
+// shell commands
+// ---------------------------------------------------------------------------
+
+fn cmd_help() {
+    kprintln("commands:")
+    kprintln("  help       show this list")
+    kprintln("  info       boot information and memory size")
+    kprintln("  selftest   run the kernel self tests")
+    kprintln("  fib        first 12 Fibonacci numbers")
+    kprintln("  primes     prime numbers below 100")
+    kprintln("  echo TEXT  print TEXT back")
+    kprintln("  clear      clear the screen")
+    kprintln("  shutdown   power the machine off")
+}
+
+fn cmd_info() {
+    kprintln("CantleOS 0.1 - native Cantle kernel (target i686-unknown-none)")
+    kputs("boot loader: ")
+    if boot_ok == 1 {
+        kprintln("Multiboot 1 (magic 0x2BADB002 verified)")
+    } else {
+        kprintln("none detected")
+    }
+    kputs("usable RAM above 1 MiB: ")
+    kput_int(ram_kb / 1024)
+    kprintln(" MiB")
+    kputs("screen: 80x25 VGA text buffer at 0xB8000, serial: COM1 at 0x3F8")
+    knewline()
+    kprintln("memory layout: kernel at 1 MiB, stack 32 KiB in .bss, line buffer at 1280 (0x500)")
+    kputs("kernel heap: bump allocator at 2 MiB, ")
+    kput_int((heap_limit - HEAP_START) / 1024)
+    kprintln(" KiB, never freed (kfree_all resets it)")
+}
+
+fn cmd_fib() {
+    kputs("fib:")
+    var i = 0
+    while i < 12 {
+        kputc(32)
+        kput_int(fib(i))
+        i += 1
+    }
+    knewline()
+}
+
+fn is_prime(n: Int) -> Int {
+    if n < 2 {
+        return 0
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return 0
+        }
+        d += 1
+    }
+    return 1
+}
+
+fn cmd_primes() {
+    kputs("primes below 100:")
+    var n = 2
+    var count = 0
+    while n < 100 {
+        if is_prime(n) == 1 {
+            kputc(32)
+            kput_int(n)
+            count += 1
+        }
+        n += 1
+    }
+    knewline()
+    kputs("count: ")
+    kput_int(count)
+    knewline()
+}
+
+fn shutdown() {
+    kprintln("shutting down...")
+    __outw(QEMU_SHUTDOWN_PORT, QEMU_SHUTDOWN_VALUE) // QEMU PIIX4 ACPI power off
+    __outw(BOCHS_SHUTDOWN_PORT, QEMU_SHUTDOWN_VALUE) // older QEMU and Bochs
+    __outw(VBOX_SHUTDOWN_PORT, 0x3400) // VirtualBox
+    while 1 == 1 {
+        __halt()
+    }
+}
+
+fn run_command(len: Int) {
+    if len == 0 {
+        return
+    }
+    if streq(SCRATCH, "help") == 1 {
+        cmd_help()
+        return
+    }
+    if streq(SCRATCH, "info") == 1 {
+        cmd_info()
+        return
+    }
+    if streq(SCRATCH, "selftest") == 1 {
+        selftest()
+        return
+    }
+    if streq(SCRATCH, "fib") == 1 {
+        cmd_fib()
+        return
+    }
+    if streq(SCRATCH, "primes") == 1 {
+        cmd_primes()
+        return
+    }
+    if streq(SCRATCH, "clear") == 1 {
+        vga_clear()
+        return
+    }
+    if streq(SCRATCH, "shutdown") == 1 {
+        shutdown()
+    }
+    if streq(SCRATCH, "exit") == 1 {
+        shutdown()
+    }
+    if streq(SCRATCH, "q") == 1 {
+        shutdown()
+    }
+    if starts_with(SCRATCH, "echo ") == 1 {
+        var i = 5
+        while __read8(SCRATCH + i) != 0 {
+            kputc(__read8(SCRATCH + i))
+            i += 1
+        }
+        knewline()
+        return
+    }
+    kputs("unknown command: ")
+    kprintln(SCRATCH)
+    kprintln("type `help` for the list of commands")
+}
+
+// ---------------------------------------------------------------------------
+// shell: reads a line from the serial port and runs it
+// ---------------------------------------------------------------------------
+
+fn shell() {
+    kputs("cantle> ")
+    var len = 0
+    while 1 == 1 {
+        let c = serial_getc()
+        if c == 13 || c == 10 {
+            knewline()
+            run_command(len)
+            __write8(SCRATCH, 0)
+            len = 0
+            kputs("cantle> ")
+        } else if c == 8 || c == 127 {
+            if len > 0 {
+                len -= 1
+                line_pop(len)
+                kputc(8)
+                kputc(32)
+                kputc(8)
+            }
+        } else if c >= 32 && c < 127 {
+            if len < LINE_MAX - 1 {
+                line_append(c, len)
+                len += 1
+                kputc(c)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// entry point
+// ---------------------------------------------------------------------------
+//
+// On i686-unknown-none the generated `_start` pushes the Multiboot registers
+// (eax = magic value, ebx = info pointer) before calling main, so main can
+// take them as its first two arguments.
+
+fn main(magic: Int, info: Int) -> Int {
+    serial_init()
+    vga_clear()
+    kprintln("")
+    kprintln("  ===================================================")
+    kprintln("   CantleOS 0.1 - a small operating system kernel")
+    kprintln("   written in Cantle and compiled to native x86 code")
+    kprintln("  ===================================================")
+    kprintln("")
+    if magic == MULTIBOOT_MAGIC {
+        boot_ok = 1
+        ram_kb = __read32(info + 8)
+        // Usable RAM runs from 1 MiB to 1 MiB + ram_kb KiB; the heap may use
+        // everything from 2 MiB up to that end.
+        if ram_kb > 1024 {
+            heap_limit = HEAP_START + (ram_kb - 1024) * 1024
+        }
+    }
+    kputs("boot: ")
+    if boot_ok == 1 {
+        kputs("Multiboot 1 verified, usable RAM above 1 MiB: ")
+        kput_int(ram_kb / 1024)
+        kprintln(" MiB")
+    } else {
+        kprintln("no Multiboot information (not loaded by a Multiboot boot loader)")
+    }
+    kprintln("")
+    kprintln("self tests:")
+    selftest()
+    kprintln("")
+    cmd_help()
+    shell()
+    return 0
+}

@@ -1,0 +1,378 @@
+// auth — password hashing, sessions and JSON Web Tokens for Cantle servers.
+//
+// Quick start:
+//
+//     use auth
+//
+//     let stored = auth.hash_password("correct horse battery staple")
+//     if auth.verify_password("correct horse battery staple", stored) {
+//         std.io.println("welcome back")
+//     }
+//
+// Passwords are stored as `pbkdf2-sha256$<iterations>$<salt_hex>$<hash_hex>`
+// (PBKDF2-HMAC-SHA256, 32-byte key, random 16-byte salt). Verification uses a
+// constant-time comparison. Sessions are opaque random tokens kept in memory
+// with an optional expiry. Tokens are HS256 JWTs signed with HMAC-SHA256.
+//
+// Plain HTTP only: run behind a TLS-terminating reverse proxy when you need
+// HTTPS, and keep the JWT secret out of source control.
+use json as jsonlib
+/// Iterations used by `hash_password`. Raise it over time: `needs_rehash`
+/// reports stored hashes that use fewer iterations than this.
+pub fn default_iterations() -> Int {
+    60000
+}
+/// Current Unix time in whole seconds.
+pub fn now_seconds() -> Int {
+    std.time.now_ms() / 1000
+}
+// ---------------------------------------------------------------------------
+// Password hashing
+// ---------------------------------------------------------------------------
+fn fallback_salt() -> String {
+    let seed = "cantle-auth-{std.time.now_ms()}-{std.time.now_ns()}"
+    std.crypto.sha256(seed).slice(0, 32)
+}
+/// Hashes a password with PBKDF2-HMAC-SHA256 using the default iteration
+/// count and a fresh random salt. Returns a self-describing string that can
+/// be stored as-is.
+pub fn hash_password(password: String) -> String {
+    hash_password_with(password, default_iterations())
+}
+/// Like `hash_password` with an explicit iteration count (at least 1).
+pub fn hash_password_with(password: String, iterations: Int) -> String {
+    let rounds = if iterations < 1 { 1 } else { iterations }
+    let salt = match std.crypto.random_hex(16) {
+        Ok(s) => s
+        Err(_) => fallback_salt()
+    }
+    let hash = std.crypto.pbkdf2_sha256(password, salt, rounds, 32)
+    "pbkdf2-sha256${rounds}${salt}${hash}"
+}
+/// Checks a password against a stored hash in constant time. Returns `false`
+/// for malformed hashes and unknown schemes instead of raising an error.
+pub fn verify_password(password: String, stored: String) -> Bool {
+    let parsed = parse_hash(stored)
+    match parsed {
+        Some(parts) => {
+            let rounds = parts[0]
+            let salt = parts[1]
+            let expected = parts[2]
+            let computed = std.crypto.pbkdf2_sha256(password, salt, rounds, 32)
+            std.crypto.ct_eq(computed, expected)
+        }
+        None => false
+    }
+}
+/// Returns `true` when a stored hash was produced with fewer iterations than
+/// `default_iterations` (or is malformed) and should be replaced after the
+/// next successful login.
+pub fn needs_rehash(stored: String) -> Bool {
+    match parse_hash(stored) {
+        Some(parts) => parts[0] < default_iterations()
+        None => true
+    }
+}
+// Returns [iterations, salt_hex, hash_hex] for a well-formed stored hash.
+fn parse_hash(stored: String) -> Option<List<Any>> {
+    let parts = stored.split("$")
+    if parts.len() != 4 {
+        return None
+    }
+    if parts[0] != "pbkdf2-sha256" {
+        return None
+    }
+    if parts[1].is_empty() || parts[2].is_empty() || parts[3].is_empty() {
+        return None
+    }
+    match parts[1].parse_int() {
+        Some(n) => {
+            if n < 1 {
+                return None
+            }
+            Some([n, parts[2], parts[3]])
+        }
+        None => None
+    }
+}
+/// Lists what is missing from a password, so a sign-up form can show every
+/// problem at once. An empty list means the password is acceptable.
+pub fn password_problems(password: String, min_len: Int) -> List<String> {
+    var problems = []
+    let cs = password.chars()
+    if cs.len() < min_len {
+        problems.push("password must be at least {min_len} characters long")
+    }
+    var lower = false
+    var upper = false
+    var digit = false
+    var symbol = false
+    var i = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if c.is_lowercase() {
+            lower = true
+        } else if c.is_uppercase() {
+            upper = true
+        } else if c.is_numeric() {
+            digit = true
+        } else if !c.is_whitespace() {
+            symbol = true
+        }
+        i = i + 1
+    }
+    if !lower {
+        problems.push("add at least one lowercase letter")
+    }
+    if !upper {
+        problems.push("add at least one uppercase letter")
+    }
+    if !digit {
+        problems.push("add at least one digit")
+    }
+    if !symbol {
+        problems.push("add at least one symbol")
+    }
+    problems
+}
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+/// One logged-in session: who it belongs to, when it started and when it
+/// expires (`expires_ms == 0` means it never expires).
+pub struct Session {
+    user: String,
+    created_ms: Int,
+    expires_ms: Int
+}
+impl Session {
+    /// Name of the user this session belongs to.
+    pub fn user_name(self) -> String {
+        self.user
+    }
+    /// Creation time in Unix milliseconds.
+    pub fn created_at(self) -> Int {
+        self.created_ms
+    }
+    /// Expiry time in Unix milliseconds, or 0 when the session never expires.
+    pub fn expires_at(self) -> Int {
+        self.expires_ms
+    }
+    /// Whether the session has expired at `now_ms`.
+    pub fn is_expired(self, now_ms: Int) -> Bool {
+        self.expires_ms > 0 && now_ms >= self.expires_ms
+    }
+    /// Milliseconds until expiry at `now_ms`, or -1 when it never expires.
+    pub fn remaining_ms(self, now_ms: Int) -> Int {
+        if self.expires_ms <= 0 {
+            return -1
+        }
+        let left = self.expires_ms - now_ms
+        if left < 0 {
+            0
+        } else {
+            left
+        }
+    }
+}
+/// In-memory session store keyed by opaque random tokens.
+pub struct SessionStore {
+    sessions: Map<String, Session>
+}
+impl SessionStore {
+    /// Creates an empty session store.
+    pub fn new() -> SessionStore {
+        SessionStore { sessions: Map::new() }
+    }
+    /// Creates a session for `user` that lives for `ttl_ms` milliseconds
+    /// (pass 0 or a negative value for a session that never expires).
+    /// Returns the session token.
+    pub fn create(inout self, user: String, ttl_ms: Int) -> Result<String, String> {
+        match std.crypto.random_hex(32) {
+            Ok(token) => {
+                let now = std.time.now_ms()
+                let expires = if ttl_ms <= 0 { 0 } else { now + ttl_ms }
+                let session = Session { user: user, created_ms: now, expires_ms: expires }
+                self.sessions.insert(token, session)
+                Ok(token)
+            }
+            Err(e) => Err(e)
+        }
+    }
+    /// Looks up a session. Returns `None` for unknown or expired tokens.
+    pub fn get(self, token: String) -> Option<Session> {
+        match self.sessions.get(token) {
+            Some(session) => {
+                if session.is_expired(std.time.now_ms()) {
+                    None
+                } else {
+                    Some(session)
+                }
+            }
+            None => None
+        }
+    }
+    /// Returns the user name for a valid token, or `None`.
+    pub fn verify(self, token: String) -> Option<String> {
+        match self.get(token) {
+            Some(session) => Some(session.user_name())
+            None => None
+        }
+    }
+    /// Removes a session. Returns `true` when a session was removed.
+    pub fn revoke(inout self, token: String) -> Bool {
+        match self.sessions.remove(token) {
+            Some(_) => true
+            None => false
+        }
+    }
+    /// Drops every expired session at `now_ms`. Returns how many were removed.
+    pub fn cleanup(inout self, now_ms: Int) -> Int {
+        var expired = []
+        let keys = self.sessions.keys()
+        var i = 0
+        while i < keys.len() {
+            let token = keys[i]
+            match self.sessions.get(token) {
+                Some(session) => {
+                    if session.is_expired(now_ms) {
+                        expired.push(token)
+                    }
+                }
+                None => {}
+            }
+            i = i + 1
+        }
+        var removed = 0
+        var j = 0
+        while j < expired.len() {
+            self.sessions.remove(expired[j])
+            removed = removed + 1
+            j = j + 1
+        }
+        removed
+    }
+    /// Number of stored sessions (including expired ones not yet cleaned up).
+    pub fn count(self) -> Int {
+        self.sessions.len()
+    }
+    /// Removes every session.
+    pub fn clear(inout self) {
+        self.sessions = Map::new()
+    }
+}
+// ---------------------------------------------------------------------------
+// JSON Web Tokens (HS256)
+// ---------------------------------------------------------------------------
+fn jwt_header_b64() -> String {
+    std.crypto.base64url_encode("\{\"alg\":\"HS256\",\"typ\":\"JWT\"\}")
+}
+fn hex_to_base64url(hex: String) -> Result<String, String> {
+    match std.crypto.hex_decode_bytes(hex) {
+        Ok(bytes) => Ok(std.crypto.base64url_encode(bytes))
+        Err(e) => Err(e)
+    }
+}
+fn sign_part(signing_input: String, secret: String) -> Result<String, String> {
+    let mac = std.crypto.hmac_sha256(secret, signing_input)
+    hex_to_base64url(mac)
+}
+/// Signs `claims` (a `json.Json` object) as an HS256 JWT. The token is not
+/// encrypted: anyone can read the claims, so never put secrets in them.
+pub fn jwt_sign(claims: Any, secret: String) -> String {
+    let header = jwt_header_b64()
+    let payload = std.crypto.base64url_encode(jsonlib.stringify(claims))
+    let signing_input = "{header}.{payload}"
+    match sign_part(signing_input, secret) {
+        Ok(signature) => "{signing_input}.{signature}"
+        Err(_) => "{signing_input}."
+    }
+}
+/// Decodes a JWT and verifies its HS256 signature with `secret`.
+/// Returns the claims, or an error for malformed tokens, unsupported
+/// algorithms, bad signatures, tokens with `exp` in the past or `nbf` in the
+/// future.
+pub fn jwt_verify(token: String, secret: String) -> Result<Any, String> {
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        return Err("malformed token: expected 3 dot-separated parts")
+    }
+    let header_b64 = parts[0]
+    let payload_b64 = parts[1]
+    let signature_b64 = parts[2]
+    let header = match decode_part(header_b64) {
+        Ok(v) => v
+        Err(e) => return Err("malformed token header: {e}")
+    }
+    let alg = match jsonlib.get_string(header, "alg") {
+        Some(a) => a
+        None => return Err("malformed token header: missing alg")
+    }
+    if alg != "HS256" {
+        return Err("unsupported token algorithm: {alg}")
+    }
+    let signing_input = "{header_b64}.{payload_b64}"
+    let expected = match sign_part(signing_input, secret) {
+        Ok(s) => s
+        Err(e) => return Err("could not sign token: {e}")
+    }
+    if !std.crypto.ct_eq(expected, signature_b64) {
+        return Err("invalid token signature")
+    }
+    let claims = match decode_part(payload_b64) {
+        Ok(v) => v
+        Err(e) => return Err("malformed token payload: {e}")
+    }
+    match jsonlib.as_object(claims) {
+        Some(_) => {}
+        None => return Err("malformed token payload: not a JSON object")
+    }
+    let now = now_seconds()
+    match jsonlib.get(claims, "exp") {
+        Some(exp_value) => match jsonlib.as_int(exp_value) {
+            Some(exp) => {
+                if exp <= now {
+                    return Err("token expired")
+                }
+            }
+            None => return Err("malformed token: exp is not an integer")
+        }
+        None => {}
+    }
+    match jsonlib.get(claims, "nbf") {
+        Some(nbf_value) => match jsonlib.as_int(nbf_value) {
+            Some(nbf) => {
+                if nbf > now {
+                    return Err("token not yet valid")
+                }
+            }
+            None => return Err("malformed token: nbf is not an integer")
+        }
+        None => {}
+    }
+    Ok(claims)
+}
+/// Decodes a JWT without checking its signature. Use it only for debugging or
+/// to read unverified metadata; never trust the result for access control.
+pub fn jwt_decode(token: String) -> Result<Any, String> {
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        return Err("malformed token: expected 3 dot-separated parts")
+    }
+    let payload = match decode_part(parts[1]) {
+        Ok(v) => v
+        Err(e) => return Err("malformed token payload: {e}")
+    }
+    Ok(payload)
+}
+// Decodes one base64url JSON part of a token into a Json value.
+fn decode_part(part: String) -> Result<Any, String> {
+    if part.is_empty() {
+        return Err("empty part")
+    }
+    let text = match std.crypto.base64url_decode(part) {
+        Ok(t) => t
+        Err(e) => return Err(e)
+    }
+    jsonlib.parse(text)
+}

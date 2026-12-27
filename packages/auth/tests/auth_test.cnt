@@ -1,0 +1,216 @@
+// Test suite for the `auth` package. Run with `cantle test packages/auth/tests`.
+use std.test.assert_eq
+use auth
+use json
+test "hash_password produces a self-describing pbkdf2 hash" {
+    let stored = auth.hash_password("correct horse battery staple")
+    let parts = stored.split("$")
+    assert_eq(parts.len(), 4)
+    assert_eq(parts[0], "pbkdf2-sha256")
+    assert_eq(parts[1], "60000")
+    assert_eq(parts[2].len(), 32)
+    assert_eq(parts[3].len(), 64)
+    assert_eq(auth.needs_rehash(stored), false)
+}
+test "two hashes of the same password use different salts" {
+    let a = auth.hash_password("hunter2")
+    let b = auth.hash_password("hunter2")
+    assert_eq(a == b, false)
+    assert_eq(auth.verify_password("hunter2", a), true)
+    assert_eq(auth.verify_password("hunter2", b), true)
+}
+test "verify_password accepts the right password and rejects the wrong one" {
+    let stored = auth.hash_password_with("s3cret!", 1000)
+    assert_eq(auth.verify_password("s3cret!", stored), true)
+    assert_eq(auth.verify_password("s3cret", stored), false)
+    assert_eq(auth.verify_password("S3cret!", stored), false)
+    assert_eq(auth.verify_password("", stored), false)
+}
+test "verify_password rejects malformed stored hashes without erroring" {
+    assert_eq(auth.verify_password("x", ""), false)
+    assert_eq(auth.verify_password("x", "plain-text"), false)
+    assert_eq(auth.verify_password("x", "pbkdf2-sha256$1$aa"), false)
+    assert_eq(auth.verify_password("x", "md5$1$aa$bb"), false)
+    assert_eq(auth.verify_password("x", "pbkdf2-sha256$0$aa$bb"), false)
+    assert_eq(auth.verify_password("x", "pbkdf2-sha256$abc$aa$bb"), false)
+    assert_eq(auth.verify_password("x", "pbkdf2-sha256$1$$bb"), false)
+}
+test "pbkdf2 format matches a known test vector" {
+    // RFC 6070 style vector for PBKDF2-HMAC-SHA256: P="password", S="salt", c=1, dkLen=32.
+    let stored = "pbkdf2-sha256$1$salt$120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    assert_eq(auth.verify_password("password", stored), true)
+    assert_eq(auth.verify_password("password1", stored), false)
+    assert_eq(auth.hash_password_with("password", 1).ends_with("$"), false)
+    let parts = auth.hash_password_with("password", 2).split("$")
+    assert_eq(parts[1], "2")
+    assert_eq(parts.len(), 4)
+}
+test "needs_rehash flags weak and malformed hashes" {
+    assert_eq(auth.needs_rehash(auth.hash_password_with("pw", 1000)), true)
+    assert_eq(auth.needs_rehash(auth.hash_password_with("pw", 60000)), false)
+    assert_eq(auth.needs_rehash(auth.hash_password_with("pw", 120000)), false)
+    assert_eq(auth.needs_rehash("garbage"), true)
+}
+test "password_problems lists every missing requirement" {
+    let all = auth.password_problems("abc", 8)
+    assert_eq(all.len(), 4)
+    let weak = auth.password_problems("password", 8)
+    assert_eq(weak.len(), 3)
+    let strong = auth.password_problems("Str0ng!Pass", 8)
+    assert_eq(strong.len(), 0)
+    let whitespace = auth.password_problems("Abcdefg1 ", 8)
+    assert_eq(whitespace.len(), 1)
+}
+test "sessions can be created, verified and revoked" {
+    var store = auth.SessionStore::new()
+    let token = match store.create("ada", 60000) {
+        Ok(t) => t
+        Err(_) => "unexpected"
+    }
+    assert_eq(token.len(), 64)
+    assert_eq(store.count(), 1)
+    assert_eq(store.verify(token), Some("ada"))
+    let session = store.get(token)
+    match session {
+        Some(s) => {
+            assert_eq(s.user_name(), "ada")
+            assert_eq(s.is_expired(std.time.now_ms()), false)
+            assert_eq(s.remaining_ms(std.time.now_ms()) > 0, true)
+            assert_eq(s.expires_at() > s.created_at(), true)
+        }
+        None => assert_eq("session missing", "session missing")
+    }
+    assert_eq(store.verify("not-a-token"), None)
+    assert_eq(store.revoke(token), true)
+    assert_eq(store.revoke(token), false)
+    assert_eq(store.count(), 0)
+    assert_eq(store.verify(token), None)
+}
+test "sessions with zero or negative ttl never expire" {
+    var store = auth.SessionStore::new()
+    let token = match store.create("grace", 0) {
+        Ok(t) => t
+        Err(_) => "unexpected"
+    }
+    match store.get(token) {
+        Some(s) => {
+            assert_eq(s.expires_at(), 0)
+            assert_eq(s.is_expired(std.time.now_ms()), false)
+            assert_eq(s.remaining_ms(std.time.now_ms()), -1)
+        }
+        None => assert_eq("session missing", "session missing")
+    }
+    let forever = match store.create("linus", -5) {
+        Ok(t) => t
+        Err(_) => "unexpected"
+    }
+    assert_eq(store.verify(forever), Some("linus"))
+}
+test "expired sessions are rejected and cleaned up" {
+    var store = auth.SessionStore::new()
+    let short = match store.create("ada", 30) {
+        Ok(t) => t
+        Err(_) => "unexpected"
+    }
+    let long = match store.create("grace", 60000) {
+        Ok(t) => t
+        Err(_) => "unexpected"
+    }
+    std.time.sleep_ms(60)
+    assert_eq(store.verify(short), None)
+    assert_eq(store.verify(long), Some("grace"))
+    assert_eq(store.count(), 2)
+    assert_eq(store.cleanup(std.time.now_ms()), 1)
+    assert_eq(store.count(), 1)
+    assert_eq(store.verify(long), Some("grace"))
+    store.clear()
+    assert_eq(store.count(), 0)
+}
+test "jwt_sign and jwt_verify round-trip claims" {
+    let secret = "a-very-secret-key"
+    let claims = json.object([("sub", json.of_string("user-1")), ("role", json.of_string("admin")), ("exp", json.of_int(auth.now_seconds() + 3600))])
+    let token = auth.jwt_sign(claims, secret)
+    let parts = token.split(".")
+    assert_eq(parts.len(), 3)
+    match auth.jwt_verify(token, secret) {
+        Ok(payload) => {
+            assert_eq(json.get_string(payload, "sub"), Some("user-1"))
+            assert_eq(json.get_string(payload, "role"), Some("admin"))
+        }
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match auth.jwt_verify(token, "wrong-secret") {
+        Ok(_) => assert_eq("wrong secret accepted", "rejected")
+        Err(e) => assert_eq(e, "invalid token signature")
+    }
+}
+test "jwt_verify matches the jwt.io reference token" {
+    let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    let secret = "your-256-bit-secret"
+    match auth.jwt_verify(token, secret) {
+        Ok(payload) => {
+            assert_eq(json.get_string(payload, "sub"), Some("1234567890"))
+            assert_eq(json.get_string(payload, "name"), Some("John Doe"))
+            assert_eq(json.get_int(payload, "iat"), Some(1516239022))
+        }
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    // The same claims signed by us produce the same compact token.
+    let claims = json.object([("sub", json.of_string("1234567890")), ("name", json.of_string("John Doe")), ("iat", json.of_int(1516239022))])
+    assert_eq(auth.jwt_sign(claims, secret), token)
+}
+test "jwt_verify rejects tampered, malformed and unsigned tokens" {
+    let secret = "a-very-secret-key"
+    let token = auth.jwt_sign(json.object([("sub", json.of_string("user-1"))]), secret)
+    let parts = token.split(".")
+    let forged = auth.jwt_sign(json.object([("sub", json.of_string("admin"))]), "other-secret")
+    let forged_parts = forged.split(".")
+    let mixed = "{parts[0]}.{forged_parts[1]}.{parts[2]}"
+    match auth.jwt_verify(mixed, secret) {
+        Ok(_) => assert_eq("tampered payload accepted", "rejected")
+        Err(e) => assert_eq(e, "invalid token signature")
+    }
+    match auth.jwt_verify("abc", secret) {
+        Ok(_) => assert_eq("malformed accepted", "rejected")
+        Err(e) => assert_eq(e, "malformed token: expected 3 dot-separated parts")
+    }
+    match auth.jwt_verify("a.b.c", secret) {
+        Ok(_) => assert_eq("malformed accepted", "rejected")
+        Err(e) => assert_eq(e.starts_with("malformed token"), true)
+    }
+    // alg=none token: header eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0 = {"alg":"none","typ":"JWT"}
+    let none_token = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiJ9."
+    match auth.jwt_verify(none_token, secret) {
+        Ok(_) => assert_eq("alg none accepted", "rejected")
+        Err(e) => assert_eq(e, "unsupported token algorithm: none")
+    }
+    assert_eq(auth.jwt_decode(token).is_ok(), true)
+    match auth.jwt_decode(mixed) {
+        Ok(payload) => assert_eq(json.get_string(payload, "sub"), Some("admin"))
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+}
+test "jwt_verify enforces exp and nbf" {
+    let secret = "a-very-secret-key"
+    let now = auth.now_seconds()
+    let expired = auth.jwt_sign(json.object([("sub", json.of_string("user-1")), ("exp", json.of_int(now - 10))]), secret)
+    match auth.jwt_verify(expired, secret) {
+        Ok(_) => assert_eq("expired token accepted", "rejected")
+        Err(e) => assert_eq(e, "token expired")
+    }
+    let early = auth.jwt_sign(json.object([("sub", json.of_string("user-1")), ("nbf", json.of_int(now + 600))]), secret)
+    match auth.jwt_verify(early, secret) {
+        Ok(_) => assert_eq("future token accepted", "rejected")
+        Err(e) => assert_eq(e, "token not yet valid")
+    }
+    let future = auth.jwt_sign(json.object([("sub", json.of_string("user-1")), ("exp", json.of_int(now + 600)), ("nbf", json.of_int(now - 10))]), secret)
+    match auth.jwt_verify(future, secret) {
+        Ok(payload) => assert_eq(json.get_string(payload, "sub"), Some("user-1"))
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    let bad_exp = auth.jwt_sign(json.object([("exp", json.of_string("soon"))]), secret)
+    match auth.jwt_verify(bad_exp, secret) {
+        Ok(_) => assert_eq("bad exp accepted", "rejected")
+        Err(e) => assert_eq(e, "malformed token: exp is not an integer")
+    }
+}

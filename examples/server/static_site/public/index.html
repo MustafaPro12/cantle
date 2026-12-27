@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cantle static site</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Cantle static site</h1>
+    <p class="lead">This page is a plain HTML file served by a Cantle server.</p>
+  </header>
+  <main>
+    <ul>
+      <li><a href="/about.html">About this example</a></li>
+      <li><a href="/time">Dynamic route: server time</a></li>
+      <li><a href="/contact">Redirect to the contact section</a></li>
+      <li><a href="/missing.html">A missing page (custom 404)</a></li>
+    </ul>
+    <p>Files in <code>public/</code> are mapped to the URL root. Routes registered
+    with <code>app.get</code> are matched first, then static files, then the
+    custom not-found handler.</p>
+  </main>
+  <footer>Built with the Cantle <code>http</code> package.</footer>
+</body>
+</html>

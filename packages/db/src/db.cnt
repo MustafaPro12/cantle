@@ -1,0 +1,215 @@
+// db — durable JSON-file collections for Cantle servers.
+//
+// Quick start:
+//
+//     use db
+//     use json
+//
+//     var users = match db.open("data", "users") {
+//         Ok(d) => d
+//         Err(e) => { std.io.eprintln("cannot open store: {e}"); return }
+//     }
+//     let id = users.insert(json.object([("name", json.of_string("Ada"))]))
+//     std.io.println("stored user {id}")
+//
+// Every collection is one JSON object file, `<dir>/<name>.json`, holding
+// string keys mapped to arbitrary JSON values. Writes go to a temporary file
+// in the same directory and are renamed over the target, so a crash never
+// leaves a half-written collection behind. Reads and writes are synchronous
+// and each mutation saves immediately; this is a small single-process store,
+// not a database server.
+use json as jsonlib
+/// A named collection of JSON values stored in one file under `dir`.
+pub struct Db {
+    dir: String,
+    name: String,
+    data: Map<String, Any>
+}
+/// Opens (or creates) the collection `name` inside directory `dir`.
+/// Missing directories are created. Returns an error when the file exists but
+/// is not a JSON object, so a corrupt store is never silently overwritten.
+pub fn open(dir: String, name: String) -> Result<Db, String> {
+    if name.is_empty() || name.contains("/") || name.contains("\\") || name.contains("..") {
+        return Err("invalid collection name: {name}")
+    }
+    match std.fs.create_dir_all(dir) {
+        Ok(_) => {}
+        Err(e) => return Err(e)
+    }
+    let path = "{dir}/{name}.json"
+    if !std.fs.exists(path) {
+        let db = Db { dir: dir, name: name, data: Map::new() }
+        return Ok(db)
+    }
+    match load_map(path) {
+        Ok(map) => Ok(Db { dir: dir, name: name, data: map })
+        Err(e) => Err(e)
+    }
+}
+// Reads a collection file into a map. An empty file counts as an empty map.
+fn load_map(path: String) -> Result<Map<String, Any>, String> {
+    let text = match std.fs.read_string(path) {
+        Ok(t) => t
+        Err(e) => return Err(e)
+    }
+    if text.trim().is_empty() {
+        return Ok(Map::new())
+    }
+    let parsed = match jsonlib.parse(text) {
+        Ok(v) => v
+        Err(e) => return Err("corrupt collection file {path}: {e}")
+    }
+    match jsonlib.as_object(parsed) {
+        Some(map) => Ok(map)
+        None => Err("corrupt collection file {path}: expected a JSON object")
+    }
+}
+// Writes `text` to `<dir>/<name>.json` through a temporary file and a rename.
+fn write_atomic(dir: String, name: String, text: String) -> Result<Bool, String> {
+    let path = "{dir}/{name}.json"
+    let tmp = "{dir}/.{name}.json.tmp"
+    match std.fs.write_string(tmp, text) {
+        Ok(_) => {}
+        Err(e) => return Err(e)
+    }
+    match std.fs.rename(tmp, path) {
+        Ok(_) => Ok(true)
+        Err(e) => Err(e)
+    }
+}
+impl Db {
+    /// Path of the collection file.
+    pub fn path(self) -> String {
+        "{self.dir}/{self.name}.json"
+    }
+    /// Number of stored entries.
+    pub fn count(self) -> Int {
+        self.data.len()
+    }
+    /// Whether `key` exists.
+    pub fn has(self, key: String) -> Bool {
+        self.data.contains_key(key)
+    }
+    /// Returns the value stored under `key`.
+    pub fn get(self, key: String) -> Option<Any> {
+        self.data.get(key)
+    }
+    /// Returns the value stored under numeric id `id`.
+    pub fn get_at(self, id: Int) -> Option<Any> {
+        self.get("{id}")
+    }
+    /// All keys, sorted alphabetically.
+    pub fn keys(self) -> List<String> {
+        var ks = self.data.keys()
+        ks.sort()
+        ks
+    }
+    /// All values in key order.
+    pub fn values(self) -> List<Any> {
+        var out = []
+        let ks = self.keys()
+        var i = 0
+        while i < ks.len() {
+            match self.data.get(ks[i]) {
+                Some(v) => out.push(v)
+                None => {}
+            }
+            i = i + 1
+        }
+        out
+    }
+    /// A copy of the whole collection as a map.
+    pub fn all(self) -> Map<String, Any> {
+        self.data
+    }
+    /// Stores `value` under `key` (replacing any old value) and saves the
+    /// collection.
+    pub fn set(inout self, key: String, value: Any) -> Result<Bool, String> {
+        self.data.insert(key, value)
+        self.save()
+    }
+    /// Removes `key`. Returns `true` when an entry was removed.
+    pub fn delete(inout self, key: String) -> Result<Bool, String> {
+        let existed = match self.data.remove(key) {
+            Some(_) => true
+            None => false
+        }
+        if existed {
+            match self.save() {
+                Ok(_) => {}
+                Err(e) => return Err(e)
+            }
+        }
+        Ok(existed)
+    }
+    /// Stores `value` under a fresh numeric id (one more than the highest
+    /// numeric key, starting at 1) and returns that id.
+    pub fn insert(inout self, value: Any) -> Result<Int, String> {
+        let id = self.next_id()
+        match self.set("{id}", value) {
+            Ok(_) => Ok(id)
+            Err(e) => Err(e)
+        }
+    }
+    // Highest numeric key plus one; non-numeric keys are ignored.
+    fn next_id(self) -> Int {
+        var highest = 0
+        let ks = self.data.keys()
+        var i = 0
+        while i < ks.len() {
+            match ks[i].parse_int() {
+                Some(n) => {
+                    if n > highest {
+                        highest = n
+                    }
+                }
+                None => {}
+            }
+            i = i + 1
+        }
+        highest + 1
+    }
+    /// Replaces the value of an existing numeric id. Returns `false` when the
+    /// id does not exist (nothing is created).
+    pub fn update(inout self, id: Int, value: Any) -> Result<Bool, String> {
+        let key = "{id}"
+        if !self.data.contains_key(key) {
+            return Ok(false)
+        }
+        match self.set(key, value) {
+            Ok(_) => Ok(true)
+            Err(e) => Err(e)
+        }
+    }
+    /// Removes a numeric id. Returns `true` when an entry was removed.
+    pub fn delete_at(inout self, id: Int) -> Result<Bool, String> {
+        self.delete("{id}")
+    }
+    /// Removes every entry and saves the empty collection.
+    pub fn clear(inout self) -> Result<Bool, String> {
+        self.data = Map::new()
+        self.save()
+    }
+    /// Writes the collection to disk atomically. Mutations already do this;
+    /// call it directly only after editing a map obtained from `all`.
+    pub fn save(self) -> Result<Bool, String> {
+        let entries = self.data.entries()
+        let text = jsonlib.stringify(jsonlib.object(entries))
+        write_atomic(self.dir, self.name, text)
+    }
+    /// Re-reads the collection from disk, discarding unsaved in-memory state.
+    pub fn reload(inout self) -> Result<Bool, String> {
+        let path = "{self.dir}/{self.name}.json"
+        if !std.fs.exists(path) {
+            self.data = Map::new()
+            return Ok(true)
+        }
+        match load_map(path) {
+            Ok(map) => {
+                self.data = map
+                Ok(true)
+            }
+            Err(e) => Err(e)
+        }
+    }
+}

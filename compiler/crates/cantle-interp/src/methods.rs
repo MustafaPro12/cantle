@@ -267,6 +267,13 @@ impl Interpreter {
                 }
                 self.generic_method(Value::Enum(e), name, args, span)
             }
+            Value::Native(obj) => crate::native::method(self, &obj, name, args, span),
+            Value::Struct(s) if &*s.name == "Request" => {
+                crate::http::request_method(&s, name, &args, span)
+            }
+            Value::Struct(s) if &*s.name == "Response" => {
+                crate::http::response_method(&s, name, &args, span)
+            }
             other => self.generic_method(other, name, args, span),
         }
     }

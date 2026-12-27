@@ -10,13 +10,19 @@
 //! - [`Interpreter::run_tests`] runs every `test "name" { ... }` block.
 
 pub mod builtins;
+pub mod cell;
+pub mod crypto;
 pub mod error;
 pub mod format;
+pub mod http;
 pub mod interp;
 pub mod methods;
 pub mod modules;
+pub mod native;
+pub mod net;
 pub mod pattern;
 pub mod program;
+pub mod sys;
 pub mod value;
 
 pub use error::{ErrorKind, RtError, RunError, Signal};

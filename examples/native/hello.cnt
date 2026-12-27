@@ -1,0 +1,73 @@
+// A freestanding x86_64-linux program built with the native backend.
+//
+//     cantle build examples/native/hello.cnt        # writes ./hello
+//     ./hello                                        # on x86_64 Linux
+//     qemu-x86_64 ./hello                            # on any other machine
+//
+// There is no libc: text goes out through the raw `write` syscall with the
+// `__syscall3` intrinsic, numbers are converted to digits by hand, and the
+// process exits with the value main returns.
+//
+// Native builds compile a statically typed subset of Cantle: `fn`, `const`,
+// top-level `var`, `let` / `var`, `if` / `else`, `while`, `loop`, `break`,
+// `continue`, `return`, and the `__` intrinsics. See docs/NATIVE.md.
+
+const STDOUT: Int = 1
+const SYS_WRITE: Int = 1
+const DIGITS: String = "0123456789"
+
+// A one-byte global buffer used to print a single character. `&char_buf` is
+// the address of the global (it lives in .data, which is writable).
+var char_buf: Int = 0
+
+// Writes a NUL-terminated string to standard output.
+fn puts(s: String) {
+    __syscall3(SYS_WRITE, STDOUT, s, __strlen(s))
+}
+
+// Writes one character to standard output.
+fn putc(c: Int) {
+    __write8(&char_buf, c)
+    __syscall3(SYS_WRITE, STDOUT, &char_buf, 1)
+}
+
+// Writes a non-negative integer in decimal.
+fn put_uint(x: Int) {
+    if x >= 10 {
+        put_uint(x / 10)
+    }
+    putc(__read8(DIGITS + x % 10))
+}
+
+fn put_int(x: Int) {
+    if x < 0 {
+        putc(45) // '-'
+        put_uint(-x)
+        return
+    }
+    put_uint(x)
+}
+
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() -> Int {
+    puts("hello from native Cantle\n")
+    puts("fib(20) = ")
+    put_int(fib(20))
+    puts("\n")
+    puts("squares: ")
+    var i = 1
+    while i <= 10 {
+        put_int(i * i)
+        putc(32)
+        i += 1
+    }
+    puts("\n")
+    // Exit status 0: the shell sees a successful run.
+    return 0
+}

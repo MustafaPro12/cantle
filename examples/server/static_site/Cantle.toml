@@ -1,0 +1,11 @@
+[package]
+name = "static_site"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Static file server with a custom 404 page and a few dynamic routes"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+http = { path = "../../../packages/http" }
+json = { path = "../../../packages/json" }

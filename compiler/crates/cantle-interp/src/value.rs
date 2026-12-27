@@ -241,6 +241,9 @@ pub enum Value {
     Weak(Weak<Value>),
     /// `Box<T>`: unique heap allocation; field access and `*` auto-deref.
     Boxed(Rc<Value>),
+    /// A native resource handle (TCP listener/stream, UDP socket, HTTP
+    /// server). Handles are opaque values dispatched through `native.rs`.
+    Native(Rc<crate::native::NativeObj>),
     /// Placeholder left behind by a `sink` parameter after a move.
     Moved,
 }
@@ -250,8 +253,8 @@ impl Value {
         Value::Str(Rc::from(s.as_ref()))
     }
 
-    pub fn string(s: String) -> Value {
-        Value::Str(Rc::from(s.as_str()))
+    pub fn string(s: impl AsRef<str>) -> Value {
+        Value::Str(Rc::from(s.as_ref()))
     }
 
     pub fn list(items: Vec<Value>) -> Value {
@@ -322,6 +325,7 @@ impl Value {
             Value::Shared(_) => "Shared",
             Value::Weak(_) => "Weak",
             Value::Boxed(_) => "Box",
+            Value::Native(obj) => crate::native::type_name(obj),
             Value::Moved => "<moved>",
         }
     }
@@ -554,6 +558,7 @@ pub fn show_nested(v: &Value) -> String {
         Value::Shared(inner) => show_nested(inner),
         Value::Weak(_) => "<weak>".to_string(),
         Value::Boxed(inner) => show_nested(inner),
+        Value::Native(obj) => format!("<{}>", crate::native::type_name(obj)),
         Value::Moved => "<moved>".to_string(),
     }
 }
@@ -622,6 +627,7 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
         (Value::Closure(x), Value::Closure(y)) => Rc::ptr_eq(x, y),
         (Value::Shared(x), Value::Shared(y)) => Rc::ptr_eq(x, y) || value_eq(x, y),
         (Value::Boxed(x), Value::Boxed(y)) => value_eq(x, y),
+        (Value::Native(x), Value::Native(y)) => Rc::ptr_eq(x, y),
         _ => false,
     }
 }

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cantle SSE demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; }
+    pre { background: #10151c; color: #d8e1ea; padding: 1rem; border-radius: 8px; min-height: 8rem; overflow: auto; }
+    .status { color: #5b6773; }
+  </style>
+</head>
+<body>
+  <h1>Server-sent events</h1>
+  <p class="status" id="status">connecting...</p>
+  <pre id="log"></pre>
+  <script>
+    const status = document.getElementById("status");
+    const log = document.getElementById("log");
+    const source = new EventSource("/events");
+    source.onopen = () => { status.textContent = "connected"; };
+    source.addEventListener("tick", (event) => {
+      log.textContent += event.data + "\n";
+    });
+    source.onerror = () => { status.textContent = "disconnected (the server sends 10 events per connection)"; };
+  </script>
+</body>
+</html>

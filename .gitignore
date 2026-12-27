@@ -23,3 +23,6 @@ Thumbs.db
 # Cantle (gelecek)
 *.cntc
 *.cnt.tmp
+
+# CantleOS build outputs
+os/build/

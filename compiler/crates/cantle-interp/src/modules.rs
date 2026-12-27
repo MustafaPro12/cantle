@@ -29,7 +29,7 @@ use std::rc::Rc;
 use cantle_diag::{Diagnostic, LineIndex, Span};
 use cantle_parser::{parse, parse_fragment, Tree};
 
-use crate::builtins::{builtin_const, is_builtin_fn, BUILTIN_CONSTS, BUILTIN_FNS};
+use crate::builtins::{builtin_const, builtin_const_names, builtin_fn_names, is_builtin_fn};
 use crate::interp::{Interpreter, TestOutcome};
 use crate::program::{Program, UseDecl};
 use crate::value::{Binding, Value};
@@ -864,14 +864,14 @@ impl ModuleHost {
         if u.glob {
             let prefix = format!("{}.", full);
             let mut out: Vec<(String, Imported)> = Vec::new();
-            for name in BUILTIN_FNS {
+            for name in builtin_fn_names() {
                 if let Some(rest) = name.strip_prefix(&prefix) {
                     if !rest.contains('.') {
-                        out.push((rest.to_string(), Imported::Builtin(Rc::from(*name))));
+                        out.push((rest.to_string(), Imported::Builtin(Rc::from(name))));
                     }
                 }
             }
-            for name in BUILTIN_CONSTS {
+            for name in builtin_const_names() {
                 if let Some(rest) = name.strip_prefix(&prefix) {
                     if let Some(v) = builtin_const(name) {
                         out.push((rest.to_string(), Imported::BuiltinConst(v)));
@@ -884,7 +884,7 @@ impl ModuleHost {
                     u,
                     format!("unknown standard library module `{}`", full),
                     Some(
-                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.core, std.test"
+                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.net, std.http, std.crypto, std.sys, std.cell, std.core, std.test"
                             .to_string(),
                     ),
                 ));
@@ -901,12 +901,20 @@ impl ModuleHost {
             return Ok(vec![(bound, Imported::BuiltinConst(v))]);
         }
         let prefix = format!("{}.", full);
-        if BUILTIN_FNS.iter().any(|n| n.starts_with(&prefix)) || BUILTIN_CONSTS.iter().any(|n| n.starts_with(&prefix)) {
+        let fn_names = builtin_fn_names();
+        let const_names = builtin_const_names();
+        if fn_names.iter().any(|n| n.starts_with(&prefix)) || const_names.iter().any(|n| n.starts_with(&prefix)) {
+            let example = fn_names
+                .iter()
+                .chain(const_names.iter())
+                .find(|n| n.starts_with(&prefix))
+                .map(|n| n.rsplit('.').next().unwrap_or("item"))
+                .unwrap_or("item");
             return Err(self.use_err(
                 importer,
                 u,
                 format!("`{}` is a standard library module, not an item", full),
-                Some(format!("import its items with `use {}.*` or name one item, for example `use {}.{}`", full, full, BUILTIN_FNS.iter().find(|n| n.starts_with(&prefix)).map(|n| n.rsplit('.').next().unwrap_or("item")).unwrap_or("item"))),
+                Some(format!("import its items with `use {}.*` or name one item, for example `use {}.{}`", full, full, example)),
             ));
         }
         Err(self.use_err(
@@ -914,7 +922,7 @@ impl ModuleHost {
             u,
             format!("unknown standard library item `{}`", full),
             Some(
-                "the standard library lives under `std.io`, `std.fs`, `std.math`, `std.time`, `std.env`, `std.process`, `std.core` and `std.test`"
+                "the standard library lives under `std.io`, `std.fs`, `std.math`, `std.time`, `std.env`, `std.process`, `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell`, `std.core` and `std.test`"
                     .to_string(),
             ),
         ))

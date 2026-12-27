@@ -1,0 +1,55 @@
+// A static file server with a few dynamic routes and a custom 404 page.
+//
+// Run it from the repository root (or from this directory):
+//
+//     cantle serve examples/server/static_site
+//
+// Files in `public/` are served at the URL root: `/` answers with
+// `public/index.html`, `/about.html` and `/style.css` are served as-is.
+// Routes registered with `app.get` are matched first, then static files, then
+// the custom not-found handler.
+use http
+use json
+const ADDR: String = "127.0.0.1:8081"
+// The `public` directory next to this project, whether the server was started
+// from the repository root or from the example directory.
+fn public_dir() -> String {
+    if std.fs.exists("public") {
+        return "public"
+    }
+    "examples/server/static_site/public"
+}
+fn main() {
+    var app = http.new("static-site")
+    app.log(true)
+    let dir = public_dir()
+    let started = std.time.now_ms()
+    app.get("/time", |req| {
+        let up = std.time.now_ms() - started
+        http.text(200, "epoch_ms: {std.time.now_ms()}\nuptime_ms: {up}\n")
+    })
+    app.get("/contact", |req| http.redirect("/about.html#contact"))
+    app.get("/files", |req| {
+        let listing = match std.fs.list_dir(dir) {
+            Ok(names) => names
+            Err(e) => return http.json_error(500, "cannot list {dir}: {e}")
+        }
+        var entries = []
+        var i = 0
+        while i < listing.len() {
+            let name = listing[i]
+            let size = match std.fs.size("{dir}/{name}") {
+                Ok(n) => n
+                Err(_) => 0
+            }
+            entries.push(json.object([("name", json.of_string(name)), ("bytes", json.of_int(size))]))
+            i = i + 1
+        }
+        http.ok(json.object([("directory", json.of_string(dir)), ("files", json.array(entries))]))
+    })
+    app.static_files("/", dir)
+    app.not_found(|req| {
+        http.error_page(404, "Page not found", "No route or file matches {req.path}.").with_header("X-Content-Type-Options", "nosniff")
+    })
+    app.serve(ADDR)
+}

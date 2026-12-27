@@ -14,3 +14,4 @@ cantle-diag = { workspace = true }
 cantle-lexer = { workspace = true }
 cantle-parser = { workspace = true }
 cantle-interp = { workspace = true }
+cantle-codegen = { workspace = true }

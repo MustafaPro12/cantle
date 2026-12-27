@@ -1,0 +1,10 @@
+[package]
+name = "db"
+version = "1.0.0"
+entry = "src/db.cnt"
+description = "Durable JSON-file collections with atomic writes: a small document store for Cantle servers"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../json" }

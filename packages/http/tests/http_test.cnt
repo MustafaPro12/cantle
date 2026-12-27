@@ -1,0 +1,324 @@
+// Test suite for the `http` package. Run with `cantle test` in packages/http.
+use std.test.assert_eq
+use http
+use json
+
+// A Request value for direct `App.handle` calls.
+fn req(method: String, target: String) -> Request {
+    std.http.new_request(method, target)
+}
+
+fn with_body(method: String, target: String, content_type: String, body: String) -> Request {
+    std.http.new_request(method, target, body).with_header("Content-Type", content_type)
+}
+
+test "response builders set status, content type and body" {
+    let t = http.text(201, "created")
+    assert_eq(t.status, 201)
+    assert_eq(t.header("content-type"), Some("text/plain; charset=utf-8"))
+    assert_eq(t.body, "created")
+
+    let h = http.html(200, "<h1>hi</h1>")
+    assert_eq(h.header("content-type"), Some("text/html; charset=utf-8"))
+    assert_eq(h.body, "<h1>hi</h1>")
+
+    let j = http.json(200, json.object([("ok", json.of_bool(true)), ("n", json.of_int(3))]))
+    assert_eq(j.header("content-type"), Some("application/json; charset=utf-8"))
+    assert_eq(j.body, "\{\"ok\":true,\"n\":3\}")
+
+    assert_eq(http.ok(json.of_string("x")).status, 200)
+    assert_eq(http.created(json.of_int(1)).status, 201)
+    let nc = http.no_content()
+    assert_eq(nc.status, 204)
+    assert_eq(nc.body, "")
+}
+
+test "json_error and redirects" {
+    let e = http.json_error(422, "name is required")
+    assert_eq(e.status, 422)
+    assert_eq(e.header("content-type"), Some("application/json; charset=utf-8"))
+    assert_eq(e.body, "\{\"error\":\"name is required\"\}")
+
+    let r = http.redirect("/login")
+    assert_eq(r.status, 302)
+    assert_eq(r.header("location"), Some("/login"))
+
+    let p = http.redirect_with(301, "/new-home")
+    assert_eq(p.status, 301)
+    assert_eq(p.header("location"), Some("/new-home"))
+}
+
+test "status titles and error pages" {
+    assert_eq(http.status_title(200), "OK")
+    assert_eq(http.status_title(404), "Not Found")
+    assert_eq(http.status_title(503), "Service Unavailable")
+    assert_eq(http.status_title(418), "Error")
+
+    let page = http.error_page(404, "Not Found", "no route for /x <script>")
+    assert_eq(page.status, 404)
+    assert_eq(page.header("content-type"), Some("text/html; charset=utf-8"))
+    assert_eq(page.body.contains("404 Not Found"), true)
+    assert_eq(page.body.contains("&lt;script&gt;"), true)
+    assert_eq(page.body.contains("<script>"), false)
+
+    let generic = http.error_response(500)
+    assert_eq(generic.status, 500)
+    assert_eq(generic.body.contains("Internal Server Error"), true)
+}
+
+test "escape_html handles all five characters" {
+    assert_eq(http.escape_html("<a href=\"x\" title='y'>&</a>"), "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;")
+    assert_eq(http.escape_html("plain text"), "plain text")
+}
+
+test "template replaces placeholders and keeps unknown ones" {
+    var vars = Map::new()
+    vars.insert("name", "Ada")
+    vars.insert("lang", "Cantle")
+    assert_eq(http.template("Hello \{\{name\}\}, welcome to \{\{ lang \}\}!", vars), "Hello Ada, welcome to Cantle!")
+    assert_eq(http.template("\{\{missing\}\} stays", vars), "\{\{missing\}\} stays")
+    assert_eq(http.template("no placeholders", vars), "no placeholders")
+    assert_eq(http.template("open \{\{name", vars), "open \{\{name")
+    assert_eq(http.template("", vars), "")
+}
+
+test "template_html escapes substituted values only" {
+    var vars = Map::new()
+    vars.insert("user", "<b>Ada & Co</b>")
+    let out = http.template_html("<p>Hi \{\{user\}\}</p>", vars)
+    assert_eq(out, "<p>Hi &lt;b&gt;Ada &amp; Co&lt;/b&gt;</p>")
+    assert_eq(http.template("<p>Hi \{\{user\}\}</p>", vars), "<p>Hi <b>Ada & Co</b></p>")
+}
+
+test "page wraps a body in a document with an escaped title" {
+    let doc = http.page("A <B> & C", "<h1>Body</h1>")
+    assert_eq(doc.starts_with("<!doctype html>"), true)
+    assert_eq(doc.contains("<title>A &lt;B&gt; &amp; C</title>"), true)
+    assert_eq(doc.contains("<h1>Body</h1>"), true)
+}
+
+test "request helpers read query, params, headers, cookies and forms" {
+    let r = std.http.new_request("GET", "/items/42?sort=asc&limit=10&bad=abc")
+        .with_header("Accept", "application/json")
+        .with_header("Authorization", "Bearer token-123")
+        .with_header("Cookie", "theme=dark; session=abc")
+        .with_param("id", "42")
+
+    assert_eq(http.query(r, "sort"), Some("asc"))
+    assert_eq(http.query(r, "missing"), None)
+    assert_eq(http.query_or(r, "missing", "fallback"), "fallback")
+    assert_eq(http.query_int(r, "limit"), Some(10))
+    assert_eq(http.query_int(r, "bad"), None)
+    assert_eq(http.query_int(r, "missing"), None)
+
+    assert_eq(http.param(r, "id"), "42")
+    assert_eq(http.param(r, "nope"), "")
+    assert_eq(http.param_or(r, "nope", "0"), "0")
+
+    assert_eq(http.header(r, "accept"), Some("application/json"))
+    assert_eq(http.header(r, "X-Missing"), None)
+    assert_eq(http.cookie(r, "theme"), Some("dark"))
+    assert_eq(http.cookie(r, "missing"), None)
+    assert_eq(http.bearer(r), Some("token-123"))
+    assert_eq(http.wants_json(r), true)
+
+    let plain = req("GET", "/")
+    assert_eq(http.bearer(plain), None)
+    assert_eq(http.wants_json(plain), false)
+    let basic = req("GET", "/").with_header("Authorization", "Basic abc")
+    assert_eq(http.bearer(basic), None)
+
+    let form = with_body("POST", "/login", "application/x-www-form-urlencoded", "user=ada&pass=p%40ss")
+    assert_eq(http.form(form, "user"), Some("ada"))
+    assert_eq(http.form(form, "pass"), Some("p@ss"))
+    assert_eq(http.form(form, "missing"), None)
+}
+
+test "json_body parses the body and rejects bad input" {
+    let good = with_body("POST", "/api", "application/json", "\{\"name\":\"Cantle\",\"n\":2\}")
+    match http.json_body(good) {
+        Ok(v) => {
+            assert_eq(json.get_string(v, "name"), Some("Cantle"))
+            assert_eq(json.get_int(v, "n"), Some(2))
+        }
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    let bad = with_body("POST", "/api", "application/json", "\{not json")
+    assert_eq(http.json_body(bad).is_err(), true)
+    let empty = with_body("POST", "/api", "application/json", "  ")
+    assert_eq(http.json_body(empty).is_err(), true)
+}
+
+test "App routes, params, JSON and the default 404 page" {
+    var app = http.new("test-app")
+    app.get("/", |r| http.html(200, "<h1>home</h1>"))
+    app.get("/hello/:name", |r| {
+        let name = http.param(r, "name")
+        http.text(200, "Hello, {name}!")
+    })
+    app.get("/api/items/:id", |r| {
+        let id = http.param(r, "id")
+        http.json(200, json.object([("id", json.of_string(id)), ("found", json.of_bool(true))]))
+    })
+    app.post("/api/echo", |r| {
+        match http.json_body(r) {
+            Ok(v) => http.json(200, v)
+            Err(e) => http.json_error(400, e)
+        }
+    })
+    app.get("/string", |r| "plain string handler")
+    app.get("/boom", |r| { panic("handler failed") })
+
+    assert_eq(app.route_count(), 6)
+
+    let home = app.handle(req("GET", "/"))
+    assert_eq(home.status, 200)
+    assert_eq(home.body, "<h1>home</h1>")
+
+    let hello = app.handle(req("GET", "/hello/Ada%20Lovelace"))
+    assert_eq(hello.status, 200)
+    assert_eq(hello.body, "Hello, Ada Lovelace!")
+
+    let api = app.handle(req("GET", "/api/items/7?verbose=1"))
+    assert_eq(api.status, 200)
+    assert_eq(api.header("content-type"), Some("application/json; charset=utf-8"))
+    assert_eq(api.body, "\{\"id\":\"7\",\"found\":true\}")
+
+    let echo = app.handle(with_body("POST", "/api/echo", "application/json", "\{\"a\":1\}"))
+    assert_eq(echo.status, 200)
+    assert_eq(echo.body, "\{\"a\":1\}")
+
+    let bad = app.handle(with_body("POST", "/api/echo", "application/json", "oops"))
+    assert_eq(bad.status, 400)
+    assert_eq(bad.header("content-type"), Some("application/json; charset=utf-8"))
+    assert_eq(bad.body.contains("\"error\""), true)
+
+    let s = app.handle(req("GET", "/string"))
+    assert_eq(s.status, 200)
+    assert_eq(s.body, "plain string handler")
+
+    let boom = app.handle(req("GET", "/boom"))
+    assert_eq(boom.status, 500)
+
+    // Unknown route: the default HTML error page from http.new.
+    let missing = app.handle(req("GET", "/nope"))
+    assert_eq(missing.status, 404)
+    assert_eq(missing.header("content-type"), Some("text/html; charset=utf-8"))
+    assert_eq(missing.body.contains("404 Not Found"), true)
+    assert_eq(missing.body.contains("/nope"), true)
+
+    // Wrong method on an existing path is also a 404 (no 405 yet).
+    assert_eq(app.handle(req("DELETE", "/")).status, 404)
+
+    // HEAD falls back to GET; the wire layer drops the body.
+    let head = app.handle(req("HEAD", "/"))
+    assert_eq(head.status, 200)
+    assert_eq(head.body, "<h1>home</h1>")
+
+    // Routes are listed in registration order.
+    let routes = app.routes()
+    assert_eq(routes.len(), 6)
+    assert_eq(routes[1], "GET /hello/:name")
+}
+
+test "App custom 404, before/after hooks and CORS" {
+    var app = http.new("hooks")
+    app.get("/data", |r| http.json(200, json.object([("ok", json.of_bool(true))])))
+    app.not_found(|r| http.json_error(404, "nothing at {r.path}"))
+    app.before(|r| {
+        if r.path == "/blocked" {
+            Some(http.text(403, "blocked by before hook"))
+        } else {
+            None
+        }
+    })
+    app.after(|r, resp| resp.with_header("X-Powered-By", "Cantle"))
+    app.cors("*")
+
+    let missing = app.handle(req("GET", "/missing"))
+    assert_eq(missing.status, 404)
+    assert_eq(missing.header("content-type"), Some("application/json; charset=utf-8"))
+    assert_eq(missing.body, "\{\"error\":\"nothing at /missing\"\}")
+
+    let blocked = app.handle(req("GET", "/blocked"))
+    assert_eq(blocked.status, 403)
+    assert_eq(blocked.body, "blocked by before hook")
+    assert_eq(blocked.header("x-powered-by"), Some("Cantle"))
+    assert_eq(blocked.header("access-control-allow-origin"), Some("*"))
+
+    let data = app.handle(req("GET", "/data"))
+    assert_eq(data.status, 200)
+    assert_eq(data.header("x-powered-by"), Some("Cantle"))
+    assert_eq(data.header("access-control-allow-origin"), Some("*"))
+    assert_eq(data.header("access-control-allow-methods"), None)
+
+    let pre = app.handle(req("OPTIONS", "/data"))
+    assert_eq(pre.status, 204)
+    assert_eq(pre.header("access-control-allow-origin"), Some("*"))
+    assert_eq(pre.header("access-control-allow-methods"), Some("GET, POST, PUT, PATCH, DELETE, OPTIONS"))
+    assert_eq(pre.header("access-control-allow-headers"), Some("Content-Type, Authorization"))
+    assert_eq(pre.header("access-control-max-age"), Some("600"))
+}
+
+test "static_files serves a directory and rejects traversal" {
+    let dir = "target/http-pkg-test-{std.crypto.random_hex(6)}"
+    assert_eq(std.fs.create_dir_all("{dir}/sub").is_ok(), true)
+    assert_eq(std.fs.write_string("{dir}/hello.txt", "hello static").is_ok(), true)
+    assert_eq(std.fs.write_string("{dir}/sub/page.html", "<p>sub page</p>").is_ok(), true)
+
+    var app = http.new("static")
+    app.static_files("/assets", dir)
+    app.get("/", |r| http.text(200, "root"))
+
+    let file = app.handle(req("GET", "/assets/hello.txt"))
+    assert_eq(file.status, 200)
+    assert_eq(file.body, "hello static")
+    assert_eq(file.header("content-type"), Some("text/plain; charset=utf-8"))
+    assert_eq(file.header("x-content-type-options"), Some("nosniff"))
+
+    let sub = app.handle(req("GET", "/assets/sub/page.html"))
+    assert_eq(sub.status, 200)
+    assert_eq(sub.body, "<p>sub page</p>")
+    assert_eq(sub.header("content-type"), Some("text/html; charset=utf-8"))
+
+    // Unknown file and traversal attempts fall through to the 404 page.
+    assert_eq(app.handle(req("GET", "/assets/missing.txt")).status, 404)
+    assert_eq(app.handle(req("GET", "/assets/../secret.txt")).status, 404)
+    assert_eq(app.handle(req("GET", "/assets/%2e%2e/secret.txt")).status, 404)
+
+    // The regular route still works.
+    assert_eq(app.handle(req("GET", "/")).body, "root")
+
+    assert_eq(std.fs.remove_dir_all(dir).is_ok(), true)
+}
+
+test "log_hook prints and returns the response unchanged" {
+    let hook = http.log_hook("demo")
+    let r = req("GET", "/x")
+    let resp = http.text(200, "hello")
+    let out = hook(r, resp)
+    assert_eq(out.status, 200)
+    assert_eq(out.body, "hello")
+}
+
+test "parsed wire requests go through App.handle" {
+    let raw = "POST /api/echo?source=wire HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n\{\"k\":\"v\"\}"
+    let r = match std.http.parse_request(raw) {
+        Ok(v) => v
+        Err(e) => {
+            assert_eq(e, "unexpected parse error")
+            req("GET", "/")
+        }
+    }
+    assert_eq(http.query(r, "source"), Some("wire"))
+    var app = http.new("wire")
+    app.post("/api/echo", |x| {
+        match http.json_body(x) {
+            Ok(v) => http.json(200, v)
+            Err(e) => http.json_error(400, e)
+        }
+    })
+    let resp = app.handle(r)
+    assert_eq(resp.status, 200)
+    assert_eq(resp.body, "\{\"k\":\"v\"\}")
+}

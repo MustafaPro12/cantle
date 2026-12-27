@@ -140,18 +140,55 @@ What works today:
 - **Language.** The 0.1 subset — functions and closures, structs, enums and `impl` blocks, pattern matching, `Option`/`Result` with `?`, `let`/`var`, `inout`/`sink` parameters with move tracking, value semantics, `List`/`Map`/`Set`, string interpolation, `test` blocks and a small `std` library — executed by the interpreter.
 - **Modules.** Every `.cnt` file is a module. `use helpers`, `use ./util/text`, `use ../shared`, `use sub.mod`, `use json`, `use json.parse`, `use json.*`, `use ... as alias` and `pub use` all work; only `pub` items are visible outside a module, each file loads once, and missing modules, private items and cycles are reported with the file and line. See [`examples/modules/`](examples/modules/).
 - **Projects and packages.** `cantle new`, `init`, `add`, `remove`, `install`, `list`, `search`, `update`, `info` and `publish` manage `Cantle.toml`, `Cantle.lock`, a local package cache (`~/.cantle/packages/<name>/<version>/`) and a registry (`packages/index.json`, local or fetched from a static URL).
-- **Standard packages.** Nine packages written in Cantle under [`packages/`](packages/): `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli` and `algo`, each with tests (`cantle test` in the package directory) and doc comments.
+- **Standard packages.** Twelve packages written in Cantle under [`packages/`](packages/): `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo` and the server-side `http`, `auth` and `db`, each with tests (`cantle test` in the package directory) and doc comments.
 - **REPL.** `cantle repl` evaluates statements line by line, keeps bindings, definitions and imports, loads project modules and installed packages, and has `:help`, `:load`, `:env`, `:clear` and `:quit`.
 
 Diagnostics, CLI help and documentation are in English.
 
-Status: 208 Rust tests pass, 92 Cantle test blocks pass across the standard packages, all 106 code blocks in the language reference parse without diagnostics, and fuzzing with thousands of damaged inputs produced no panic. The interpreter is a dynamic prototype: the static type checker, borrow checker, effect system and native code generation do not exist yet.
+Status: 294 Rust tests pass (including the native backend and the server-side standard library), 129 Cantle test blocks pass across the standard packages, all 106 code blocks in the language reference parse without diagnostics, and fuzzing with thousands of damaged inputs produced no panic. The interpreter is a dynamic prototype: the static type checker, borrow checker and effect system do not exist yet; native code generation (`cantle build`) exists for a statically typed subset.
 
 - [Installing Cantle](docs/INSTALL.md) — the `curl` installer, options, building from source, platforms
 - [Projects, packages and modules](docs/PACKAGES.md) — manifest, lockfile, registry, publishing, `use` rules, standard packages
-- [Standard packages](packages/) — `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`
+- [Standard packages](packages/) — `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`, `http`, `auth`, `db`
 - [Compiler and interpreter](compiler/README.md) — crate map, CLI, supported language subset and limitations
 - [Conformance report](compiler/CONFORMANCE.md) — the 106 reference blocks and deliberate deviations
+
+## Server-side
+
+Cantle runs HTTP servers with the interpreter. The standard library covers `std.net` (TCP listeners and streams, UDP sockets, DNS resolution), `std.http` (request and response builders, a routing `Server` with `:params`, middleware hooks and static files, `serve`, and a small client), `std.crypto` (SHA-256, SHA-1, MD5, HMAC-SHA256, PBKDF2-SHA256, Base64 and Base64url, hex, constant-time comparison, secure random bytes and tokens), `std.sys` (raw syscalls, `mmap`, `fork`/`exec`/`waitpid`, signals) and `std.cell` (shared mutable state for closures), on top of file, process, time and environment access in `std.fs`, `std.io`, `std.process`, `std.time` and `std.env`. Three packages build on them: [`http`](packages/http/README.md) (responses, HTML templates, query and form helpers, CORS, logging hooks), [`auth`](packages/auth/README.md) (PBKDF2-SHA256 password hashing, sessions, HS256 JWTs) and [`db`](packages/db/README.md) (JSON collection files with atomic writes).
+
+```sh
+./compiler/target/release/cantle serve examples/server/rest_api     # 127.0.0.1:8080
+curl -i http://127.0.0.1:8080/tasks
+curl -i -X POST http://127.0.0.1:8080/tasks -H 'Content-Type: application/json' -d '{"title":"write docs"}'
+curl -i -X PATCH http://127.0.0.1:8080/tasks/1 -d '{"done":true}'
+```
+
+`cantle serve` is an alias for `cantle run`: a file, or a project directory (its `Cantle.toml` entry). The three examples under [`examples/server/`](examples/server/) are `rest_api` (8080, CRUD over JSON with validation and error statuses), `static_site` (8081, static files, templates and a custom 404) and `sse` (8082, server-sent events over a raw `std.net` socket).
+
+- [Server-side guide](docs/SERVER.md) — the API of `std.net`, `std.http`, `std.crypto`, `std.sys` and `std.cell`, the packages, a verified curl transcript and the limits
+- [packages/http](packages/http/README.md), [packages/auth](packages/auth/README.md), [packages/db](packages/db/README.md)
+
+What works: HTTP/1.1 with keep-alive, routing with parameters, `before`/`after` hooks, static files with path-traversal protection, cookies, multipart and form parsing, JSON bodies, server-sent events. Limits: no TLS (terminate it in a reverse proxy), one request at a time in a single thread, no `std.thread` module, sessions in memory, and a single-process JSON-file database.
+
+## Operating systems (CantleOS)
+
+`cantle build` compiles a Cantle program ahead of time to x86 machine code with no interpreter, no libc and no runtime: a 64-bit freestanding Linux executable, or a 32-bit Multiboot 1 kernel image that boots under QEMU. On top of it, [`os/`](os/README.md) is **CantleOS**, a small operating-system kernel written in Cantle: it verifies the Multiboot information, reads the amount of usable RAM from it, drives the 80x25 VGA text buffer and the COM1 serial port, sets up a bump allocator on the memory above 2 MiB, runs ten self tests, and drops into a shell with `help`, `info`, `selftest`, `fib`, `primes`, `echo TEXT`, `clear` and `shutdown`.
+
+```sh
+cd compiler && cargo build --release && cd ..
+./compiler/target/release/cantle build examples/native/hello.cnt && ./hello
+os/build.sh         # os/build/cantleos.bin (Multiboot kernel) and os/build/cantleos.s
+os/test.sh          # boots it headless in QEMU, feeds it commands and checks the output
+```
+
+`os/test.sh` ends with `kernel test passed` when the banner, the Multiboot check, `10 of 10 self tests passed`, every command's output and the kernel's own power-off all check out. On a host that is not x86-64, the Linux binary runs under `qemu-x86_64 ./hello`; the kernel always runs under `qemu-system-x86_64`.
+
+- [Native builds](docs/NATIVE.md) — `cantle build`, the targets, the native subset, every intrinsic, memory layout and limits
+- [CantleOS](os/README.md) — source map, memory layout, the bump allocator, the shell, the QEMU test and the limits
+- [examples/native/](examples/native/) — `hello.cnt`
+
+CantleOS is a single-address-space kernel: no paging, user mode, interrupts, timer or preemption, and no drivers beyond serial and VGA. It is a working proof that an OS can be written in Cantle, not a protected multitasking system.
 
 ## Cantle UI
 
@@ -187,7 +224,7 @@ Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0
 - [Cantle UI architecture](ui/docs/ARCHITECTURE.md) — arena, signals, layout, paint effects, animation, damage tracking, virtual lists
 - [Installing Cantle](docs/INSTALL.md) — the `curl` installer, options, building from source, platforms
 - [Projects, packages and modules](docs/PACKAGES.md) — manifest, lockfile, registry, publishing, `use` rules, standard packages
-- [Standard packages](packages/) — `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`
+- [Standard packages](packages/) — `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`, `http`, `auth`, `db`
 - [Compiler and interpreter](compiler/README.md) — crate map, CLI, supported language subset and limitations
 - [Conformance report](compiler/CONFORMANCE.md) — the 106 reference blocks and deliberate deviations
 - Türkçe: [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md), [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md), [EBNF dilbilgisi](docs/reference/grammar.ebnf), [Açık soruların kararları](docs/reference/Acik-Sorular-Kararlari.md), [RFC'ler](rfcs/), [Mimari Karar Kayıtları](decisions/README.md)

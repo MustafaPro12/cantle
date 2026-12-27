@@ -1,0 +1,10 @@
+[package]
+name = "http"
+version = "1.0.0"
+entry = "src/http.cnt"
+description = "Friendly web framework on std.http: App, routes, params, JSON responses, templates, static files, error pages and request logging"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../json" }

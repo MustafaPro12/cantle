@@ -1,0 +1,7 @@
+[package]
+name = "cantleos"
+version = "0.1.0"
+entry = "src/kernel.cnt"
+description = "CantleOS: a small operating-system kernel written in Cantle"
+license = "MIT"
+authors = ["Cantle contributors"]

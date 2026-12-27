@@ -6,11 +6,16 @@ version = 3
 name = "cantle-cli"
 version = "0.1.0"
 dependencies = [
+ "cantle-codegen",
  "cantle-diag",
  "cantle-interp",
  "cantle-lexer",
  "cantle-parser",
 ]
+
+[[package]]
+name = "cantle-codegen"
+version = "0.1.0"
 
 [[package]]
 name = "cantle-diag"

@@ -6,6 +6,7 @@
 //! `publish`, `help`, `version`.
 
 mod json;
+mod native;
 mod pkg;
 mod project;
 mod repl;
@@ -107,10 +108,15 @@ USAGE
 
 COMMANDS
     Programs
-        run [file.cnt] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        run [file|dir] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        serve [file|dir]              Alias for `run`: start a server example and keep it running
         eval \"<source>\"               Evaluate a source fragment or module and print the last value
         test [file.cnt|dir]           Run `test \"name\" {{ ... }}` blocks (default: tests/ or the package entry)
         repl                          Start the interactive REPL
+    Native builds
+        build [file.cnt|dir]          Compile a Cantle file to native x86 code (no interpreter, no libc)
+                                      --target x86_64-linux (default) or i686-unknown-none (Multiboot kernel)
+                                      --emit asm|bin, -o <path>
     Source tools
         lex <file>                    Tokenize a file and list the tokens
         parse <file>                  Parse a file and dump the syntax tree
@@ -148,6 +154,9 @@ EXIT CODES
 EXAMPLES
     cantle new hello && cd hello && cantle run
     cantle add json && cantle run
+    cantle serve examples/server/rest_api
+    cantle build examples/hello.cnt
+    cantle build --target i686-unknown-none os -o os/build/cantleos.bin
     cantle repl
     cantle check examples/merhaba.cnt
     cantle parse --json examples/tur.cnt
@@ -177,11 +186,15 @@ fn main() -> ExitCode {
             println!("{}", version_line());
             return ExitCode::SUCCESS;
         }
-        "run" | "eval" | "test" | "repl" => {
+        "build" => {
+            let rest = args[1..].to_vec();
+            return with_big_stack(move || native::cmd_build(&rest));
+        }
+        "run" | "serve" | "eval" | "test" | "repl" => {
             let cmd = args[0].clone();
             let rest = args[1..].to_vec();
             return with_big_stack(move || match cmd.as_str() {
-                "run" => cmd_run(&rest),
+                "run" | "serve" => cmd_run(&rest),
                 "eval" => cmd_eval(&rest),
                 "test" => cmd_test(&rest),
                 _ => repl::cmd_repl(&rest),
@@ -250,7 +263,7 @@ fn main() -> ExitCode {
         "publish" => cmd_publish(&rest, registry.as_deref()),
         other => {
             eprintln!("error: unknown command `{}`", other);
-            eprintln!("commands: run, eval, test, repl, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
+            eprintln!("commands: run, serve, build, eval, test, repl, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
             ExitCode::from(2)
         }
     }
@@ -549,9 +562,10 @@ fn run_help() -> &'static str {
     "cantle run — execute a Cantle program with the tree-walking interpreter\n\n\
 USAGE\n    \
     cantle run [file.cnt] [-- args...]\n\n\
-Without a file, the `entry` of the nearest Cantle.toml is run. A file of `-`\n\
-reads the program from standard input. Everything after `--` is passed to the\n\
-program as a list of strings, read with `std.env.args()`.\n\n\
+Without a file, the `entry` of the nearest Cantle.toml is run; a directory runs\n\
+the entry of the Cantle.toml inside it. A file of `-` reads the program from\n\
+standard input. Everything after `--` is passed to the program as a list of\n\
+strings, read with `std.env.args()`.\n\n\
 EXIT CODES\n    \
     0   the program finished successfully\n    \
     1   syntax error, import error or runtime error\n    \
@@ -615,6 +629,32 @@ fn cmd_run(args: &[String]) -> ExitCode {
             }
             entry.display().to_string()
         }
+    };
+    // A directory stands for the project in it: run the entry named by its Cantle.toml.
+    let file = if file != "-" && Path::new(&file).is_dir() {
+        let dir = Path::new(&file);
+        if !dir.join("Cantle.toml").is_file() {
+            eprintln!("error: `{}` is a directory without a Cantle.toml; pass a .cnt file or a project directory", file);
+            return ExitCode::from(2);
+        }
+        let proj = match project::Project::load(dir) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        let entry = proj.entry_path();
+        if !entry.is_file() {
+            eprintln!(
+                "error: entry file `{}` not found; set `entry` in Cantle.toml or pass a file",
+                proj.manifest.entry
+            );
+            return ExitCode::from(1);
+        }
+        entry.display().to_string()
+    } else {
+        file
     };
     let loaded = if file == "-" {
         let src = match read_source("-") {

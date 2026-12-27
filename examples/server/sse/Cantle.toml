@@ -1,0 +1,10 @@
+[package]
+name = "sse"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Server-sent events streamed over a raw TCP socket with std.net"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../../../packages/json" }

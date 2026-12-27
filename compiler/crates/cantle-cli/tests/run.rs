@@ -927,3 +927,28 @@ fn run_with_timeout_args(args: &[&str], input: Option<&str>, timeout: Duration) 
         }
     }
 }
+
+#[test]
+fn run_and_serve_accept_a_project_directory() {
+    let tmp = TempDir::new("rundir");
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    tmp.write(
+        "Cantle.toml",
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nentry = \"src/main.cnt\"\n",
+    );
+    tmp.write(
+        "src/main.cnt",
+        "use std.io.println\nfn main() {\n    println(\"from the project directory\")\n}\n",
+    );
+    let dir = tmp.path().to_str().expect("temp path is UTF-8");
+    for cmd in ["run", "serve"] {
+        let o = cantle(&[cmd, dir]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(stdout(&o), "from the project directory\n");
+    }
+    // A directory without a Cantle.toml is a usage error, not a crash.
+    let empty = TempDir::new("rundir-empty");
+    let o = cantle(&["run", empty.path().to_str().expect("temp path is UTF-8")]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("without a Cantle.toml"), "{}", stderr(&o));
+}

@@ -1,0 +1,366 @@
+// A small in-memory task API built with the `http` and `json` packages.
+//
+// Run it from the repository root:
+//
+//     cantle serve examples/server/rest_api
+//
+// Then, from another terminal:
+//
+//     curl -i http://127.0.0.1:8080/tasks
+//     curl -i -X POST http://127.0.0.1:8080/tasks -H 'Content-Type: application/json' \
+//          -d '{"title":"write docs"}'
+//     curl -i http://127.0.0.1:8080/tasks/1
+//     curl -i -X PATCH http://127.0.0.1:8080/tasks/1 -d '{"done":true}'
+//     curl -i -X DELETE http://127.0.0.1:8080/tasks/1
+//
+// State lives in `std.cell` handles so it survives between requests. Tasks are
+// numbered from 1 and ids are never reused. Everything is in memory: restarting
+// the server starts with an empty list.
+use http
+use json
+const PORT: String = "127.0.0.1:8080"
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+fn parse_id(text: String) -> Option<Int> {
+    match text.parse_int() {
+        Some(n) => {
+            if n < 1 {
+                None
+            } else {
+                Some(n)
+            }
+        }
+        None => None
+    }
+}
+fn now_ms() -> Int {
+    std.time.now_ms()
+}
+// Reads the JSON body, or returns the error response to send back.
+fn body_or_error(req: Request) -> Result<Any, Response> {
+    match http.json_body(req) {
+        Ok(value) => Ok(value)
+        Err(e) => Err(http.json_error(400, "invalid JSON body: {e}"))
+    }
+}
+// Validates the `title` field: a non-empty string of at most 200 characters.
+fn title_of(payload: Any) -> Result<String, String> {
+    match json.get(payload, "title") {
+        Some(v) => match json.as_string(v) {
+            Some(s) => {
+                let t = s.trim()
+                if t.is_empty() {
+                    Err("`title` must not be empty")
+                } else if t.len() > 200 {
+                    Err("`title` must be at most 200 characters")
+                } else {
+                    Ok(t)
+                }
+            }
+            None => Err("`title` must be a string")
+        }
+        None => Err("`title` is required")
+    }
+}
+// Reads the optional `done` flag, falling back to `fallback` when absent.
+fn done_of(payload: Any, fallback: Bool) -> Result<Bool, String> {
+    match json.get(payload, "done") {
+        Some(v) => match json.as_bool(v) {
+            Some(b) => Ok(b)
+            None => Err("`done` must be true or false")
+        }
+        None => Ok(fallback)
+    }
+}
+// Stores a task in the map held by the `tasks` cell.
+fn save_task(tasks: Any, id: Int, task: Any) {
+    tasks.update(|m| {
+        var copy = m
+        copy.insert("{id}", task)
+        copy
+    })
+}
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+fn api_index() -> Response {
+    let routes = json.array([
+        json.of_string("GET /health"),
+        json.of_string("GET /tasks?done=true|false&q=text"),
+        json.of_string("POST /tasks"),
+        json.of_string("GET /tasks/:id"),
+        json.of_string("PUT /tasks/:id"),
+        json.of_string("PATCH /tasks/:id"),
+        json.of_string("DELETE /tasks/:id"),
+        json.of_string("GET /stats")
+    ])
+    http.ok(json.object([("name", json.of_string("tasks-api")), ("version", json.of_int(1)), ("routes", routes)]))
+}
+// Lists tasks in id order. `?done=true|false` filters by status and `?q=text`
+// keeps tasks whose title contains the text (case-insensitive).
+fn list_tasks(tasks: Map<String, Any>, highest: Int, req: Request) -> Response {
+    let done_filter = http.query(req, "done")
+    let search = http.query(req, "q")
+    var items = []
+    var id = 1
+    while id < highest {
+        match tasks.get("{id}") {
+            Some(task) => {
+                var keep = true
+                match done_filter {
+                    Some(raw) => {
+                        let wanted = raw == "true" || raw == "1"
+                        match json.get_bool(task, "done") {
+                            Some(actual) => {
+                                if actual != wanted {
+                                    keep = false
+                                }
+                            }
+                            None => {
+                                keep = false
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                match search {
+                    Some(needle) => {
+                        let lowered = needle.to_lowercase()
+                        match json.get_string(task, "title") {
+                            Some(title) => {
+                                if !title.to_lowercase().contains(lowered) {
+                                    keep = false
+                                }
+                            }
+                            None => {
+                                keep = false
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if keep {
+                    items.push(task)
+                }
+            }
+            None => {}
+        }
+        id = id + 1
+    }
+    let count = items.len()
+    http.ok(json.object([("count", json.of_int(count)), ("items", json.array(items))]))
+}
+fn stats(tasks: Map<String, Any>, highest: Int) -> Response {
+    var total = 0
+    var done = 0
+    var id = 1
+    while id < highest {
+        match tasks.get("{id}") {
+            Some(task) => {
+                total = total + 1
+                match json.get_bool(task, "done") {
+                    Some(b) => {
+                        if b {
+                            done = done + 1
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        id = id + 1
+    }
+    http.ok(json.object([("total", json.of_int(total)), ("done", json.of_int(done)), ("open", json.of_int(total - done))]))
+}
+fn create_task(tasks: Any, next_id: Any, req: Request) -> Response {
+    let payload = match body_or_error(req) {
+        Ok(v) => v
+        Err(resp) => return resp
+    }
+    let title = match title_of(payload) {
+        Ok(t) => t
+        Err(e) => return http.json_error(400, e)
+    }
+    let done = match done_of(payload, false) {
+        Ok(b) => b
+        Err(e) => return http.json_error(400, e)
+    }
+    let id = next_id.get()
+    next_id.set(id + 1)
+    let now = now_ms()
+    let task = json.object([
+        ("id", json.of_int(id)),
+        ("title", json.of_string(title)),
+        ("done", json.of_bool(done)),
+        ("created_ms", json.of_int(now)),
+        ("updated_ms", json.of_int(now))
+    ])
+    save_task(tasks, id, task)
+    http.created(task).with_header("Location", "/tasks/{id}")
+}
+fn show_task(tasks: Any, req: Request) -> Response {
+    let id = match parse_id(http.param(req, "id")) {
+        Some(n) => n
+        None => return http.json_error(400, "task id must be a positive integer")
+    }
+    match tasks.get().get("{id}") {
+        Some(task) => http.ok(task)
+        None => http.json_error(404, "task {id} not found")
+    }
+}
+// PUT replaces the task: `title` is required, `done` defaults to false.
+fn replace_task(tasks: Any, req: Request) -> Response {
+    let id = match parse_id(http.param(req, "id")) {
+        Some(n) => n
+        None => return http.json_error(400, "task id must be a positive integer")
+    }
+    let old = match tasks.get().get("{id}") {
+        Some(v) => v
+        None => return http.json_error(404, "task {id} not found")
+    }
+    let payload = match body_or_error(req) {
+        Ok(v) => v
+        Err(resp) => return resp
+    }
+    let title = match title_of(payload) {
+        Ok(t) => t
+        Err(e) => return http.json_error(400, e)
+    }
+    let done = match done_of(payload, false) {
+        Ok(b) => b
+        Err(e) => return http.json_error(400, e)
+    }
+    let now = now_ms()
+    let created = match json.get(old, "created_ms") {
+        Some(v) => v
+        None => json.of_int(now)
+    }
+    let task = json.object([
+        ("id", json.of_int(id)),
+        ("title", json.of_string(title)),
+        ("done", json.of_bool(done)),
+        ("created_ms", created),
+        ("updated_ms", json.of_int(now))
+    ])
+    save_task(tasks, id, task)
+    http.ok(task)
+}
+// PATCH changes only the fields present in the body.
+fn patch_task(tasks: Any, req: Request) -> Response {
+    let id = match parse_id(http.param(req, "id")) {
+        Some(n) => n
+        None => return http.json_error(400, "task id must be a positive integer")
+    }
+    let old = match tasks.get().get("{id}") {
+        Some(v) => v
+        None => return http.json_error(404, "task {id} not found")
+    }
+    let payload = match body_or_error(req) {
+        Ok(v) => v
+        Err(resp) => return resp
+    }
+    match json.as_object(payload) {
+        Some(_) => {}
+        None => return http.json_error(400, "body must be a JSON object")
+    }
+    var title = match json.get_string(old, "title") {
+        Some(t) => t
+        None => ""
+    }
+    var done = match json.get_bool(old, "done") {
+        Some(b) => b
+        None => false
+    }
+    var changed = false
+    match json.get(payload, "title") {
+        Some(v) => match json.as_string(v) {
+            Some(s) => {
+                let t = s.trim()
+                if t.is_empty() {
+                    return http.json_error(400, "`title` must not be empty")
+                }
+                if t.len() > 200 {
+                    return http.json_error(400, "`title` must be at most 200 characters")
+                }
+                title = t
+                changed = true
+            }
+            None => return http.json_error(400, "`title` must be a string")
+        }
+        None => {}
+    }
+    match json.get(payload, "done") {
+        Some(v) => match json.as_bool(v) {
+            Some(b) => {
+                done = b
+                changed = true
+            }
+            None => return http.json_error(400, "`done` must be true or false")
+        }
+        None => {}
+    }
+    if !changed {
+        return http.json_error(400, "nothing to update: send `title` or `done`")
+    }
+    let now = now_ms()
+    let created = match json.get(old, "created_ms") {
+        Some(v) => v
+        None => json.of_int(now)
+    }
+    let task = json.object([
+        ("id", json.of_int(id)),
+        ("title", json.of_string(title)),
+        ("done", json.of_bool(done)),
+        ("created_ms", created),
+        ("updated_ms", json.of_int(now))
+    ])
+    save_task(tasks, id, task)
+    http.ok(task)
+}
+fn remove_task(tasks: Any, req: Request) -> Response {
+    let id = match parse_id(http.param(req, "id")) {
+        Some(n) => n
+        None => return http.json_error(400, "task id must be a positive integer")
+    }
+    let before = tasks.get().len()
+    tasks.update(|m| {
+        var copy = m
+        copy.remove("{id}")
+        copy
+    })
+    let after = tasks.get().len()
+    if after < before {
+        http.no_content()
+    } else {
+        http.json_error(404, "task {id} not found")
+    }
+}
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+fn main() {
+    var app = http.new("tasks-api")
+    app.log(true)
+    app.cors("*")
+    let tasks = std.cell.new(Map::new())
+    let next_id = std.cell.new(1)
+    let started = now_ms()
+    app.get("/", |req| api_index())
+    app.get("/health", |req| {
+        let uptime = now_ms() - started
+        let count = tasks.get().len()
+        http.ok(json.object([("status", json.of_string("ok")), ("uptime_ms", json.of_int(uptime)), ("tasks", json.of_int(count))]))
+    })
+    app.get("/stats", |req| stats(tasks.get(), next_id.get()))
+    app.get("/tasks", |req| list_tasks(tasks.get(), next_id.get(), req))
+    app.post("/tasks", |req| create_task(tasks, next_id, req))
+    app.get("/tasks/:id", |req| show_task(tasks, req))
+    app.put("/tasks/:id", |req| replace_task(tasks, req))
+    app.patch("/tasks/:id", |req| patch_task(tasks, req))
+    app.delete("/tasks/:id", |req| remove_task(tasks, req))
+    app.not_found(|req| http.json_error(404, "no route for {req.method} {req.path}"))
+    app.after(|req, resp| resp.with_header("X-Powered-By", "Cantle"))
+    app.serve(PORT)
+}

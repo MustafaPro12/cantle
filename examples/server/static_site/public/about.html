@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About - Cantle static site</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>About</h1>
+    <p class="lead">A static site is just a directory of files.</p>
+  </header>
+  <main>
+    <p><code>app.static_files("/", dir)</code> mounts a directory on a URL prefix.
+    The server refuses paths that try to climb out of the directory with
+    <code>..</code>, sets <code>Content-Type</code> from the file extension and
+    adds <code>X-Content-Type-Options: nosniff</code>.</p>
+    <h2 id="contact">Contact</h2>
+    <p>This section is the target of the <code>/contact</code> redirect.</p>
+    <p><a href="/">Back to home</a></p>
+  </main>
+  <footer>Built with the Cantle <code>http</code> package.</footer>
+</body>
+</html>

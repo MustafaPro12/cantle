@@ -20,6 +20,26 @@
       ]
     },
     {
+      "name": "auth",
+      "version": "1.0.0",
+      "description": "Password hashing (PBKDF2-HMAC-SHA256), in-memory sessions and HS256 JSON Web Tokens",
+      "tags": [
+        "security",
+        "passwords",
+        "sessions",
+        "jwt",
+        "server"
+      ],
+      "path": "auth",
+      "checksum": "sha256:7db3513687fd023649228e432bf92f1e441c2e037a5ef5db7fd9292d30d5666f",
+      "files": [
+        "Cantle.toml",
+        "README.md",
+        "src/auth.cnt",
+        "tests/auth_test.cnt"
+      ]
+    },
+    {
       "name": "cli",
       "version": "1.0.0",
       "description": "Command-line argument parsing and plain-text output helpers for terminal tools",
@@ -53,6 +73,46 @@
         "Cantle.toml",
         "src/collections.cnt",
         "tests/collections_test.cnt"
+      ]
+    },
+    {
+      "name": "db",
+      "version": "1.0.0",
+      "description": "Durable JSON-file collections with atomic writes: a small document store for Cantle servers",
+      "tags": [
+        "database",
+        "storage",
+        "json",
+        "persistence",
+        "server"
+      ],
+      "path": "db",
+      "checksum": "sha256:a1fe511ed59592826810970d1cb5cb12fe5823e971da7f5e9791dc5bd37cface",
+      "files": [
+        "Cantle.toml",
+        "README.md",
+        "src/db.cnt",
+        "tests/db_test.cnt"
+      ]
+    },
+    {
+      "name": "http",
+      "version": "1.0.0",
+      "description": "Friendly web framework on std.http: App, routes, params, JSON responses, templates, static files, error pages and request logging",
+      "tags": [
+        "web",
+        "http",
+        "server",
+        "routes",
+        "framework"
+      ],
+      "path": "http",
+      "checksum": "sha256:2b706463946c703378c72a61efa73ed563512cd188393a4a5c730fce478df9ae",
+      "files": [
+        "Cantle.toml",
+        "README.md",
+        "src/http.cnt",
+        "tests/http_test.cnt"
       ]
     },
     {

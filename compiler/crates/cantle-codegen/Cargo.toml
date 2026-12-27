@@ -1,0 +1,7 @@
+[package]
+name = "cantle-codegen"
+description = "Native x86 code generator for Cantle: compiles a statically typed subset to x86_64 Linux and i686 multiboot kernels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+[dependencies]

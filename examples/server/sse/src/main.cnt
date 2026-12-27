@@ -1,0 +1,167 @@
+// Server-sent events (SSE) streamed over a raw TCP socket.
+//
+// The `http` package buffers a whole response before sending it, which is the
+// right default for JSON and HTML. Server-sent events are the opposite: the
+// server keeps the response open and writes one event at a time. This example
+// therefore talks HTTP/1.1 directly on a `std.net` listener and writes the
+// headers and each event with `write_all`.
+//
+// Run it from the repository root:
+//
+//     cantle serve examples/server/sse
+//
+// Then watch the stream:
+//
+//     curl -N http://127.0.0.1:8082/events
+//
+// or open http://127.0.0.1:8082/ in a browser for a live page.
+//
+// Each connection sends 10 `tick` events, 500 ms apart, then closes. The
+// server handles one client at a time: it is a single-threaded accept loop.
+use json
+const ADDR: String = "127.0.0.1:8082"
+const EVENTS_PER_CONNECTION: Int = 10
+const INTERVAL_MS: Int = 500
+// Writes text to the socket. Returns false when the client has gone away.
+fn send(stream: Any, text: String) -> Bool {
+    match stream.write_all(text) {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+fn page_path() -> String {
+    if std.fs.exists("public/index.html") {
+        return "public/index.html"
+    }
+    "examples/server/sse/public/index.html"
+}
+// Sends a complete one-shot response with a computed Content-Length.
+fn respond(stream: Any, status: String, content_type: String, body: String) -> Bool {
+    let len = body.len()
+    send(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}")
+}
+// Sends response headers only (for HEAD requests) with the length the body
+// would have had.
+fn respond_head(stream: Any, status: String, content_type: String, len: Int) -> Bool {
+    send(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
+}
+fn not_found(stream: Any) -> Bool {
+    respond(stream, "404 Not Found", "text/plain; charset=utf-8", "no such endpoint\n")
+}
+// Streams `EVENTS_PER_CONNECTION` events, then returns (the caller closes the
+// socket). Event ids come from a shared counter so reconnecting clients can
+// tell where they left off.
+fn stream_events(stream: Any, counter: Any) -> Bool {
+    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
+    if !send(stream, headers) {
+        return false
+    }
+    // Tell EventSource to wait 2 seconds before reconnecting.
+    if !send(stream, "retry: 2000\n\n") {
+        return false
+    }
+    var sent = 0
+    while sent < EVENTS_PER_CONNECTION {
+        let seq = counter.get()
+        counter.set(seq + 1)
+        let payload = json.object([
+            ("seq", json.of_int(seq)),
+            ("time_ms", json.of_int(std.time.now_ms())),
+            ("message", json.of_string("tick"))
+        ])
+        let body = json.stringify(payload)
+        let frame = "id: {seq}\nevent: tick\ndata: {body}\n\n"
+        if !send(stream, frame) {
+            return false
+        }
+        sent = sent + 1
+        if sent < EVENTS_PER_CONNECTION {
+            std.time.sleep_ms(INTERVAL_MS)
+        }
+    }
+    true
+}
+// Serves one HTTP request on `stream` and closes it.
+fn handle_client(stream: Any, counter: Any, page: String) {
+    stream.set_read_timeout(5000)
+    let request_line = match stream.read_line() {
+        Ok(line) => line
+        Err(_) => {
+            stream.close()
+            return
+        }
+    }
+    // Drain the header lines up to the blank line that ends the request head.
+    var reading = true
+    while reading {
+        match stream.read_line() {
+            Ok(line) => {
+                if line.trim().is_empty() {
+                    reading = false
+                }
+            }
+            Err(_) => {
+                reading = false
+            }
+        }
+    }
+    let parts = request_line.trim().split(" ")
+    if parts.len() < 2 {
+        respond(stream, "400 Bad Request", "text/plain; charset=utf-8", "bad request\n")
+        stream.close()
+        return
+    }
+    let method = parts[0]
+    let target = parts[1]
+    if method != "GET" && method != "HEAD" {
+        respond(stream, "405 Method Not Allowed", "text/plain; charset=utf-8", "method not allowed\n")
+    } else if target == "/" || target == "/index.html" {
+        if method == "HEAD" {
+            respond_head(stream, "200 OK", "text/html; charset=utf-8", page.len())
+        } else {
+            respond(stream, "200 OK", "text/html; charset=utf-8", page)
+        }
+    } else if target == "/events" || target == "/events/" {
+        if method == "HEAD" {
+            send(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        } else {
+            stream_events(stream, counter)
+        }
+    } else if target == "/next" {
+        // A one-shot JSON endpoint, handy for checking the shared counter.
+        let seq = counter.get()
+        counter.set(seq + 1)
+        let body = "\{\"seq\":{seq},\"time_ms\":{std.time.now_ms()}\}"
+        respond(stream, "200 OK", "application/json; charset=utf-8", body)
+    } else {
+        not_found(stream)
+    }
+    stream.close()
+}
+fn main() {
+    let listener = match std.net.tcp_listen(ADDR) {
+        Ok(l) => l
+        Err(e) => {
+            std.io.eprintln("cannot listen on {ADDR}: {e}")
+            return
+        }
+    }
+    let page = match std.fs.read_string(page_path()) {
+        Ok(text) => text
+        Err(_) => "<!doctype html><title>SSE demo</title><h1>SSE demo</h1><p>Watch the stream with: curl -N /events</p>"
+    }
+    std.io.println("sse example listening on http://{ADDR}")
+    std.io.println("  GET /        demo page (uses EventSource)")
+    std.io.println("  GET /events  text/event-stream, {EVENTS_PER_CONNECTION} ticks {INTERVAL_MS} ms apart")
+    std.io.println("  GET /next    one JSON event")
+    let counter = std.cell.new(1)
+    while true {
+        match listener.accept() {
+            Ok(stream) => handle_client(stream, counter, page)
+            Err(e) => {
+                std.io.eprintln("accept failed: {e}")
+                std.time.sleep_ms(100)
+            }
+        }
+    }
+}

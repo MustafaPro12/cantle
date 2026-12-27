@@ -797,3 +797,43 @@ fn eval_returns_unit_for_statements() {
     assert_eq!(eval("let x = 5"), "()");
     assert_eq!(eval("var x = 1\nx = 2\nx"), "2");
 }
+
+#[test]
+fn functions_are_lexically_scoped() {
+    // A local variable in the caller that happens to share a name with a
+    // module function must not shadow that function inside the callee: a
+    // call only sees its own locals, its parameters and module globals.
+    run_ok(
+        r#"
+fn helper() -> Int { 1 }
+fn call_it() -> Int { helper() }
+fn double(n: Int) -> Int { n * 2 }
+fn main() {
+    let helper = 5
+    assert(call_it() == 1)
+    assert(helper == 5)
+    // Higher-order builtins calling a named function behave the same way.
+    let xs = [1, 2, 3]
+    let ys = xs.map(double)
+    assert(ys.join(",") == "2,4,6")
+}
+"#,
+    );
+}
+
+#[test]
+fn function_parameters_do_not_leak_into_the_caller() {
+    run_ok(
+        r#"
+fn inner(value: Int) -> Int {
+    let tmp = value * 2
+    tmp
+}
+fn main() {
+    let tmp = 10
+    assert(inner(4) == 8)
+    assert(tmp == 10)
+}
+"#,
+    );
+}

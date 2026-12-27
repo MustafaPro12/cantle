@@ -1,8 +1,11 @@
 //! Built-in standard library functions (`std.*`) and built-in constructors
 //! (`List::new`, `Box::new`, ...).
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cantle_diag::Span;
@@ -105,9 +108,37 @@ pub const BUILTIN_CONSTS: &[&str] = &[
     "Float::MAX",
     "Float::MIN",
 ];
+/// All built-in function names, including the ones provided by the
+/// `std.crypto`, `std.net`, `std.http`, `std.sys` and extended `std.fs`/
+/// `std.io`/`std.time`/`std.env`/`std.process` modules.
+pub fn builtin_fn_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = BUILTIN_FNS.to_vec();
+    names.extend_from_slice(crate::crypto::FNS);
+    names.extend_from_slice(crate::net::FNS);
+    names.extend_from_slice(crate::http::FNS);
+    names.extend_from_slice(crate::sys::SYS_FNS);
+    names.extend_from_slice(crate::sys::FS_FNS);
+    names.extend_from_slice(crate::sys::IO_FNS);
+    names.extend_from_slice(crate::sys::TIME_FNS);
+    names.extend_from_slice(crate::sys::ENV_FNS);
+    names.extend_from_slice(crate::sys::PROCESS_FNS);
+    names.extend_from_slice(crate::cell::FNS);
+    names
+}
+
+/// All built-in constant names (including the platform `std.sys.*` constants).
+pub fn builtin_const_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = BUILTIN_CONSTS.to_vec();
+    names.extend(crate::sys::consts().into_iter().map(|(n, _)| n));
+    names
+}
+
 /// Returns true when `name` is a built-in function name.
 pub fn is_builtin_fn(name: &str) -> bool {
-    BUILTIN_FNS.contains(&name)
+    if BUILTIN_FNS.contains(&name) {
+        return true;
+    }
+    builtin_fn_names().contains(&name)
 }
 
 /// Bare prelude names available without any import.
@@ -139,7 +170,10 @@ pub fn builtin_const(full: &str) -> Option<Value> {
         "Float::EPSILON" => Some(Value::Float(f64::EPSILON)),
         "Float::MAX" => Some(Value::Float(f64::MAX)),
         "Float::MIN" => Some(Value::Float(f64::MIN)),
-        _ => None,
+        _ => crate::sys::consts()
+            .into_iter()
+            .find(|(name, _)| *name == full)
+            .map(|(_, v)| Value::Int(v)),
     }
 }
 
@@ -218,9 +252,113 @@ fn fs_write(path: &str, content: &str) -> Value {
     }
 }
 
+/// Writes `bytes` to standard output (or standard error).
+///
+/// Native builds write to the process's own streams. On wasm there are no
+/// streams: the bytes go to the host through `cantle_host_write`, so a host
+/// such as the browser playground can capture, print or discard them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_stream(bytes: &[u8], to_stderr: bool) {
+    if to_stderr {
+        let stderr = std::io::stderr();
+        let mut h = stderr.lock();
+        let _ = h.write_all(bytes);
+        let _ = h.flush();
+    } else {
+        let stdout = std::io::stdout();
+        let mut h = stdout.lock();
+        let _ = h.write_all(bytes);
+        let _ = h.flush();
+    }
+}
+
+/// On wasm output is handed to the host (see [`write_stream`]'s native twin).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn write_stream(bytes: &[u8], to_stderr: bool) {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        /// Host hook: consumes `len` bytes at `ptr`; `stream` is 0 for stdout
+        /// and 1 for stderr. A host that defines the symbol itself (the
+        /// playground does) captures it; otherwise it is an import.
+        fn cantle_host_write(ptr: *const u8, len: usize, stream: u32);
+    }
+    unsafe { cantle_host_write(bytes.as_ptr(), bytes.len(), u32::from(to_stderr)) }
+}
+
+/// Milliseconds since the Unix epoch.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms(span: Span) -> Result<i64, Signal> {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| Signal::error(format!("system clock error: {}", e), Some(span)))?;
+    Ok(d.as_millis() as i64)
+}
+
+/// Nanoseconds since the Unix epoch.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ns(span: Span) -> Result<i64, Signal> {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| Signal::error(format!("system clock error: {}", e), Some(span)))?;
+    Ok(d.as_nanos() as i64)
+}
+
+/// On wasm the clock comes from the host (`Date.now()`).
+#[cfg(target_arch = "wasm32")]
+fn now_ms(_span: Span) -> Result<i64, Signal> {
+    Ok(host_now_ms() as i64)
+}
+
+/// On wasm `now_ns` is the host's millisecond clock with sub-millisecond
+/// resolution no finer than a millisecond (the browser does not expose more).
+#[cfg(target_arch = "wasm32")]
+fn now_ns(_span: Span) -> Result<i64, Signal> {
+    Ok((host_now_ms() * 1_000_000.0) as i64)
+}
+
+/// Host hook: milliseconds since the Unix epoch.
+#[cfg(target_arch = "wasm32")]
+fn host_now_ms() -> f64 {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn cantle_host_now_ms() -> f64;
+    }
+    unsafe { cantle_host_now_ms() }
+}
+
 impl Interpreter {
     /// Calls a built-in function by its canonical name.
     pub fn builtin_call(&mut self, name: &str, args: Vec<Value>, span: Span) -> EvalResult {
+        if name.starts_with("std.crypto.") {
+            return crate::crypto::call(name, &args, span);
+        }
+        if name.starts_with("std.net.") {
+            return crate::net::call(name, &args, span);
+        }
+        if name.starts_with("std.http.") {
+            return crate::http::call(self, name, &args, span);
+        }
+        if name.starts_with("std.sys.") {
+            return crate::sys::call(name, &args, span);
+        }
+        if crate::sys::FS_FNS.contains(&name) {
+            return crate::sys::call_fs(name, &args, span);
+        }
+        if crate::sys::IO_FNS.contains(&name) {
+            return crate::sys::call_io(name, &args, span);
+        }
+        if crate::sys::TIME_FNS.contains(&name) {
+            return crate::sys::call_time(name, &args, span);
+        }
+        if crate::sys::ENV_FNS.contains(&name) {
+            return crate::sys::call_env(name, &args, span);
+        }
+        if crate::sys::PROCESS_FNS.contains(&name) {
+            return crate::sys::call_process(name, &args, span);
+        }
+        if name.starts_with("std.cell.") {
+            return crate::cell::call(name, &args, span);
+        }
         match name {
             "std.io.print" | "std.io.println" | "std.io.eprintln" => {
                 let mut s = String::new();
@@ -230,17 +368,7 @@ impl Interpreter {
                 if name != "std.io.print" {
                     s.push('\n');
                 }
-                if name == "std.io.eprintln" {
-                    let stderr = std::io::stderr();
-                    let mut h = stderr.lock();
-                    let _ = h.write_all(s.as_bytes());
-                    let _ = h.flush();
-                } else {
-                    let stdout = std::io::stdout();
-                    let mut h = stdout.lock();
-                    let _ = h.write_all(s.as_bytes());
-                    let _ = h.flush();
-                }
+                write_stream(s.as_bytes(), name == "std.io.eprintln");
                 Ok(Value::Unit)
             }
             "std.io.read_line" => {
@@ -426,17 +554,11 @@ impl Interpreter {
             }
             "std.time.now_ms" => {
                 arg_count(name, &args, 0, 0, span)?;
-                let d = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|e| Signal::error(format!("system clock error: {}", e), Some(span)))?;
-                Ok(Value::Int(d.as_millis() as i64))
+                Ok(Value::Int(now_ms(span)?))
             }
             "std.time.now_ns" => {
                 arg_count(name, &args, 0, 0, span)?;
-                let d = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|e| Signal::error(format!("system clock error: {}", e), Some(span)))?;
-                Ok(Value::Int(d.as_nanos() as i64))
+                Ok(Value::Int(now_ns(span)?))
             }
             "std.core.panic" => {
                 arg_count(name, &args, 1, 1, span)?;

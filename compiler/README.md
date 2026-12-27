@@ -107,11 +107,26 @@ compiler/
    │  ├─ src/interp.rs        # evaluator: statements, expressions, calls, places
    │  ├─ src/builtins.rs      # std.* functions, constants, constructors
    │  ├─ src/methods.rs       # built-in methods of every type
+   │  ├─ src/native.rs        # NativeObj: OS handles behind std.net, std.fs, std.http
+   │  ├─ src/net.rs           # std.net: TCP listeners/streams, UDP sockets, resolve
+   │  ├─ src/http.rs          # std.http: request/response builders, Server, serve(), client
+   │  ├─ src/crypto.rs        # std.crypto: SHA-256/SHA-1/MD5, HMAC, PBKDF2, Base64, hex, random
+   │  ├─ src/sys.rs           # std.sys: syscalls, mmap/mprotect, fork/exec/waitpid, signals
+   │  ├─ src/cell.rs          # std.cell: shared mutable cells for closures
    │  └─ tests/
-   │     ├─ interp.rs         # 38 interpreter tests
-   │     └─ modules.rs        # 19 module tests
+   │     ├─ interp.rs         # 40 interpreter tests
+   │     ├─ modules.rs        # 19 module tests
+   │     └─ stdlib.rs         # 26 tests of std.crypto, std.net, std.http, std.sys, std.cell
+   ├─ cantle-codegen/         # native backend behind `cantle build`
+   │  ├─ src/lib.rs           # compile(src, target) -> assembly, Target, Error
+   │  ├─ src/lexer.rs         # tokens for the native subset
+   │  ├─ src/parser.rs        # native subset parser (256-level nesting and tree-depth guards)
+   │  ├─ src/emit.rs          # x86_64-linux and i686-unknown-none assembly emission, intrinsics
+   │  ├─ src/toolchain.rs     # GNU as / ld invocation, linker scripts, output formats
+   │  └─ tests/codegen.rs     # 36 tests: asm shape, ops, guards, diagnostics, QEMU runs
    └─ cantle-cli/             # the `cantle` binary
-      ├─ src/main.rs          # command dispatch, run/eval/test/lex/parse/check, project commands
+      ├─ src/main.rs          # command dispatch, run/serve/eval/test/lex/parse/check, project commands
+      ├─ src/native.rs        # `cantle build`: options, target resolution, asm/bin output
       ├─ src/repl.rs          # `cantle repl`
       ├─ src/project.rs       # Cantle.toml, Cantle.lock, project root, package cache, checksums
       ├─ src/pkg.rs           # registry index, fetch/install, search, publish
@@ -120,15 +135,19 @@ compiler/
       ├─ src/sha256.rs        # SHA-256 for package checksums
       └─ tests/
          ├─ cli.rs            # 21 end-to-end tests of lex/parse/check
-         ├─ run.rs            # 37 end-to-end tests of run/eval/test + robustness
-         └─ project.rs        # 14 end-to-end tests of projects, packages and the REPL
+         ├─ run.rs            # 38 end-to-end tests of run/serve/eval/test + robustness
+         ├─ project.rs        # 14 end-to-end tests of projects, packages and the REPL
+         └─ build.rs          # 15 end-to-end tests of `cantle build` and QEMU boot
 ```
 
 Outside `compiler/`, in the repository root: `install.sh` (the installer),
-`packages/` (the nine standard packages plus the generated `index.json`),
-`scripts/build-index.py` (regenerates and checks `packages/index.json`),
-`examples/` (single-file examples and the multi-file `examples/modules/`),
-`docs/INSTALL.md` and `docs/PACKAGES.md`.
+`packages/` (the standard packages plus the generated `index.json`; `http`,
+`auth` and `db` are the server-side ones), `scripts/build-index.py`
+(regenerates and checks `packages/index.json`), `examples/` (single-file
+examples, the multi-file `examples/modules/`, the servers under
+`examples/server/` and the native example `examples/native/`), `os/` (the
+CantleOS kernel, built with `cantle build --target i686-unknown-none`),
+`docs/INSTALL.md`, `docs/PACKAGES.md`, `docs/SERVER.md` and `docs/NATIVE.md`.
 
 ## Architecture
 
@@ -160,8 +179,9 @@ cantle-cli ─────► lex / parse / check / run / eval / test / repl
 | `cantle-diag` | `Span`, `LineIndex` (LF/CRLF/CR, 1-based line/column), `Severity`, `Diagnostic` (code, span, message, label, help, notes), `Renderer` (human + JSON), `json_string`, `sort_diagnostics` | — | 7 unit |
 | `cantle-lexer` | `lex(src)` / `lex_at(src, base)`: `TokenKind`, `Token`, string interpolation (`StringPart::Text` / `Interp` + optional `FormatSpec`), comments (`//`, `///`, `//!`, nested `/* */`), newline rules | `cantle-diag`, `unicode-ident` | 27 unit |
 | `cantle-parser` | `parse(src, file)` and `parse_fragment(src, file)`; `ast.rs` with `NodeKind`, `Node`, `Element`, `Tree`; recursive-descent parser with precedence climbing, error recovery, `MAX_DEPTH = 128`, `MAX_DIAGNOSTICS = 64` | `cantle-diag`, `cantle-lexer` | 23 unit + 3 conformance + 5 fuzz |
-| `cantle-interp` | `Program` (item index), `ModuleHost` (loads the entry file and every `use`d module, resolves paths and packages, checks visibility and cycles), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 38 integration + 19 modules |
-| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes, REPL, `Cantle.toml`/`Cantle.lock` handling, registry index, package cache, `curl` downloads, SHA-256 checksums | all of the above | 14 unit + 21 `cli.rs` + 37 `run.rs` + 13 `project.rs` |
+| `cantle-interp` | `Program` (item index), `ModuleHost` (loads the entry file and every `use`d module, resolves paths and packages, checks visibility and cycles), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics; the server-side standard library: `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell` plus the `std.fs`/`std.io`/`std.process`/`std.time`/`std.env` additions | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 40 integration + 19 modules + 26 stdlib |
+| `cantle-codegen` | the native backend behind `cantle build`: its own lexer, parser for the native subset, x86_64-linux and i686-unknown-none assembly emission, the `__` intrinsics, and the GNU `as`/`ld` toolchain driver; 256-level nesting and tree-depth guards turn pathological input into ordinary diagnostics | — | 36 integration + 1 doc-test |
+| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes, REPL, `Cantle.toml`/`Cantle.lock` handling, registry index, package cache, `curl` downloads, SHA-256 checksums, `cantle build` | all of the above | 14 unit + 21 `cli.rs` + 38 `run.rs` + 14 `project.rs` + 15 `build.rs` |
 
 ### How the interpreter works
 
@@ -210,14 +230,21 @@ cantle-cli ─────► lex / parse / check / run / eval / test / repl
 
 ```
 cantle 0.1.0 — Cantle language toolchain
+
 USAGE
     cantle <command> [options] [arguments]
+
 COMMANDS
     Programs
-        run [file.cnt] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        run [file|dir] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+        serve [file|dir]              Alias for `run`: start a server example and keep it running
         eval "<source>"               Evaluate a source fragment or module and print the last value
         test [file.cnt|dir]           Run `test "name" { ... }` blocks (default: tests/ or the package entry)
         repl                          Start the interactive REPL
+    Native builds
+        build [file.cnt|dir]          Compile a Cantle file to native x86 code (no interpreter, no libc)
+                                      --target x86_64-linux (default) or i686-unknown-none (Multiboot kernel)
+                                      --emit asm|bin, -o <path>
     Source tools
         lex <file>                    Tokenize a file and list the tokens
         parse <file>                  Parse a file and dump the syntax tree
@@ -236,21 +263,28 @@ COMMANDS
     Other
         help                          Print this help
         version                       Print the version
+
 OPTIONS
     --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
     --registry <dir|url>    Use this package registry for the command
     -h, --help              Print help
     -V, --version           Print the version
+
 FILES
     A path, or `-` to read from standard input
+
 EXIT CODES
     0   success, no error diagnostics
     1   error diagnostics in the source / runtime error / failed test
     2   usage error, or a file could not be read
     70  `panic` (runtime panic)
+
 EXAMPLES
     cantle new hello && cd hello && cantle run
     cantle add json && cantle run
+    cantle serve examples/server/rest_api
+    cantle build examples/hello.cnt
+    cantle build --target i686-unknown-none os -o os/build/cantleos.bin
     cantle repl
     cantle check examples/merhaba.cnt
     cantle parse --json examples/tur.cnt
@@ -440,6 +474,40 @@ Each test block runs in a fresh interpreter state (globals defined by the progra
 for each test). A file with syntax errors is reported as `FAILED (syntax errors)` on stderr, is
 counted in the stderr summary `K file(s) failed to parse or could not be read`, and makes the exit
 code 1. `assert` is a prelude builtin; `assert_eq` comes from `use std.test.assert_eq`.
+
+### `cantle build`
+
+`cantle build` compiles a Cantle program ahead of time to x86 machine code with
+the `cantle-codegen` crate: no interpreter, no libc, no runtime. It reads a
+deliberately narrow, statically typed subset of Cantle (functions, `const` /
+`var`, `let` / `var` bindings, `if`, `while`, `loop`, `break`, `continue`,
+`return`, 64-bit integers, booleans, strings, `&name`, and the `__` intrinsics)
+and rejects everything else with a message that says what to use instead.
+
+```console
+$ cantle build examples/native/hello.cnt
+built hello for x86_64-linux (9112 bytes)
+run it with: ./hello
+$ cantle build --emit asm examples/native/hello.cnt
+wrote hello.s (345 lines of assembly, target x86_64-linux)
+$ cantle build --target i686-unknown-none os -o os/build/cantleos.bin
+built os/build/cantleos.bin for i686-unknown-none (15780 bytes)
+boot it with: qemu-system-x86_64 -kernel os/build/cantleos.bin -nographic
+```
+
+Options: `--target x86_64-linux|i686-unknown-none` (default `x86_64-linux`),
+`--emit asm|bin` (default `bin`), `-o/--output <path>` (`-o -` writes assembly
+to standard output), `--print-targets`. Without a path the nearest `Cantle.toml`
+project is built, and a directory argument builds that project's `entry`. The
+assembler and linker come from `CANTLE_AS` / `CANTLE_LD` when set, otherwise
+`x86_64-linux-gnu-as` / `x86_64-linux-gnu-ld` (or `as` / `ld`). Compile errors
+exit with 1 and are rendered like every other diagnostic
+(`error: ...` + `--> file:line:col`); usage errors exit with 2.
+
+The full reference — targets, the native subset, every intrinsic and its arity,
+memory layout and limits — is in [docs/NATIVE.md](../docs/NATIVE.md). The
+CantleOS kernel under [os/](../os/README.md) is the working example that boots
+under QEMU.
 
 ### Exit codes
 

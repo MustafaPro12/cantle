@@ -179,3 +179,14 @@ shape checking, `E01xx`–`E05xx` diagnostics) do not exist in 0.1; comments suc
 parser never sees them. Those rules are the job of later components
 (`cantle-hir`, `cantle-types`, `cantle-borrow`, `cantle-effects`); see the
 roadmap in [`README.md`](README.md).
+
+## Native builds are a separate front end
+`cantle build` (the `cantle-codegen` crate) does not go through `cantle-lexer`
+and `cantle-parser`. It has its own lexer and parser for a statically typed
+subset of the same surface syntax — `fn`, `const`, `var`, `let`, `if`, `while`,
+`loop`, `break`, `continue`, `return`, expressions, `&name` and the `__`
+intrinsics — and rejects the rest (`match`, `struct`, `enum`, `impl`, `use`,
+closures, string interpolation, nested functions, destructuring) with a
+diagnostic that names the alternative. The syntax it accepts is unchanged
+Cantle, so the 106 / 106 result above still describes the language; the subset
+and its limits are documented in [`../docs/NATIVE.md`](../docs/NATIVE.md).

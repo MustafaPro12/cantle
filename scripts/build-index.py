@@ -30,8 +30,11 @@ from pathlib import Path
 # not listed here get keywords derived from their description.
 CURATED_TAGS = {
     "algo": ["algorithms", "sorting", "search", "text"],
+    "auth": ["security", "passwords", "sessions", "jwt", "server"],
     "cli": ["cli", "arguments", "terminal", "help"],
     "collections": ["lists", "maps", "functional", "data"],
+    "db": ["database", "storage", "json", "persistence", "server"],
+    "http": ["web", "http", "server", "routes", "framework"],
     "json": ["json", "parser", "serialization", "data"],
     "mathx": ["math", "numbers", "statistics", "primes"],
     "random": ["random", "seeded", "shuffle", "sampling"],

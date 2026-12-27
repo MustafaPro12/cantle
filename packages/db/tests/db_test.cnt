@@ -1,0 +1,236 @@
+// Test suite for the `db` package. Run with `cantle test packages/db/tests`.
+use std.test.assert_eq
+use db
+use json
+fn fresh_dir(label: String) -> String {
+    let dir = "/tmp/cantle-db-test-{label}-{std.time.now_ns()}"
+    std.fs.create_dir_all(dir)
+    dir
+}
+// Reads a field from a value that may be missing (e.g. the result of get_at).
+fn field(value: Option<Any>, key: String) -> Option<Any> {
+    match value {
+        Some(v) => json.get(v, key)
+        None => None
+    }
+}
+fn opened(dir: String, name: String) -> Db {
+    match db.open(dir, name) {
+        Ok(d) => d
+        Err(e) => {
+            std.io.eprintln("open failed: {e}")
+            std.env.exit(1)
+            db.open("/tmp/unreachable-cantle-db", "never")
+        }
+    }
+}
+test "open creates the directory and an empty collection" {
+    let dir = fresh_dir("open")
+    var store = opened("{dir}/nested/data", "users")
+    assert_eq(store.count(), 0)
+    assert_eq(store.keys().len(), 0)
+    assert_eq(std.fs.exists("{dir}/nested/data"), true)
+    assert_eq(store.path(), "{dir}/nested/data/users.json")
+    assert_eq(std.fs.exists(store.path()), false)
+    std.fs.remove_dir_all(dir)
+}
+test "set, get, has, keys, values, all and count" {
+    let dir = fresh_dir("crud")
+    var store = opened(dir, "settings")
+    match store.set("theme", json.of_string("dark")) {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.set("volume", json.of_int(7)) {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 2)
+    assert_eq(store.has("theme"), true)
+    assert_eq(store.has("missing"), false)
+    assert_eq(store.get("theme"), Some(json.of_string("dark")))
+    assert_eq(store.get("missing"), None)
+    assert_eq(store.keys(), ["theme", "volume"])
+    assert_eq(store.values().len(), 2)
+    assert_eq(store.all().len(), 2)
+    // Overwriting keeps the count stable and updates the value.
+    match store.set("theme", json.of_string("light")) {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 2)
+    assert_eq(store.get("theme"), Some(json.of_string("light")))
+    std.fs.remove_dir_all(dir)
+}
+test "values survive closing and reopening the collection" {
+    let dir = fresh_dir("persist")
+    var store = opened(dir, "users")
+    let user = json.object([("name", json.of_string("Ada")), ("admin", json.of_bool(true)), ("score", json.of_float(9.5)), ("tags", json.array([json.of_string("math"), json.of_string("code")])), ("nick", json.null())])
+    match store.insert(user) {
+        Ok(id) => assert_eq(id, 1)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.set("note", json.of_string("line1\nline2 \"quoted\"")) {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    // No temporary file is left behind after an atomic save.
+    let files = match std.fs.list_dir(dir) {
+        Ok(list) => list
+        Err(_) => []
+    }
+    assert_eq(files.len(), 1)
+    assert_eq(std.fs.exists("{dir}/.users.json.tmp"), false)
+    var reopened = opened(dir, "users")
+    assert_eq(reopened.count(), 2)
+    assert_eq(field(reopened.get_at(1), "name"), Some(json.of_string("Ada")))
+    match reopened.get("1") {
+        Some(v) => {
+            assert_eq(json.get_bool(v, "admin"), Some(true))
+            assert_eq(json.get_float(v, "score"), Some(9.5))
+            assert_eq(json.get(v, "nick"), Some(json.null()))
+            let tags = json.get_array(v, "tags")
+            match tags {
+                Some(items) => assert_eq(items.len(), 2)
+                None => assert_eq("tags missing", "present")
+            }
+        }
+        None => assert_eq("entry missing", "present")
+    }
+    assert_eq(reopened.get("note"), Some(json.of_string("line1\nline2 \"quoted\"")))
+    std.fs.remove_dir_all(dir)
+}
+test "delete removes entries and reports whether one existed" {
+    let dir = fresh_dir("delete")
+    var store = opened(dir, "items")
+    store.set("a", json.of_int(1))
+    store.set("b", json.of_int(2))
+    match store.delete("a") {
+        Ok(removed) => assert_eq(removed, true)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.delete("a") {
+        Ok(removed) => assert_eq(removed, false)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 1)
+    assert_eq(store.keys(), ["b"])
+    var reopened = opened(dir, "items")
+    assert_eq(reopened.keys(), ["b"])
+    std.fs.remove_dir_all(dir)
+}
+test "insert assigns increasing numeric ids and update keeps them" {
+    let dir = fresh_dir("ids")
+    var store = opened(dir, "todos")
+    match store.insert(json.object([("title", json.of_string("one")), ("done", json.of_bool(false))])) {
+        Ok(id) => assert_eq(id, 1)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.insert(json.object([("title", json.of_string("two")), ("done", json.of_bool(false))])) {
+        Ok(id) => assert_eq(id, 2)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.set("custom", json.of_int(0)) {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.insert(json.object([("title", json.of_string("three")), ("done", json.of_bool(true))])) {
+        Ok(id) => assert_eq(id, 3)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.update(2, json.object([("title", json.of_string("two")), ("done", json.of_bool(true))])) {
+        Ok(changed) => assert_eq(changed, true)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    match store.update(99, json.of_int(1)) {
+        Ok(changed) => assert_eq(changed, false)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(field(store.get_at(2), "done"), Some(json.of_bool(true)))
+    assert_eq(store.get_at(99), None)
+    match store.delete_at(1) {
+        Ok(removed) => assert_eq(removed, true)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    // The highest remaining numeric id is 3, so the next insert is 4.
+    match store.insert(json.of_string("four")) {
+        Ok(id) => assert_eq(id, 4)
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    var reopened = opened(dir, "todos")
+    assert_eq(reopened.count(), 4)
+    assert_eq(field(reopened.get_at(4), "value"), None)
+    assert_eq(reopened.get_at(4), Some(json.of_string("four")))
+    std.fs.remove_dir_all(dir)
+}
+test "clear empties the collection on disk" {
+    let dir = fresh_dir("clear")
+    var store = opened(dir, "cache")
+    store.set("k1", json.of_int(1))
+    store.set("k2", json.of_int(2))
+    match store.clear() {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 0)
+    var reopened = opened(dir, "cache")
+    assert_eq(reopened.count(), 0)
+    std.fs.remove_dir_all(dir)
+}
+test "corrupt and non-object files are reported instead of overwritten" {
+    let dir = fresh_dir("corrupt")
+    std.fs.write_string("{dir}/broken.json", "\{\"a\": ")
+    match db.open(dir, "broken") {
+        Ok(_) => assert_eq("corrupt file accepted", "rejected")
+        Err(e) => assert_eq(e.starts_with("corrupt collection file"), true)
+    }
+    std.fs.write_string("{dir}/broken.json", "not json at all")
+    assert_eq(db.open(dir, "broken").is_err(), true)
+    std.fs.write_string("{dir}/list.json", "[1, 2, 3]")
+    match db.open(dir, "list") {
+        Ok(_) => assert_eq("array file accepted", "rejected")
+        Err(e) => assert_eq(e.ends_with("expected a JSON object"), true)
+    }
+    // The corrupt file is left untouched for inspection.
+    assert_eq(std.fs.read_string("{dir}/broken.json"), Ok("not json at all"))
+    // An empty file is treated as an empty collection.
+    std.fs.write_string("{dir}/empty.json", "   \n")
+    var empty = opened(dir, "empty")
+    assert_eq(empty.count(), 0)
+    std.fs.remove_dir_all(dir)
+}
+test "reload picks up changes written by someone else" {
+    let dir = fresh_dir("reload")
+    var store = opened(dir, "shared")
+    store.set("a", json.of_int(1))
+    var other = opened(dir, "shared")
+    other.set("b", json.of_int(2))
+    assert_eq(store.count(), 1)
+    match store.reload() {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 2)
+    assert_eq(store.get("b"), Some(json.of_int(2)))
+    // Reloading a collection whose file was removed yields an empty store.
+    std.fs.remove("{dir}/shared.json")
+    match store.reload() {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    assert_eq(store.count(), 0)
+    std.fs.remove_dir_all(dir)
+}
+test "invalid collection names are rejected" {
+    let dir = fresh_dir("names")
+    assert_eq(db.open(dir, "").is_err(), true)
+    assert_eq(db.open(dir, "a/b").is_err(), true)
+    assert_eq(db.open(dir, "a\\b").is_err(), true)
+    assert_eq(db.open(dir, "..").is_err(), true)
+    assert_eq(db.open(dir, "x..y").is_err(), true)
+    match db.open(dir, "ok-name_1") {
+        Ok(_) => {}
+        Err(e) => assert_eq(e, "unexpected error")
+    }
+    std.fs.remove_dir_all(dir)
+}

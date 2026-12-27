@@ -1,0 +1,10 @@
+[package]
+name = "auth"
+version = "1.0.0"
+entry = "src/auth.cnt"
+description = "Password hashing (PBKDF2-HMAC-SHA256), in-memory sessions and HS256 JSON Web Tokens"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../json" }

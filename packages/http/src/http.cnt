@@ -1,0 +1,480 @@
+// http — a friendly web framework built on top of `std.http`.
+//
+// Quick start:
+//
+//     use http
+//     use json
+//
+//     fn main() {
+//         var app = http.new("demo")
+//         app.log(true)
+//         app.get("/", |req| http.html(200, http.page("Home", "<h1>Hello</h1>")))
+//         app.get("/users/:id", |req| {
+//             let id = http.param(req, "id")
+//             http.json(200, json.of_string(id))
+//         })
+//         app.serve("127.0.0.1:8080")
+//     }
+//
+// `App` wraps the `std.http` server handle and keeps the route table, the
+// middleware hooks and the error page in one place. Every helper here is a
+// thin, typed layer: `json` serializes `json.Json` values with the `json`
+// package, `template` fills `{{placeholders}}`, `error_page` renders the
+// built-in HTML error page, and `App.serve` binds a `std.net` listener and
+// runs the accept loop until the process is stopped.
+//
+// Plain HTTP/1.1 only: terminate TLS in a reverse proxy when you need HTTPS.
+use json as jsonlib
+
+/// A Cantle web application: routes, middleware, static files and error
+/// pages on top of a `std.http` server.
+pub struct App {
+    server: HttpServer,
+    name: String,
+    logging: Bool
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+/// A `text/plain; charset=utf-8` response with the given status.
+pub fn text(status: Int, body: String) -> Response {
+    std.http.response(status, "text/plain; charset=utf-8", body)
+}
+
+/// A `text/html; charset=utf-8` response with the given status.
+pub fn html(status: Int, body: String) -> Response {
+    std.http.response(status, "text/html; charset=utf-8", body)
+}
+
+/// A JSON response with the given status. `value` is a `json.Json` value and
+/// is serialized compactly.
+pub fn json(status: Int, value: Any) -> Response {
+    std.http.response(status, "application/json; charset=utf-8", jsonlib.stringify(value))
+}
+
+/// `200 OK` with a JSON body.
+pub fn ok(value: Any) -> Response {
+    json(200, value)
+}
+
+/// `201 Created` with a JSON body.
+pub fn created(value: Any) -> Response {
+    json(201, value)
+}
+
+/// `204 No Content` with an empty body.
+pub fn no_content() -> Response {
+    std.http.status(204)
+}
+
+/// A JSON error response: `{"error": "<message>"}` with the given status.
+pub fn json_error(status: Int, message: String) -> Response {
+    json(status, jsonlib.object([("error", jsonlib.of_string(message))]))
+}
+
+/// `302 Found` redirect to `location`.
+pub fn redirect(location: String) -> Response {
+    std.http.redirect(location)
+}
+
+/// A redirect with an explicit status (`301`, `303`, `307`, `308`, ...).
+/// The status comes first here, matching `html(status, body)` and
+/// `json(status, value)`; `std.http.redirect_with` takes `(location, status)`.
+pub fn redirect_with(status: Int, location: String) -> Response {
+    std.http.redirect_with(location, status)
+}
+
+/// The standard reason phrase for an HTTP status code.
+pub fn status_title(status: Int) -> String {
+    if status == 200 { return "OK" }
+    if status == 201 { return "Created" }
+    if status == 202 { return "Accepted" }
+    if status == 204 { return "No Content" }
+    if status == 206 { return "Partial Content" }
+    if status == 301 { return "Moved Permanently" }
+    if status == 302 { return "Found" }
+    if status == 303 { return "See Other" }
+    if status == 304 { return "Not Modified" }
+    if status == 307 { return "Temporary Redirect" }
+    if status == 308 { return "Permanent Redirect" }
+    if status == 400 { return "Bad Request" }
+    if status == 401 { return "Unauthorized" }
+    if status == 403 { return "Forbidden" }
+    if status == 404 { return "Not Found" }
+    if status == 405 { return "Method Not Allowed" }
+    if status == 409 { return "Conflict" }
+    if status == 413 { return "Payload Too Large" }
+    if status == 415 { return "Unsupported Media Type" }
+    if status == 422 { return "Unprocessable Entity" }
+    if status == 429 { return "Too Many Requests" }
+    if status == 500 { return "Internal Server Error" }
+    if status == 501 { return "Not Implemented" }
+    if status == 502 { return "Bad Gateway" }
+    if status == 503 { return "Service Unavailable" }
+    return "Error"
+}
+
+// ---------------------------------------------------------------------------
+// HTML helpers and templates
+// ---------------------------------------------------------------------------
+
+/// Escapes `&`, `<`, `>`, `"` and `'` so text can be placed in HTML safely.
+pub fn escape_html(s: String) -> String {
+    var sb = StringBuilder::new()
+    for c in s.chars() {
+        if c == '&' {
+            sb.push_str("&amp;")
+        } else if c == '<' {
+            sb.push_str("&lt;")
+        } else if c == '>' {
+            sb.push_str("&gt;")
+        } else if c == '"' {
+            sb.push_str("&quot;")
+        } else if c == '\'' {
+            sb.push_str("&#39;")
+        } else {
+            sb.push_char(c)
+        }
+    }
+    sb.build()
+}
+
+/// Replaces `{{key}}` placeholders in `tpl` with the matching entry of
+/// `vars`. Spaces around the key are ignored (`{{ name }}`). Placeholders
+/// without a matching key are left untouched so typos stay visible.
+pub fn template(tpl: String, vars: Map<String, String>) -> String {
+    render_template(tpl, vars, false)
+}
+
+/// Like `template`, but every substituted value is HTML-escaped with
+/// `escape_html`. Use this for pages built from user data.
+pub fn template_html(tpl: String, vars: Map<String, String>) -> String {
+    render_template(tpl, vars, true)
+}
+
+fn render_template(tpl: String, vars: Map<String, String>, escape: Bool) -> String {
+    var sb = StringBuilder::new()
+    let cs = tpl.chars()
+    var i = 0
+    while i < cs.len() {
+        if i + 1 < cs.len() && cs[i] == '{' && cs[i + 1] == '{' {
+            var j = i + 2
+            var end = -1
+            while j + 1 < cs.len() {
+                if cs[j] == '}' && cs[j + 1] == '}' {
+                    end = j
+                    break
+                }
+                j = j + 1
+            }
+            if end >= 0 {
+                var key_sb = StringBuilder::new()
+                var k = i + 2
+                while k < end {
+                    key_sb.push_char(cs[k])
+                    k = k + 1
+                }
+                let key = key_sb.build().trim()
+                match vars.get(key) {
+                    Some(v) => {
+                        if escape {
+                            sb.push_str(escape_html(v))
+                        } else {
+                            sb.push_str(v)
+                        }
+                    }
+                    None => {
+                        var p = i
+                        while p <= end + 1 {
+                            sb.push_char(cs[p])
+                            p = p + 1
+                        }
+                    }
+                }
+                i = end + 2
+            } else {
+                sb.push_char(cs[i])
+                i = i + 1
+            }
+        } else {
+            sb.push_char(cs[i])
+            i = i + 1
+        }
+    }
+    sb.build()
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/// Wraps `body` in a minimal HTML document with the given `title` and a
+/// small built-in stylesheet.
+pub fn page(title: String, body: String) -> String {
+    let safe_title = escape_html(title)
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{safe_title}</title><style>body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#1f2933}}h1{{margin-top:0}}code{{background:#eef2f7;padding:.1rem .3rem;border-radius:4px}}a{{color:#0b63ce}}</style></head><body>{body}</body></html>"
+}
+
+/// An HTML error page for `status` with a heading and a detail line. The
+/// detail is HTML-escaped.
+pub fn error_page(status: Int, title: String, detail: String) -> Response {
+    let heading = escape_html("{status} {title}")
+    let line = escape_html(detail)
+    let body = "<h1>{heading}</h1><p>{line}</p><hr><p><a href=\"/\">Back to home</a></p>"
+    html(status, page("{status} {title}", body))
+}
+
+/// An HTML error page whose title is the standard reason phrase for `status`.
+pub fn error_response(status: Int) -> Response {
+    error_page(status, status_title(status), "The request could not be completed.")
+}
+
+// ---------------------------------------------------------------------------
+// Request helpers
+// ---------------------------------------------------------------------------
+
+/// A query-string parameter from the URL, or `None`.
+pub fn query(req: Request, name: String) -> Option<String> {
+    req.query(name)
+}
+
+/// A query-string parameter, or `fallback` when it is missing.
+pub fn query_or(req: Request, name: String, fallback: String) -> String {
+    match req.query(name) {
+        Some(v) => v,
+        None => fallback
+    }
+}
+
+/// A query-string parameter parsed as an integer, or `None` when it is
+/// missing or not a valid integer.
+pub fn query_int(req: Request, name: String) -> Option<Int> {
+    match req.query(name) {
+        Some(v) => v.trim().parse_int(),
+        None => None
+    }
+}
+
+/// A route parameter (`/users/:id` → `param(req, "id")`), or the empty string
+/// when the route has no such parameter.
+pub fn param(req: Request, name: String) -> String {
+    match req.param(name) {
+        Some(v) => v,
+        None => ""
+    }
+}
+
+/// A route parameter, or `fallback` when the route has no such parameter.
+pub fn param_or(req: Request, name: String, fallback: String) -> String {
+    match req.param(name) {
+        Some(v) => v,
+        None => fallback
+    }
+}
+
+/// A form field from an `application/x-www-form-urlencoded` body, or `None`.
+pub fn form(req: Request, name: String) -> Option<String> {
+    req.form(name)
+}
+
+/// A request header (case-insensitive), or `None`.
+pub fn header(req: Request, name: String) -> Option<String> {
+    req.header(name)
+}
+
+/// A cookie value sent by the client, or `None`.
+pub fn cookie(req: Request, name: String) -> Option<String> {
+    req.cookie(name)
+}
+
+/// The token of an `Authorization: Bearer <token>` header, or `None`.
+pub fn bearer(req: Request) -> Option<String> {
+    match req.header("authorization") {
+        Some(value) => {
+            let trimmed = value.trim()
+            if trimmed.len() > 7 && trimmed.slice(0, 7).to_lowercase() == "bearer " {
+                Some(trimmed.slice(7, trimmed.len()).trim())
+            } else {
+                None
+            }
+        }
+        None => None
+    }
+}
+
+/// Parses the request body as JSON. An empty body is an error.
+pub fn json_body(req: Request) -> Result<Any, String> {
+    if req.body.trim().is_empty() {
+        return Err("request body is empty; expected JSON")
+    }
+    jsonlib.parse(req.body)
+}
+
+/// True when the client prefers a JSON answer (`Accept: application/json`).
+pub fn wants_json(req: Request) -> Bool {
+    match req.header("accept") {
+        Some(a) => a.to_lowercase().contains("application/json"),
+        None => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Middleware
+// ---------------------------------------------------------------------------
+
+/// An `after` hook that prints one line per request:
+/// `[name] GET /path -> 200 (12 bytes)`.
+pub fn log_hook(name: String) -> Any {
+    |req, resp| {
+        std.io.println("[{name}] {req.method} {req.path} -> {resp.status} ({resp.body.len()} bytes)")
+        resp
+    }
+}
+
+/// A `before` hook that answers CORS preflight (`OPTIONS`) requests with
+/// `204 No Content` and the `Access-Control-*` headers.
+pub fn cors_preflight(origin: String) -> Any {
+    |req| {
+        if req.method == "OPTIONS" {
+            let pre = std.http.status(204)
+                .with_header("Access-Control-Allow-Origin", origin)
+                .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+                .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                .with_header("Access-Control-Max-Age", "600")
+            Some(pre)
+        } else {
+            None
+        }
+    }
+}
+
+/// An `after` hook that adds `Access-Control-Allow-Origin` to every response.
+pub fn cors_headers(origin: String) -> Any {
+    |req, resp| {
+        resp.with_header("Access-Control-Allow-Origin", origin)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App
+// ---------------------------------------------------------------------------
+
+/// Creates a new application. The default 404 handler renders `error_page`.
+pub fn new(name: String) -> App {
+    let s = std.http.server()
+    s.not_found(|req| error_page(404, "Not Found", "No route matches {req.method} {req.path}"))
+    App { server: s, name: name, logging: false }
+}
+
+/// Creates a new application named `"cantle"`.
+pub fn new_app() -> App {
+    new("cantle")
+}
+
+impl App {
+    /// Registers a `GET` route. Handlers are `|req| { ... }` closures that
+    /// return a `Response` (returning a `String` sends it as `200 text/plain`).
+    pub fn get(inout self, path: String, handler: Any) {
+        self.server.get(path, handler)
+    }
+    /// Registers a `POST` route.
+    pub fn post(inout self, path: String, handler: Any) {
+        self.server.post(path, handler)
+    }
+    /// Registers a `PUT` route.
+    pub fn put(inout self, path: String, handler: Any) {
+        self.server.put(path, handler)
+    }
+    /// Registers a `PATCH` route.
+    pub fn patch(inout self, path: String, handler: Any) {
+        self.server.patch(path, handler)
+    }
+    /// Registers a `DELETE` route.
+    pub fn delete(inout self, path: String, handler: Any) {
+        self.server.delete(path, handler)
+    }
+    /// Registers an `OPTIONS` route.
+    pub fn options(inout self, path: String, handler: Any) {
+        self.server.options(path, handler)
+    }
+    /// Registers a `HEAD` route (a `GET` route answers `HEAD` too).
+    pub fn head(inout self, path: String, handler: Any) {
+        self.server.head(path, handler)
+    }
+    /// Registers a route for any method name.
+    pub fn route(inout self, method: String, path: String, handler: Any) {
+        self.server.route(method, path, handler)
+    }
+    /// Adds a `before` hook `|req| -> Option<Response>`. Returning `Some(r)`
+    /// short-circuits the request and sends `r` without running the handler.
+    pub fn before(inout self, hook: Any) {
+        self.server.before(hook)
+    }
+    /// Adds an `after` hook `|req, resp| -> Response` that can rewrite the
+    /// response of every request (headers, logging, ...).
+    pub fn after(inout self, hook: Any) {
+        self.server.after(hook)
+    }
+    /// Replaces the 404 handler with `handler: |req| -> Response`.
+    pub fn not_found(inout self, handler: Any) {
+        self.server.not_found(handler)
+    }
+    /// Serves files from `dir` under URL prefix `prefix`
+    /// (`static_files("/assets", "public")` answers `/assets/app.css` with
+    /// `public/app.css`). Directory traversal is rejected.
+    pub fn static_files(inout self, prefix: String, dir: String) {
+        self.server.static_files(prefix, dir)
+    }
+    /// Enables or disables HTTP keep-alive (enabled by default).
+    pub fn keep_alive(inout self, enabled: Bool) {
+        self.server.keep_alive(enabled)
+    }
+    /// Turns request logging on (`true`) or off (`false`). Logging prints one
+    /// line per request through the `log_hook` after-hook.
+    pub fn log(inout self, enabled: Bool) {
+        if enabled && !self.logging {
+            self.logging = true
+            self.server.after(log_hook(self.name))
+        }
+    }
+    /// Adds CORS support for `origin` (for example `"*"` or
+    /// `"https://example.com"`): preflight `OPTIONS` requests are answered
+    /// with `204` and every response gets `Access-Control-Allow-Origin`.
+    pub fn cors(inout self, origin: String) {
+        self.server.before(cors_preflight(origin))
+        self.server.after(cors_headers(origin))
+    }
+    /// Runs the routing pipeline for `req` without a socket. Useful in tests.
+    pub fn handle(self, req: Request) -> Response {
+        self.server.handle(req)
+    }
+    /// Number of registered routes.
+    pub fn route_count(self) -> Int {
+        self.server.route_count()
+    }
+    /// Descriptions of the registered routes (`"GET /users/:id"`).
+    pub fn routes(self) -> List<String> {
+        self.server.routes()
+    }
+    /// Serves `self` on an already bound `std.net.TcpListener`.
+    pub fn serve_listener(self, listener: Any) {
+        self.server.serve(listener)
+    }
+    /// Binds `addr` (for example `"127.0.0.1:8080"`), prints a startup line
+    /// and serves requests until the process exits. Exits with status 1 and
+    /// an error message when the address cannot be bound.
+    pub fn serve(self, addr: String) {
+        match std.net.tcp_listen(addr) {
+            Ok(listener) => {
+                std.io.println("{self.name} listening on http://{addr} ({self.server.route_count()} routes)")
+                self.server.serve(listener)
+            }
+            Err(e) => {
+                std.io.eprintln("error: cannot listen on {addr}: {e}")
+                std.env.exit(1)
+            }
+        }
+    }
+}

@@ -25,7 +25,14 @@ use crate::program::{
 use crate::value::*;
 /// Maximum number of nested Cantle function calls. Deeper recursion is
 /// reported as a runtime error instead of exhausting the host stack.
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_CALL_DEPTH: usize = 1000;
+/// A WebAssembly module runs on the host's much smaller stack (about 1 MB in
+/// browsers), where the tree-walking interpreter's frames fit only a few
+/// hundred levels. The lower limit keeps a wide margin and turns what would
+/// be an engine trap into the same regular runtime error a desktop run reports.
+#[cfg(target_arch = "wasm32")]
+pub const MAX_CALL_DEPTH: usize = 350;
 /// Result of walking an import path through module exports.
 enum Walked {
     /// The path resolved to an imported item.
@@ -2955,6 +2962,7 @@ impl Interpreter {
         pat_src: Rc<str>,
         writebacks: &mut Vec<(Rc<RefCell<Value>>, Place)>,
         moved_places: &mut Vec<Place>,
+        saved_scopes: &mut Option<Vec<Vec<(Rc<str>, Binding)>>>,
     ) -> Result<(), Signal> {
         let n = params.len();
         let mut slots: Vec<Option<&ArgSpec>> = vec![None; n];
@@ -3049,6 +3057,10 @@ impl Interpreter {
                 }
             }
         }
+        // Phase 1 ran in the caller's scope. From here on the callee gets its
+        // own scope stack: the caller's locals are hidden (lexical scoping)
+        // and the module's globals stay reachable through `self.globals`.
+        *saved_scopes = Some(std::mem::replace(&mut self.scopes, vec![Vec::new()]));
         // Phase 2: install the bindings into the callee's frame.
         for (i, p) in params.iter().enumerate() {
             match &plans[i] {
@@ -3125,30 +3137,32 @@ impl Interpreter {
     ) -> EvalResult {
         self.check_call_depth(span)?;
         self.activate_module_consts(module)?;
-        self.scopes.push(Vec::new());
         let mut writebacks: Vec<(Rc<RefCell<Value>>, Place)> = Vec::new();
         let mut moved_places: Vec<Place> = Vec::new();
+        // Read the receiver in the caller's scope; it is installed in the
+        // callee's frame once `bind_params` has switched scopes.
+        let mut self_value: Option<Value> = None;
+        let mut self_writeback: Option<Place> = None;
+        let mut self_moved: Option<Place> = None;
         if let Some(sa) = self_arg {
             match sa {
-                SelfArg::Value(v) => self.define(Rc::from("self"), v, false),
+                SelfArg::Value(v) => self_value = Some(v),
                 SelfArg::Place(p) => {
                     let v = p.read().map_err(Signal::Throw)?;
-                    let cell = Rc::new(RefCell::new(v));
-                    self.scopes
-                        .last_mut()
-                        .unwrap()
-                        .push((Rc::from("self"), Binding { slot: cell.clone(), mutable: true }));
-                    writebacks.push((cell, p));
+                    self_value = Some(v);
+                    self_writeback = Some(p);
                 }
                 SelfArg::Sink { place, value } => {
-                    self.define(Rc::from("self"), value, true);
-                    if let Some(p) = place {
-                        moved_places.push(p);
-                    }
+                    self_value = Some(value);
+                    self_moved = place;
                 }
             }
         }
         let pat_src = self.module_source(module);
+        // `bind_params` evaluates arguments in the caller's scopes and then
+        // swaps them out for a fresh frame, so the callee only sees its own
+        // locals, its parameters and the module's globals.
+        let mut caller_scopes: Option<Vec<Vec<(Rc<str>, Binding)>>> = None;
         let bind_result = self.bind_params(
             &def.params,
             args,
@@ -3157,10 +3171,29 @@ impl Interpreter {
             pat_src,
             &mut writebacks,
             &mut moved_places,
+            &mut caller_scopes,
         );
         if let Err(e) = bind_result {
-            self.scopes.pop();
+            if let Some(saved) = caller_scopes {
+                self.scopes = saved;
+            }
             return Err(e);
+        }
+        if let Some(v) = self_value {
+            if let Some(p) = self_writeback {
+                let cell = Rc::new(RefCell::new(v));
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .push((Rc::from("self"), Binding { slot: cell.clone(), mutable: true }));
+                writebacks.push((cell, p));
+            } else {
+                let mutable = self_moved.is_some();
+                self.define(Rc::from("self"), v, mutable);
+                if let Some(p) = self_moved {
+                    moved_places.push(p);
+                }
+            }
         }
         let body = def.body.clone();
         if let Some(t) = &self_type {
@@ -3174,7 +3207,9 @@ impl Interpreter {
         if self_type.is_some() {
             self.current_self_type.pop();
         }
-        self.scopes.pop();
+        if let Some(saved) = caller_scopes {
+            self.scopes = saved;
+        }
         if let Err(Signal::Throw(e)) = &mut result {
             e.tag_module(module);
         }
@@ -3216,7 +3251,9 @@ impl Interpreter {
                 Some(span),
             ));
         }
-        self.scopes.push(Vec::new());
+        // The callee gets its own scope stack: the caller's locals are hidden
+        // (lexical scoping) while module globals stay reachable.
+        let caller_scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
         if let Some(v) = self_val {
             self.define(Rc::from("self"), v, false);
         }
@@ -3242,7 +3279,7 @@ impl Interpreter {
             }
         });
         if let Some(e) = bind_err {
-            self.scopes.pop();
+            self.scopes = caller_scopes;
             return Err(e);
         }
         let body = def.body.clone();
@@ -3257,7 +3294,7 @@ impl Interpreter {
         if self_type.is_some() {
             self.current_self_type.pop();
         }
-        self.scopes.pop();
+        self.scopes = caller_scopes;
         if let Err(Signal::Throw(e)) = &mut result {
             e.tag_module(module);
         }

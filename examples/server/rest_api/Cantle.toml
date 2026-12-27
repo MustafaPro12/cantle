@@ -1,0 +1,11 @@
+[package]
+name = "rest_api"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "In-memory CRUD task API with routing params, query filters, JSON bodies and error statuses"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+http = { path = "../../../packages/http" }
+json = { path = "../../../packages/json" }
