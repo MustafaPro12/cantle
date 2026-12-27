@@ -1,0 +1,10 @@
+[package]
+name = "cantle-lexer"
+description = "Cantle 0.1 sözlüksel çözümleyicisi (belirteçler, dizgi enterpolasyonu, satır sonu bastırma)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-diag = { workspace = true }
+unicode-ident = { workspace = true }

@@ -1,0 +1,7 @@
+// merhaba.cnt
+use std.io.print
+
+fn main() {
+    let ad = "dünya"
+    print("Merhaba, {ad}!")
+}

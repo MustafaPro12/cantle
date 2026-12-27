@@ -12,7 +12,7 @@ Cantle Programming Language · Tasarım aşamasında (0.1 öncesi)
 
 Cantle; Rust'ın GC'siz bellek güvenliğini ve ham hızını, C++'ın donanıma yakın performansını, Python'ın okunabilirliğini ve JavaScript'in web'deki kolaylığını tek bir dilde birleştirmeyi hedefleyen yeni bir programlama dilidir. Yanında sıfırdan yazılacak **Cantle UI** arayüz araç seti, gömülü tensörler ve otomatik türev gibi yapay zeka desteği ve diğer dillerin kütüphanelerini tek bir paket deneyimiyle kullanmayı sağlayan **Cantle Bridge** gelir.
 
-> **Durum:** Bu depo tasarım ve planlama aşamasındadır. Henüz çalışan bir derleyici yoktur; buradaki kod örnekleri tasarım taslağıdır. İlk hedef, aşağıdaki yol haritasındaki **0.1 "Kıvılcım"** sürümüdür.
+> **Durum:** Tasarım belgeleri tamamlandı ve ilk derleyici iskeleti çalışıyor: `cantle` komut satırı aracı Cantle kaynak kodunu sözlük çözümleyip ayrıştırabiliyor (`cantle check dosya.cnt`). Anlam çözümleme, tür ve ödünç denetimi ile kod üretimi henüz yoktur; ilk hedef aşağıdaki yol haritasındaki **0.1 "Kıvılcım"** sürümüdür.
 
 ## Neden Cantle?
 
@@ -94,7 +94,7 @@ fn main() {
 
 | Sürüm | Hedef | Durum |
 |---|---|---|
-| 0.1 "Kıvılcım" | Dil çekirdeği, GC'siz bellek modeli, LLVM, C FFI, `cantle` CLI, dar standart kütüphane, ilk LSP | Planlandı |
+| 0.1 "Kıvılcım" | Dil çekirdeği, GC'siz bellek modeli, LLVM, C FFI, `cantle` CLI, dar standart kütüphane, ilk LSP | Devam ediyor — sözlük çözümleyici ve ayrıştırıcı hazır |
 | 0.2–0.3 | `region`, dinamik arayüzler, wasm, paket yöneticisi ve kayıt defteri alfa, tam LSP, hata ayıklayıcı, REPL, C++ köprüsü, async/aktörler | Planlandı |
 | 0.4 | Tensörler, `grad`, `cantle-ml`, GPU, Python köprüsü, WASM Component | Planlandı |
 | 0.5 | **Cantle UI** masaüstü sürümü | Planlandı |
@@ -111,12 +111,26 @@ Proje tasarım aşamasında olduğu için şu an en değerli katkı fikir, eleş
 
 Kod, `MIT OR Apache-2.0` çift lisansı altındadır. Ayrıntılar için [LICENSE-MIT](LICENSE-MIT) ve [LICENSE-APACHE](LICENSE-APACHE) dosyalarına bakın. Dokümanlar `CC BY 4.0` lisanslıdır. Marka kullanımı [TRADEMARK.md](TRADEMARK.md) ile düzenlenir.
 
+## Derleyici (ilk iskelet)
+
+`compiler/` altında Rust ile yazılmış dört sandıklı bir çalışma alanı var: `cantle-diag` (tanılar), `cantle-lexer` (sözlük çözümleyici), `cantle-parser` (ayrıştırıcı) ve `cantle-cli` (`cantle` komutu).
+
+```sh
+cd compiler
+cargo build --release
+./target/release/cantle check ../examples/tur.cnt
+./target/release/cantle parse --json ../examples/merhaba.cnt
+```
+
+Durum: 86 test geçiyor, dil referansındaki 106 kod bloğunun tamamı tanısız ayrıştırılıyor, 3.120 değiştirilmiş girdiyle fuzz testinde panik yok. Anlam çözümleme, tür denetimi, ödünç denetimi ve kod üretimi henüz yok; ayrıntılar için [compiler/README.md](compiler/README.md) ve [compiler/CONFORMANCE.md](compiler/CONFORMANCE.md).
+
 ## Dokümantasyon
 
 - [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md) — vizyon, tasarım, mimari, yol haritası ve riskler
 - [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md) — sözlüksel yapı, EBNF dilbilgisi, tür sistemi, bellek modeli ve tüm dil kuralları
 - [EBNF dilbilgisi](docs/reference/grammar.ebnf) — makine okunabilir dilbilgisi
-- [RFC'ler](rfcs/) — dil değişiklik önerileri ([şablon](rfcs/0000-template.md))
-- [Mimari Karar Kayıtları](decisions/README.md) — alınan kararlar ve gerekçeleri
+- [Açık soruların kararları](docs/reference/Acik-Sorular-Kararlari.md) — S-01…S-42 sorularının kapatılması
+- [RFC'ler](rfcs/) — dil değişiklik önerileri ([şablon](rfcs/0000-template.md)); 0001–0007 kabul edildi
+- [Mimari Karar Kayıtları](decisions/README.md) — alınan kararlar ve gerekçeleri (0001–0007)
 
 ## Katkı

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cantle-diag",
+    "crates/cantle-lexer",
+    "crates/cantle-parser",
+    "crates/cantle-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[workspace.dependencies]
+cantle-diag = { path = "crates/cantle-diag" }
+cantle-lexer = { path = "crates/cantle-lexer" }
+cantle-parser = { path = "crates/cantle-parser" }
+unicode-ident = "1"
+
+[profile.release]
+opt-level = 3

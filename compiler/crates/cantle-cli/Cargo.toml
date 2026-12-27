@@ -1,0 +1,15 @@
+[package]
+name = "cantle-cli"
+description = "Cantle komut satırı: lex, parse, check (0.1 iskeleti)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cantle"
+path = "src/main.rs"
+
+[dependencies]
+cantle-diag = { workspace = true }
+cantle-lexer = { workspace = true }
+cantle-parser = { workspace = true }

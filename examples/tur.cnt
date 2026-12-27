@@ -1,0 +1,34 @@
+// tur.cnt — dilin ana hatları
+use std.io.print
+
+struct Nokta { x: Float, y: Float }
+
+impl Nokta {
+    fn uzaklik(self, diger: Nokta) -> Float {
+        let dx = self.x - diger.x
+        let dy = self.y - diger.y
+        (dx * dx + dy * dy).sqrt()
+    }
+}
+
+enum Sekil {
+    Daire(r: Float),
+    Dikdortgen(w: Float, h: Float),
+}
+
+fn alan(s: Sekil) -> Float {
+    match s {
+        Daire(r)         => 3.14159 * r * r,
+        Dikdortgen(w, h) => w * h,
+    }
+}
+
+fn main() {
+    let sekiller = [Daire(1.0), Dikdortgen(2.0, 3.0)]
+    let toplam = sekiller.iter().map(alan).sum()
+    print("Toplam alan: {toplam}")
+
+    let a = Nokta(x: 0.0, y: 0.0)
+    let b = Nokta(x: 3.0, y: 4.0)
+    print("Uzaklık: {a.uzaklik(b)}")
+}

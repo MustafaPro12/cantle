@@ -54,6 +54,7 @@ Kabul edilmiş bir ADR'nin metni sonradan değiştirilmez; düzeltme gerekiyorsa
 | [0004](0004-monorepo-ve-depo-yapisi.md) | Monorepo ve Depo Yapısı | Kabul edildi | 27 Aralık 2026 |
 | [0005](0005-ad-ve-kurumsal-kimlik.md) | Ad ve Kurumsal Kimlik: "Cantle" | Kabul edildi (marka araştırması koşuluyla) | 27 Aralık 2026 |
 | [0006](0006-ilk-kilometre-tasi-0-1.md) | İlk Kilometre Taşı — Cantle 0.1 "Kıvılcım" | Kabul edildi | 27 Aralık 2026 |
+| [0007](0007-acik-sorular-ve-kararlar.md) | Açık Sorular ve Kararlar — Planın 25. Bölümünün Kapatılması | Kabul edildi | 27 Aralık 2026 |
 
 ## İlgili belgeler
 

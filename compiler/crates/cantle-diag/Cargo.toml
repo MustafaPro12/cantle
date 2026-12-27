@@ -1,0 +1,8 @@
+[package]
+name = "cantle-diag"
+description = "Cantle derleyicisi için tanı (hata/uyarı) altyapısı: konum, biçimlendirme, JSON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
