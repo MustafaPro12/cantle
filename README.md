@@ -161,7 +161,7 @@ Status: 208 Rust tests pass, 92 Cantle test blocks pass across the standard pack
 - **Paint effects.** Linear, radial and conic gradients; layered shadows; backdrop blur and frosted glass; group opacity; rounded clipping; transforms (translate, scale, rotate) with hit-testing that follows the matrix; anti-aliased vector paths with fills, strokes and dashes; images.
 - **Motion.** Easing curves including cubic-bezier, spring, bounce and elastic; automatic style transitions; keyframes; staggered lists; a `tick(dt)` clock with reduced-motion support.
 - **Performance.** Damage tracking with a persistent tiled surface, so a hover only re-rasterizes the tiles it touches; a paint cache for unchanged subtrees; a text layout cache; virtualized lists where 100,000 rows cost 38 nodes and about 0.02 ms per scroll step.
-- **Components.** Over 35 themed, keyboard-accessible widgets: buttons, inputs, selects, tables, tabs, dialogs, sheets, menus, toasts, charts primitives (sparkline, circular progress), rating, stepper, color picker, date picker, command palette, tree view, virtual list, data table and more. Themes are generated from design tokens, including `Theme::from_seed(color)` for harmonious light and dark palettes.
+- **Components.** 47 themed, keyboard-accessible widgets: buttons, inputs, selects, tables, tabs, dialogs, sheets, menus, toasts, charts primitives (sparkline, circular progress), rating, stepper, color picker, date picker, command palette, tree view, virtual list, data table and more. Themes are generated from design tokens, including `Theme::from_seed(color)` for harmonious light and dark palettes.
 
 ```sh
 cd ui
