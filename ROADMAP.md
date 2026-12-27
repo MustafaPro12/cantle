@@ -1,13 +1,13 @@
-# Cantle Yol Haritası
+# Cantle Roadmap
 
-Ayrıntılı plan, efor tahminleri ve çıkış kriterleri için [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md) belgesine bakın.
+For the detailed plan, effort estimates and exit criteria, see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md) (Türkçe: [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md)).
 
-| Faz | Sürüm | Ana çıktı |
+| Phase | Version | Main output |
 |---|---|---|
-| 0. Temel | — | Dil referansı taslağı, gramer, RFC'ler, karar günlüğü |
-| 1. Kıvılcım | 0.1 | Dil çekirdeği, GC'siz bellek modeli, LLVM, C FFI, `cantle` CLI, dar standart kütüphane, ilk LSP |
-| 2. Araçlar | 0.2–0.3 | `region`, dinamik arayüzler, wasm, paket yöneticisi ve kayıt defteri alfa, tam LSP, hata ayıklayıcı, REPL, C++ köprüsü, async/aktörler |
-| 3. Yapay zeka | 0.4 | Tensörler, `grad`, `cantle-ml`, GPU (SPIR-V), Python köprüsü, ONNX/DLPack, WASM Component |
-| 4. Cantle UI | 0.5 | Masaüstü arayüz araç seti: 25 widget, sıcak yeniden yükleme, denetçi, erişilebilirlik |
-| 5. Oyun | 0.6 | ECS, 2D render, ses, varlık boru hattı, örnek oyun; Cantle UI web |
-| 6. Olgunluk | 0.7–1.0 | Mobil, JVM/.NET köprüleri, dil referansı 1.0, kararlılık, güvenlik denetimi |
+| 0. Foundation | — | Draft language reference, grammar, RFCs, decision log |
+| 1. Spark | 0.1 | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP |
+| 2. Tooling | 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry alpha, full LSP, debugger, REPL, C++ bridge, async/actors |
+| 3. AI | 0.4 | Tensors, `grad`, `cantle-ml`, GPU (SPIR-V), Python bridge, ONNX/DLPack, WASM Component |
+| 4. Cantle UI | 0.5 | Desktop UI toolkit: 25 widgets, hot reload, inspector, accessibility |
+| 5. Games | 0.6 | ECS, 2D rendering, audio, asset pipeline, sample game; Cantle UI for web |
+| 6. Maturity | 0.7–1.0 | Mobile, JVM/.NET bridges, 1.0 language reference, stability, security audit |

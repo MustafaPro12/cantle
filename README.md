@@ -2,28 +2,30 @@
 
 # Cantle
 
-**Çöp toplayıcısı olmayan, yapay zeka, web, arayüz, oyun ve yerel uygulama için tek dil.**
+**The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · Tasarım aşamasında (0.1 öncesi)
+Cantle Programming Language · Design documents complete, first compiler skeleton working (pre-0.1)
 
 </div>
 
 ---
 
-Cantle; Rust'ın GC'siz bellek güvenliğini ve ham hızını, C++'ın donanıma yakın performansını, Python'ın okunabilirliğini ve JavaScript'in web'deki kolaylığını tek bir dilde birleştirmeyi hedefleyen yeni bir programlama dilidir. Yanında sıfırdan yazılacak **Cantle UI** arayüz araç seti, gömülü tensörler ve otomatik türev gibi yapay zeka desteği ve diğer dillerin kütüphanelerini tek bir paket deneyimiyle kullanmayı sağlayan **Cantle Bridge** gelir.
+Cantle is a new programming language that aims to combine Rust's GC-free memory safety and raw speed, C++'s closeness to the hardware, Python's readability and JavaScript's ease on the web in a single language. It comes with **Cantle UI**, a user-interface toolkit written from scratch, with embedded tensors and automatic differentiation for AI, and with **Cantle Bridge**, which lets you use other languages' libraries through one package experience.
 
-> **Durum:** Tasarım belgeleri tamamlandı ve ilk derleyici iskeleti çalışıyor: `cantle` komut satırı aracı Cantle kaynak kodunu sözlük çözümleyip ayrıştırabiliyor (`cantle check dosya.cnt`). Anlam çözümleme, tür ve ödünç denetimi ile kod üretimi henüz yoktur; ilk hedef aşağıdaki yol haritasındaki **0.1 "Kıvılcım"** sürümüdür.
+> **Status:** The design documents are complete and the first compiler skeleton works: the `cantle` command-line tool can lex and parse Cantle source code (`cantle check file.cnt`, `cantle parse`, `cantle lex`). There is no type checker, borrow checker, interpreter or code generator yet; the first target is **0.1 "Spark"** in the roadmap below.
 
-## Neden Cantle?
+## Why Cantle?
 
-- **GC yoktur.** Duraklama, GC iş parçacığı, yığın taraması, yazma bariyeri yoktur. Bellek değer semantiği, sahiplik ve deterministik yıkımla yönetilir.
-- **Ömür (lifetime) yazmadan güvenlik.** `let` / `inout` / `sink` parametre modları ve derleyicinin çıkardığı ömürler günlük kodun çoğunu ömür yazmadan güvenli kılar.
-- **Yapay zeka için birinci sınıf.** Tensörler, biçim (shape) kontrolü, `grad` efektiyle otomatik türev, GPU çekirdekleri, SIMD ve önbellek dostu veri düzeni.
-- **Tek dille her yüzey.** Web sayfası, Windows/macOS/Linux yerel uygulaması, 2D/3D oyun, terminal aracı ve Cantle UI ile arayüz.
-- **Diğer dillerin kütüphaneleri.** `cantle add` ile C/C++, Python, JavaScript/TypeScript, Rust, JVM, .NET ve WASM kaynaklı paketler tek bir tipli API arkasında kullanılır.
-- **Araçlar dille doğar.** `cantle new`, `build`, `run`, `test`, `bench`, `fmt`, `lsp`, `dbg`, `publish` ilk günden standarttır.
+- **No garbage collector.** No pauses, no GC thread, no heap scanning, no write barriers. Memory is managed through value semantics, ownership and deterministic destruction.
+- **Safety without writing lifetimes.** `let` / `inout` / `sink` parameter modes and compiler-inferred lifetimes make everyday code safe without lifetime annotations.
+- **First-class for AI.** Tensors, shape checking, automatic differentiation via the `grad` effect, GPU kernels, SIMD and cache-friendly data layout.
+- **One language for every surface.** Web pages, native Windows/macOS/Linux apps, 2D/3D games, terminal tools and user interfaces with Cantle UI.
+- **Other languages' libraries.** Packages from C/C++, Python, JavaScript/TypeScript, Rust, JVM, .NET and WASM are used behind one typed API via `cantle add`.
+- **Tools born with the language.** `cantle new`, `build`, `run`, `test`, `bench`, `fmt`, `lsp`, `dbg`, `publish` are standard from day one.
 
-## Cantle 60 saniyede
+## Cantle in 60 seconds
+
+Cantle identifiers are Unicode. The samples below are copied verbatim from `examples/` and keep their Turkish identifiers.
 
 ```cnt
 // merhaba.cnt
@@ -36,7 +38,7 @@ fn main() {
 ```
 
 ```cnt
-// tur.cnt — dilin ana hatları
+// tur.cnt — the language at a glance
 use std.io.print
 
 struct Nokta { x: Float, y: Float }
@@ -72,65 +74,66 @@ fn main() {
 }
 ```
 
-Parametre modları: kopya yok, sürpriz yok.
+Parameter modes: no copies, no surprises.
 
 ```cnt
 struct Tampon { veri: List<u8> }
 
-fn uzunluk(b: Tampon) -> Int { b.veri.len() }            // ödünç: kopya yok
-fn ekle(inout b: Tampon, bayt: u8) { b.veri.push(bayt) } // değiştirir
-fn tuket(sink b: Tampon) -> List<u8> { b.veri }          // sahipliği alır
+fn uzunluk(b: Tampon) -> Int { b.veri.len() }            // borrow: no copy
+fn ekle(inout b: Tampon, bayt: u8) { b.veri.push(bayt) } // mutates
+fn tuket(sink b: Tampon) -> List<u8> { b.veri }          // takes ownership
 
 fn main() {
     var b = Tampon(veri: [])
     ekle(&b, 1)
     let n = uzunluk(b)
-    let veri = tuket(b)        // b artık kullanılamaz
+    let veri = tuket(b)        // b can no longer be used
     print("{n} bayt, {veri.len()} öğe")
 }
 ```
 
-## Yol haritası
+## Roadmap
 
-| Sürüm | Hedef | Durum |
+| Version | Target | Status |
 |---|---|---|
-| 0.1 "Kıvılcım" | Dil çekirdeği, GC'siz bellek modeli, LLVM, C FFI, `cantle` CLI, dar standart kütüphane, ilk LSP | Devam ediyor — sözlük çözümleyici ve ayrıştırıcı hazır |
-| 0.2–0.3 | `region`, dinamik arayüzler, wasm, paket yöneticisi ve kayıt defteri alfa, tam LSP, hata ayıklayıcı, REPL, C++ köprüsü, async/aktörler | Planlandı |
-| 0.4 | Tensörler, `grad`, `cantle-ml`, GPU, Python köprüsü, WASM Component | Planlandı |
-| 0.5 | **Cantle UI** masaüstü sürümü | Planlandı |
-| 0.6 | Oyun motoru desteği, Cantle UI web | Planlandı |
-| 0.7–1.0 | Mobil, JVM/.NET köprüleri, kararlılık, 1.0 | Planlandı |
+| 0.1 "Spark" | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP | In progress — lexer and parser ready |
+| 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry alpha, full LSP, debugger, REPL, C++ bridge, async/actors | Planned |
+| 0.4 | Tensors, `grad`, `cantle-ml`, GPU, Python bridge, WASM Component | Planned |
+| 0.5 | **Cantle UI** desktop release | Planned |
+| 0.6 | Game engine support, Cantle UI for web | Planned |
+| 0.7–1.0 | Mobile, JVM/.NET bridges, stability, 1.0 | Planned |
 
-Tam plan için: [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md)
+For the full plan see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md). For what makes Cantle original, see [Distinctive Features](docs/design/Distinctive-Features.md).
 
-## Katkı
+## Compiler (first skeleton)
 
-Proje tasarım aşamasında olduğu için şu an en değerli katkı fikir, eleştiri ve dil tasarımı tartışmalarıdır. Katkı kuralları, lisans ve yönetişim için [CONTRIBUTING.md](CONTRIBUTING.md) ve [GOVERNANCE.md](GOVERNANCE.md) dosyalarına bakabilirsin.
-
-## Lisans
-
-Kod, `MIT OR Apache-2.0` çift lisansı altındadır. Ayrıntılar için [LICENSE-MIT](LICENSE-MIT) ve [LICENSE-APACHE](LICENSE-APACHE) dosyalarına bakın. Dokümanlar `CC BY 4.0` lisanslıdır. Marka kullanımı [TRADEMARK.md](TRADEMARK.md) ile düzenlenir.
-
-## Derleyici (ilk iskelet)
-
-`compiler/` altında Rust ile yazılmış dört sandıklı bir çalışma alanı var: `cantle-diag` (tanılar), `cantle-lexer` (sözlük çözümleyici), `cantle-parser` (ayrıştırıcı) ve `cantle-cli` (`cantle` komutu).
+Under `compiler/` there is a Rust workspace with four crates: `cantle-diag` (diagnostics), `cantle-lexer` (lexer), `cantle-parser` (parser) and `cantle-cli` (the `cantle` command).
 
 ```sh
 cd compiler
 cargo build --release
 ./target/release/cantle check ../examples/tur.cnt
 ./target/release/cantle parse --json ../examples/merhaba.cnt
+./target/release/cantle lex ../examples/merhaba.cnt
 ```
 
-Durum: 86 test geçiyor, dil referansındaki 106 kod bloğunun tamamı tanısız ayrıştırılıyor, 3.120 değiştirilmiş girdiyle fuzz testinde panik yok. Anlam çözümleme, tür denetimi, ödünç denetimi ve kod üretimi henüz yok; ayrıntılar için [compiler/README.md](compiler/README.md) ve [compiler/CONFORMANCE.md](compiler/CONFORMANCE.md).
+Status: 86 tests pass, all 106 code blocks in the language reference parse without diagnostics, and fuzzing with 3,120 mutated inputs produced no panic. Semantic analysis, type checking, borrow checking and code generation do not exist yet; see [compiler/README.md](compiler/README.md) and [compiler/CONFORMANCE.md](compiler/CONFORMANCE.md) for details.
 
-## Dokümantasyon
+## Documentation
 
-- [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md) — vizyon, tasarım, mimari, yol haritası ve riskler
-- [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md) — sözlüksel yapı, EBNF dilbilgisi, tür sistemi, bellek modeli ve tüm dil kuralları
-- [EBNF dilbilgisi](docs/reference/grammar.ebnf) — makine okunabilir dilbilgisi
-- [Açık soruların kararları](docs/reference/Acik-Sorular-Kararlari.md) — S-01…S-42 sorularının kapatılması
-- [RFC'ler](rfcs/) — dil değişiklik önerileri ([şablon](rfcs/0000-template.md)); 0001–0007 kabul edildi
-- [Mimari Karar Kayıtları](decisions/README.md) — alınan kararlar ve gerekçeleri (0001–0007)
+- [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md) — vision, design, architecture, roadmap and risks
+- [Cantle Language Reference (draft)](docs/reference/Cantle-Language-Reference.md) — lexical structure, EBNF grammar, type system, memory model and every language rule
+- [EBNF grammar](docs/reference/grammar.en.ebnf) — machine-readable grammar
+- [Distinctive Features](docs/design/Distinctive-Features.md) — what Cantle does that other languages cannot, what is new and what it costs
+- [Decisions on the open questions](docs/reference/Open-Questions-Decisions.md) — how questions S-01…S-42 were closed
+- [RFCs](docs/rfcs-en/) — language change proposals; 0001–0007 accepted
+- [Architecture Decision Records](docs/decisions-en/) — decisions taken and their rationale (0001–0007)
+- Türkçe: [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md), [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md), [EBNF dilbilgisi](docs/reference/grammar.ebnf), [Açık soruların kararları](docs/reference/Acik-Sorular-Kararlari.md), [RFC'ler](rfcs/), [Mimari Karar Kayıtları](decisions/README.md)
 
-## Katkı
+## Contributing
+
+The project is in its design phase, so the most valuable contributions right now are ideas, criticism and language-design discussions. For contribution rules, licensing and governance see [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).
+
+## License
+
+Code is dual-licensed under `MIT OR Apache-2.0`. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details. Documentation is licensed under `CC BY 4.0`. Brand usage is governed by [TRADEMARK.md](TRADEMARK.md).
