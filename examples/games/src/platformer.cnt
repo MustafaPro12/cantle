@@ -1,0 +1,522 @@
+// Platformer — single-screen platforming over two hand-made levels.
+//
+// Shows tile maps built from art, compiled map drawing, tile collision, a
+// physics body, coyote time, jump buffering, patrolling enemies, coins and a
+// goal. Collect the coins, avoid the spikes and the enemies, reach the star.
+use game.*
+use std.io.println
+
+const PLAT_W: Int = 80
+const PLAT_H: Int = 24
+const PLAT_VIEW_Y: Int = 2
+const PLAT_STEP: Int = 33
+const PLAT_BG: Int = 0x0b0f1a
+const PLAT_GRAVITY: Float = 30.0
+const PLAT_JUMP: Float = 15.0
+const PLAT_SPEED: Float = 6.5
+const PLAT_ACCEL: Float = 70.0
+const PLAT_LEVELS: Int = 2
+const PLAT_HINT: String = "ARROWS OR A/D MOVE   SPACE OR W JUMP   P PAUSE   R RESTART   Q QUIT"
+
+// Level art: 80 columns by 18 rows. `#` wall, `=` platform, `^` spikes,
+// `o` coin, `G` goal, `P` player start, `E` enemy start, space is empty.
+// The first row starts right after the opening quote so row 0 of the map is
+// the first row of the literal.
+const PLAT_ART1: String = "                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                  o o o          o o o                          
+                                 =======        ======                          
+                                                                                
+        o o o    o o o            o o o          o o o          o o o           
+       ======   =======          =======        ======         =======          
+                            oo             ##                                   
+  P            E    ##        ^     E      ##     E        ^^         E      G  
+###########################   #########################   ######################"
+
+const PLAT_ART2: String = "                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                              o o                               
+                 o o        oo               =====           o o                
+         o o    =====      ====     o o ####          o o   =====     o o o     
+        =====         ####         =====####         =====           ========   
+                      ####              ####              ####                  
+  P        E     oo   ####^          E  #### ^^        E  ####       ^   E    G 
+##############   #############   ###############   ###############   ###########"
+
+/// A patrolling enemy.
+pub struct PlatEnemy {
+    pub x: Float,
+    pub y: Float,
+    pub vx: Float,
+    pub vy: Float,
+    pub alive: Bool,
+    pub home_x: Float,
+    pub home_y: Float,
+}
+
+/// The whole game state.
+pub struct PlatState {
+    pub level: Int,
+    pub map: TileMap,
+    pub ops: List<TextOp>,
+    pub body: Body,
+    pub on_floor: Bool,
+    pub coyote: Float,
+    pub jump_buf: Float,
+    pub facing: Int,
+    pub enemies: List<PlatEnemy>,
+    pub score: Int,
+    pub coins: Int,
+    pub total_coins: Int,
+    pub lives: Int,
+    pub spawn_x: Float,
+    pub spawn_y: Float,
+    pub time_ms: Int,
+    pub erase: List<Int>,
+    pub banner: String,
+    pub banner_ms: Int,
+    pub won: Bool,
+    pub over: Bool,
+    pub paused: Bool,
+    pub acc_ms: Int,
+    pub particles: Particles,
+    /// Key mask of the previous browser frame, for press/release edges.
+    pub keys_prev: Int,
+}
+
+/// The tile set shared by every level.
+fn plat_tileset() -> TileSet {
+    var ts = TileSet::new()
+    ts.define("#", "█", Color::rgb(126, 146, 196), Color::rgb(28, 34, 52), "solid,wall")
+    ts.define("=", "▄", Color::rgb(110, 220, 200), Color::rgb(20, 40, 46), "solid,platform")
+    ts.define("^", "▲", Color::rgb(255, 110, 110), Color::rgb(52, 20, 28), "hazard")
+    ts.define("o", "●", Color::rgb(255, 214, 92), Color::rgb(50, 42, 18), "coin")
+    ts.define("G", "★", Color::rgb(150, 255, 180), Color::rgb(18, 50, 32), "goal")
+    return ts
+}
+
+/// The art of level `level` (0-based).
+fn plat_art(level: Int) -> String {
+    if level == 1 { return PLAT_ART2 }
+    return PLAT_ART1
+}
+
+/// Loads level `level` into the state and resets the player and the enemies.
+fn plat_load_level(inout s: PlatState, level: Int) {
+    let art = plat_art(level)
+    s.level = level
+    s.map = TileMap::from_art(art, 1.0, plat_tileset())
+    s.ops = compile_map(s.map)
+    var enemies: List<PlatEnemy> = List::new()
+    var total = 0
+    let lines = sprite_rows(art)
+    var y = 0
+    for line in lines {
+        let chars = line.chars()
+        var x = 0
+        while x < chars.len() {
+            let ch = "{chars[x]}"
+            if ch == "P" {
+                s.spawn_x = x.to_float() + 0.15
+                s.spawn_y = y.to_float() + 0.2
+            } else if ch == "E" {
+                enemies.push(PlatEnemy {
+                    x: x.to_float() + 0.15,
+                    y: y.to_float() + 0.2,
+                    vx: 2.2,
+                    vy: 0.0,
+                    alive: true,
+                    home_x: x.to_float() + 0.15,
+                    home_y: y.to_float() + 0.2,
+                })
+            } else if ch == "o" {
+                total = total + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    s.enemies = enemies
+    s.total_coins = total
+    s.coins = 0
+    s.erase = List::new()
+    s.body = Body::new(s.spawn_x, s.spawn_y, 0.7, 0.8)
+    s.body.gravity = PLAT_GRAVITY
+    s.body.max_speed = 18.0
+    s.on_floor = false
+    s.coyote = 0.0
+    s.jump_buf = 0.0
+}
+
+/// A fresh game on level 0.
+pub fn plat_new(seed: Int) -> PlatState {
+    var s = PlatState {
+        keys_prev: 0,
+        level: 0,
+        map: TileMap::new(PLAT_W, 18, 1.0, plat_tileset()),
+        ops: List::new(),
+        body: Body::new(1.0, 1.0, 0.7, 0.8),
+        on_floor: false,
+        coyote: 0.0,
+        jump_buf: 0.0,
+        facing: 1,
+        enemies: List::new(),
+        score: 0,
+        coins: 0,
+        total_coins: 0,
+        lives: 3,
+        spawn_x: 1.0,
+        spawn_y: 1.0,
+        time_ms: 0,
+        erase: List::new(),
+        banner: "",
+        banner_ms: 0,
+        won: false,
+        over: false,
+        paused: false,
+        acc_ms: 0,
+        particles: Particles::new(seed + 3),
+    }
+    plat_load_level(s, 0)
+    s.banner = "REACH THE STAR"
+    s.banner_ms = 2000
+    return s
+}
+
+/// Puts the player back at the start and revives every enemy.
+fn plat_respawn(inout s: PlatState) {
+    s.body.x = s.spawn_x
+    s.body.y = s.spawn_y
+    s.body.vx = 0.0
+    s.body.vy = 0.0
+    s.on_floor = false
+    s.coyote = 0.0
+    s.jump_buf = 0.0
+    var i = 0
+    while i < s.enemies.len() {
+        var e = s.enemies[i]
+        e.x = e.home_x
+        e.y = e.home_y
+        e.vx = if i % 2 == 0 { 2.2 } else { -2.2 }
+        e.vy = 0.0
+        e.alive = true
+        s.enemies[i] = e
+        i = i + 1
+    }
+}
+
+/// Starts a brand new run from level 0.
+pub fn plat_restart(inout s: PlatState) {
+    s.score = 0
+    s.lives = 3
+    s.time_ms = 0
+    s.won = false
+    s.over = false
+    s.paused = false
+    s.particles.clear()
+    plat_load_level(s, 0)
+    s.banner = "REACH THE STAR"
+    s.banner_ms = 2000
+}
+
+/// The player lost a life.
+fn plat_hurt(inout s: PlatState) {
+    s.lives = s.lives - 1
+    s.particles.burst(s.body.x + 0.35, s.body.y + 0.4, 14, 9.0, 0.5, Color::rgb(255, 120, 120))
+    if s.lives <= 0 {
+        s.over = true
+        s.banner = "GAME OVER"
+        return
+    }
+    plat_respawn(s)
+    s.banner = "OUCH! {s.lives} LIVES LEFT"
+    s.banner_ms = 1400
+}
+
+/// Moves one enemy: gravity, tile collision, turning at walls and ledges.
+fn plat_enemy_step(inout s: PlatState, i: Int, dtf: Float) {
+    var e = s.enemies[i]
+    if !e.alive { return }
+    var b = Body::new(e.x, e.y, 0.7, 0.8)
+    e.vy = min_f(e.vy + PLAT_GRAVITY * dtf, 16.0)
+    let r = move_with_tiles(b, s.map, e.vx * dtf, e.vy * dtf)
+    if r.hit_x { e.vx = -e.vx }
+    if r.on_floor { e.vy = 0.0 }
+    if r.hit_ceiling { e.vy = 0.0 }
+    // Turn around at a ledge so enemies never walk off a platform.
+    if r.on_floor {
+        let front = if e.vx > 0.0 { b.x + b.w + 0.05 } else { b.x - 0.05 }
+        if s.map.is_open(s.map.col_of(front), s.map.row_of(b.y + b.h + 0.05)) {
+            e.vx = -e.vx
+        }
+    }
+    e.x = b.x
+    e.y = b.y
+    s.enemies[i] = e
+}
+
+/// Checks the cells the player overlaps: coins, spikes and the goal.
+fn plat_touch_cells(inout s: PlatState) {
+    let b = s.body
+    let cx0 = s.map.col_of(b.x + 0.05)
+    let cx1 = s.map.col_of(b.x + b.w - 0.05)
+    let cy0 = s.map.row_of(b.y + 0.05)
+    let cy1 = s.map.row_of(b.y + b.h - 0.05)
+    var cy = cy0
+    while cy <= cy1 {
+        var cx = cx0
+        while cx <= cx1 {
+            let tag = s.map.tag_at(cx, cy)
+            if tag.contains("coin") {
+                s.map.clear_cell(cx, cy)
+                s.erase.push(cy * PLAT_W + cx)
+                s.coins = s.coins + 1
+                s.score = s.score + 10
+                s.particles.burst(cx.to_float() + 0.5, cy.to_float() + 0.5, 6, 5.0, 0.3, Color::rgb(255, 220, 110))
+            } else if tag.contains("goal") {
+                plat_clear_level(s)
+                return
+            } else if tag.contains("hazard") {
+                plat_hurt(s)
+                return
+            }
+            cx = cx + 1
+        }
+        cy = cy + 1
+    }
+}
+
+/// The player reached the goal of the current level.
+fn plat_clear_level(inout s: PlatState) {
+    s.score = s.score + 100 + s.coins * 5
+    s.particles.burst(s.body.x + 0.35, s.body.y + 0.4, 26, 12.0, 0.7, Color::rgb(150, 255, 180))
+    if s.level + 1 >= PLAT_LEVELS {
+        s.won = true
+        s.banner = "ALL LEVELS CLEARED"
+        return
+    }
+    plat_load_level(s, s.level + 1)
+    s.banner = "LEVEL {s.level + 1} - GO!"
+    s.banner_ms = 1600
+}
+
+/// Checks the player against the enemies: stomp from above, hurt otherwise.
+fn plat_touch_enemies(inout s: PlatState) {
+    let pr = s.body.rect()
+    var i = 0
+    while i < s.enemies.len() {
+        var e = s.enemies[i]
+        if e.alive {
+            let er = Rect::new(e.x, e.y, 0.7, 0.8)
+            if pr.overlaps(er) {
+                if s.body.vy > 1.0 && s.body.y + s.body.h - 0.45 <= e.y + 0.2 {
+                    e.alive = false
+                    s.enemies[i] = e
+                    s.body.vy = -9.0
+                    s.score = s.score + 25
+                    s.particles.burst(e.x + 0.35, e.y + 0.4, 12, 8.0, 0.4, Color::rgb(255, 120, 200))
+                } else {
+                    plat_hurt(s)
+                    return
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// One logic step.
+pub fn plat_step(inout s: PlatState, input: Input, dt: Int) -> Bool {
+    if input.is_pressed(KEY_Q) || input.is_pressed(KEY_ESCAPE) { return false }
+    if dt > 0 {
+        s.particles.update(dt.to_float() / 1000.0)
+        if s.banner_ms > 0 { s.banner_ms = s.banner_ms - dt }
+    }
+    if s.over || s.won {
+        if input.is_pressed(KEY_R) || input.is_pressed(KEY_ENTER) { plat_restart(s) }
+        return true
+    }
+    if input.is_pressed(KEY_P) { s.paused = !s.paused }
+    if s.paused || dt <= 0 { return true }
+    s.time_ms = s.time_ms + dt
+    let dtf = dt.to_float() / 1000.0
+    // Horizontal speed with acceleration toward the wanted direction.
+    let dir = input.axis_x().to_float()
+    if dir != 0.0 {
+        s.facing = if dir > 0.0 { 1 } else { -1 }
+        s.body.vx = move_toward(s.body.vx, dir * PLAT_SPEED, PLAT_ACCEL * dtf)
+    } else {
+        s.body.vx = move_toward(s.body.vx, 0.0, PLAT_ACCEL * dtf)
+    }
+    // Coyote time: a short grace period after leaving the ground.
+    if s.on_floor { s.coyote = 0.1 } else if s.coyote > 0.0 { s.coyote = s.coyote - dtf }
+    // Jump buffering: a jump pressed just before landing still happens.
+    if input.is_pressed(KEY_SPACE) || input.is_pressed(KEY_UP) || input.is_pressed(KEY_W) {
+        s.jump_buf = 0.12
+    } else if s.jump_buf > 0.0 {
+        s.jump_buf = s.jump_buf - dtf
+    }
+    if s.jump_buf > 0.0 && s.coyote > 0.0 {
+        s.body.vy = -PLAT_JUMP
+        s.jump_buf = 0.0
+        s.coyote = 0.0
+        s.on_floor = false
+        s.particles.burst(s.body.x + 0.35, s.body.y + 0.8, 5, 4.0, 0.25, Color::rgb(150, 200, 255))
+    }
+    // Releasing the jump early gives a lower jump.
+    let hold = input.is_down(KEY_SPACE) || input.is_down(KEY_UP) || input.is_down(KEY_W)
+    if !hold && s.body.vy < -4.5 { s.body.vy = -4.5 }
+    s.body.vy = min_f(s.body.vy + PLAT_GRAVITY * dtf, 18.0)
+    let r = move_with_tiles(s.body, s.map, s.body.vx * dtf, s.body.vy * dtf)
+    if r.hit_x { s.body.vx = 0.0 }
+    if r.hit_y && r.hit_ceiling { s.body.vy = 0.0 }
+    if r.on_floor {
+        s.body.vy = 0.0
+        s.on_floor = true
+    } else {
+        s.on_floor = body_on_floor(s.body, s.map)
+    }
+    // Fell out of the level: lose a life.
+    if s.body.y > 18.5 {
+        plat_hurt(s)
+        return true
+    }
+    plat_touch_cells(s)
+    if s.over || s.won { return true }
+    var i = 0
+    while i < s.enemies.len() {
+        plat_enemy_step(s, i, dtf)
+        i = i + 1
+    }
+    plat_touch_enemies(s)
+    return true
+}
+
+/// Draws the static layer: the tile map of the current level.
+pub fn plat_backdrop(s: PlatState, inout c: Canvas) {
+    draw_ops(c, s.ops, 0, -PLAT_VIEW_Y, PLAT_W, PLAT_H, Color::hex(PLAT_BG))
+}
+
+/// Paints the static hint line into the layer before it is frozen.
+fn plat_paint_static(inout c: Canvas) {
+    c.text(2, 21, PLAT_HINT, Color::rgb(92, 104, 140))
+}
+
+/// Draws the whole frame.
+pub fn plat_draw(s: inout PlatState, inout c: Canvas) {
+    // Coins collected since the last frame are erased from the static layer.
+    if !c.is_web() && !s.erase.is_empty() {
+        var i = 0
+        while i < s.erase.len() {
+            let cell = s.erase[i]
+            c.layer_box(cell % PLAT_W, cell / PLAT_W + PLAT_VIEW_Y, 1, 1, c.bg, " ")
+            i = i + 1
+        }
+        s.erase = List::new()
+    }
+    // Enemies.
+    for e in s.enemies {
+        if e.alive {
+            c.box(e.x.round().to_int(), e.y.round().to_int() + PLAT_VIEW_Y, 1, 1, Color::rgb(235, 96, 160), "M")
+        }
+    }
+    // The player, blinking while a hit is being announced.
+    let blink = s.banner_ms > 1100 && (s.banner_ms / 90) % 2 == 0
+    if !blink || s.over {
+        let pc = if s.over { Color::rgb(150, 150, 160) } else { Color::rgb(110, 230, 255) }
+        c.box(s.body.x.round().to_int(), s.body.y.round().to_int() + PLAT_VIEW_Y, 1, 1, pc, "@")
+    }
+    s.particles.draw_at(c, 0.0, 2.0)
+    // HUD.
+    c.text(2, 0, "SCORE {s.score}", Color::rgb(235, 235, 250))
+    c.text(18, 0, "COINS {s.coins}/{s.total_coins}", Color::rgb(255, 214, 92))
+    c.text(34, 0, "LIVES {s.lives}", Color::rgb(255, 130, 130))
+    c.text(48, 0, "LEVEL {s.level + 1}/{PLAT_LEVELS}", Color::rgb(150, 220, 255))
+    c.text(64, 0, "TIME {(s.time_ms / 1000)}s", Color::rgb(180, 190, 210))
+    // The controls hint is part of the frozen layer on cell canvases.
+    if c.is_web() { c.text(2, 21, PLAT_HINT, Color::rgb(92, 104, 140)) }
+    if s.banner_ms > 0 && !s.banner.is_empty() {
+        c.text_centered(22, s.banner, Color::rgb(255, 232, 150))
+    }
+    if s.paused { c.text_centered(11, "PAUSED", Color::rgb(255, 220, 120)) }
+    if s.won {
+        c.text_centered(10, "ALL LEVELS CLEARED", Color::rgb(150, 255, 180))
+        c.text_centered(12, "SCORE {s.score}   TIME {(s.time_ms / 1000)}s", Color::rgb(235, 235, 250))
+        c.text_centered(14, "PRESS R TO PLAY AGAIN", Color::rgb(210, 210, 220))
+    } else if s.over {
+        c.text_centered(10, "GAME OVER", Color::rgb(255, 110, 110))
+        c.text_centered(12, "SCORE {s.score}", Color::rgb(235, 235, 250))
+        c.text_centered(14, "PRESS R TO PLAY AGAIN", Color::rgb(210, 210, 220))
+    }
+}
+
+/// Runs the game on the backend chosen by `opts`.
+pub fn plat_run(opts: Options) {
+    if print_help(opts, "Platformer - Cantle example game", "controls: left/right or A/D move, space or W jump, P pause, R restart, Q quit") { return }
+    let seed = seed_from(opts)
+    var s = plat_new(seed)
+    let kind = backend_kind_of(opts.backend)
+    var canvas = Canvas::for_backend(kind, PLAT_W, PLAT_H, Color::hex(PLAT_BG))
+    canvas.clear()
+    plat_backdrop(s, canvas)
+    plat_paint_static(canvas)
+    canvas.freeze()
+    let upd = |input: Input, dt: Int| plat_step(s, input, dt)
+    let ren = || {
+        canvas.clear()
+        plat_draw(s, canvas)
+        return canvas
+    }
+    let bk = run_game(opts, PLAT_W, PLAT_H, Color::hex(PLAT_BG), upd, ren)
+    report_summary(opts, bk, "game=platformer level={s.level + 1} score={s.score} coins={s.coins}/{s.total_coins} lives={s.lives} won={s.won} over={s.over} time_ms={s.time_ms}")
+}
+
+/// Web player: a fresh game state.
+pub fn plat_web_new(seed: Int) -> PlatState {
+    return plat_new(seed)
+}
+
+/// Web player: one browser frame.
+pub fn plat_web_frame(inout s: PlatState, keys: String, dt_ms: Int) {
+    // `keys_prev` carries the previous frame's mask so a held key is a press
+    // edge only once, exactly like the terminal backend.
+    var input = Input::with_prev(s.keys_prev, key_mask(keys))
+    s.keys_prev = input.held
+    s.acc_ms = s.acc_ms + dt_ms
+    if s.acc_ms < PLAT_STEP {
+        plat_step(s, input, 0)
+    } else {
+        var steps = 0
+        while s.acc_ms >= PLAT_STEP && steps < 4 {
+            s.acc_ms = s.acc_ms - PLAT_STEP
+            plat_step(s, input, PLAT_STEP)
+            input.clear_edges()
+            steps = steps + 1
+        }
+    }
+    var c = Canvas::web(PLAT_W, PLAT_H, Color::hex(PLAT_BG))
+    c.clear()
+    plat_backdrop(s, c)
+    c.freeze()
+    plat_draw(s, c)
+    std.io.print(c.encode())
+}
+
+fn main() { plat_run(Options::parse(std.env.args())) }

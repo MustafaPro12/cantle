@@ -1,0 +1,90 @@
+// Counter and temperature converter: a three-module Cantle web project.
+//
+// Build it and open the page:
+//
+//     cantle build --target web examples/web/counter
+//     open examples/web/counter/dist/index.html
+//
+// `main.cnt` draws the page and hands each card to its own module:
+// `counter.cnt` owns the counter, `temperature.cnt` owns the converter. The
+// modules are separate files in src/ and are bundled into the same HTML page.
+use std.dom.*
+use std.web.*
+use std.io.println
+use counter
+use temperature
+
+const STYLES: String = r###"
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f2ec; color: #1d2733; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.5; }
+main { max-width: 60rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #2f6f4f; margin: 0 0 0.75rem; }
+.brand::before { content: ""; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #2f6f4f; }
+h1 { font-size: 2.2rem; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 0.5rem; }
+.lead { color: #52606d; margin: 0 0 2rem; max-width: 46rem; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #eae5d9; border-radius: 0.25rem; padding: 0.1rem 0.3rem; }
+.cards { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+.card { background: #fff; border: 1px solid #e2dccf; border-radius: 0.9rem; padding: 1.5rem; box-shadow: 0 1px 2px rgba(29, 39, 51, 0.05); }
+.card h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+.card .sub { color: #6b7684; font-size: 0.9rem; margin: 0 0 1.25rem; }
+.value { font-size: 3.5rem; font-weight: 700; letter-spacing: -0.03em; margin: 0 0 1rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.value.negative { color: #b42318; }
+.row { display: flex; gap: 0.5rem; }
+.counter-row { margin-bottom: 1rem; }
+.btn { font: inherit; font-weight: 600; color: #fff; background: #2f6f4f; border: 0; border-radius: 0.55rem; padding: 0.6rem 1rem; cursor: pointer; flex: 1; }
+.btn:hover { background: #24583f; }
+.btn.ghost { color: #2f6f4f; background: #e7f0ea; }
+.btn.ghost:hover { background: #d5e5da; }
+.btn:focus-visible, input:focus-visible { outline: 3px solid #8fd3b0; outline-offset: 2px; }
+.note { color: #52606d; font-size: 0.85rem; margin: 0; }
+.formula { color: #8a94a3; font-size: 0.8rem; margin: 0.5rem 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.temp-grid { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 1rem; }
+.field { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+.field-label { font-size: 0.8rem; font-weight: 600; color: #52606d; text-transform: uppercase; letter-spacing: 0.04em; }
+.field-input { display: flex; align-items: center; gap: 0.4rem; background: #f8f6f1; border: 1px solid #ddd6c8; border-radius: 0.55rem; padding: 0 0.6rem; }
+.field-input:focus-within { border-color: #2f6f4f; }
+.field-input input { flex: 1; width: 100%; min-width: 0; font: inherit; font-size: 1.15rem; font-weight: 600; background: transparent; border: 0; padding: 0.55rem 0; color: inherit; outline: none; }
+.unit { color: #8a94a3; font-weight: 600; }
+footer { margin-top: 2.5rem; color: #8a94a3; font-size: 0.8rem; }
+footer code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#cantle-console { margin-top: 1.5rem; padding: 0.9rem 1rem; background: #101820; color: #d7e3ee; border-radius: 0.6rem; font: 0.82rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 3.2rem; }
+@media (max-width: 30rem) { .temp-grid { grid-template-columns: 1fr; } }
+"###
+
+fn add_styles(css: String) {
+    let head = query_selector("head")
+    let style = create_element("style")
+    set_text(style, css)
+    append_child(head, style)
+}
+
+fn main() {
+    add_styles(STYLES)
+    set_title("Counter & temperature converter - Cantle web")
+    set_html(query_selector("#app"), r###"<main>
+  <p class="brand">Cantle for the web</p>
+  <h1>Counter &amp; temperature converter</h1>
+  <p class="lead">Two small widgets built from three Cantle modules. Each one keeps its
+  state in <code>std.cell</code> handles and updates the page with the
+  <code>std.dom</code> API; no framework, no build step beyond one HTML file.</p>
+  <div class="cards">
+    <section class="card">
+      <h2>Counter</h2>
+      <p class="sub">src/counter.cnt</p>
+      <div id="counter-card"></div>
+    </section>
+    <section class="card">
+      <h2>Temperature converter</h2>
+      <p class="sub">src/temperature.cnt</p>
+      <div id="temperature-card"></div>
+    </section>
+  </div>
+  <footer>Built with <code>cantle build --target web examples/web/counter</code>. Modules: main.cnt, counter.cnt, temperature.cnt.</footer>
+  <pre id="cantle-console" aria-live="polite"></pre>
+</main>"###)
+
+    counter.mount(query_selector("#counter-card"))
+    temperature.mount(query_selector("#temperature-card"))
+    println("counter: main() finished; both widgets are live")
+}

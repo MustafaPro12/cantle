@@ -1,0 +1,159 @@
+use std.test.assert_eq
+use ml.*
+
+fn sample() -> String {
+    return "the cat sat on the mat. the cat ate the rat. the rat sat on the hat."
+}
+
+test "CharTokenizer keeps characters in order of first appearance" {
+    let tok = CharTokenizer::from_text("banana")
+    assert_eq(tok.vocab_size(), 3)
+    assert_eq(tok.chars, ["b", "a", "n"])
+    assert_eq(tok.id_of("a"), 1)
+    assert_eq(tok.id_of("z"), -1)
+    assert_eq(tok.char_at(2), "n")
+    let ids = tok.encode("banana")
+    assert_eq(ids, [0, 1, 2, 1, 2, 1])
+    assert_eq(tok.decode(ids), "banana")
+    assert_eq(tok.encode(""), [])
+    assert_eq(tok.decode([]), "")
+    // multi-byte characters are single tokens
+    let uni = CharTokenizer::from_text("şeker şükrü")
+    assert_eq(uni.vocab_size(), 6)
+    assert_eq(uni.decode(uni.encode("şükrü")), "şükrü")
+}
+
+test "CharTokenizer rejects unknown characters and bad ids" {
+    let tok = CharTokenizer::from_text("abc")
+    assert_eq(tok.id_of("x"), -1)
+    assert_eq(tok.encode("cab"), [2, 0, 1])
+}
+
+test "BigramModel starts uniform and learns pair statistics" {
+    let tok = CharTokenizer::from_text(sample())
+    var model = BigramModel::new(tok)
+    assert_eq(model.probs.shape(), [tok.vocab_size(), tok.vocab_size()])
+    // an untrained model is uniform: the loss is ln(vocab)
+    assert(std.math.abs(model.loss(sample()) - std.math.ln(tok.vocab_size().to_float())) < 1e-9, "untrained loss: {model.loss(sample())}")
+    model.train(sample())
+    assert(model.loss(sample()) < 1.2, "trained loss: {model.loss(sample())}")
+    // every row of probs sums to one
+    let row_sums = model.probs.sum(1)
+    assert(allclose(row_sums, ones([tok.vocab_size()])))
+    // the counts add up to the number of adjacent pairs
+    let text = sample()
+    assert_eq(model.counts.sum().item(), text.chars().len().to_float() - 1.0)
+    // after "t" the most likely next character is "h" (every "t" is followed by one)
+    let logits = model.logits(tok.id_of("t"))
+    assert_eq(logits.shape(), [tok.vocab_size()])
+    assert(allclose(logits, model.probs.get(tok.id_of("t")).log()))
+    assert_eq(logits.argmax(), tok.id_of("h"))
+    // after "th" it is "e"
+    assert_eq(model.logits(tok.id_of("h")).argmax(), tok.id_of("e"))
+}
+
+test "BigramModel with_smoothing returns a copy with a new smoothing" {
+    let tok = CharTokenizer::from_text(sample())
+    let model = BigramModel::new(tok).with_smoothing(1.0)
+    assert_eq(model.smoothing, 1.0)
+}
+
+test "BigramModel.generate is reproducible and respects the prompt" {
+    let tok = CharTokenizer::from_text(sample())
+    var model = BigramModel::new(tok)
+    model.train(sample())
+    let a = model.generate("th", 30, 0.0, 1)
+    let b = model.generate("th", 30, 0.0, 1)
+    assert_eq(a, b)
+    assert_eq(a.len(), 32)
+    assert(a.starts_with("th"), "prompt kept: {a}")
+    let c = model.generate("the", 30, 0.8, 7)
+    let d = model.generate("the", 30, 0.8, 7)
+    assert_eq(c, d)
+    assert(c.starts_with("the"), "prompt kept: {c}")
+    // greedy decoding repeats the single most likely continuation
+    let greedy = model.generate("the cat", 10, 0.0, 0)
+    assert_eq(greedy.len(), 17)
+    assert(greedy.starts_with("the cat"))
+    // every generated character comes from the vocabulary
+    for ch in c.chars() {
+        assert(tok.id_of(ch.to_string()) >= 0, "known character: {ch}")
+    }
+    assert_eq(model.generate("th", 0, 0.5, 1), "th")
+}
+
+test "MlpLM dataset turns a text into context windows" {
+    let tok = CharTokenizer::from_text(sample())
+    let lm = MlpLM::new(tok, 3, 16)
+    let v = tok.vocab_size()
+    assert_eq(lm.context, 3)
+    assert_eq(lm.hidden, 16)
+    // Linear(3*v, 16), ReLU, Linear(16, v)
+    assert_eq(count_parameters(lm.model), 3 * v * 16 + 16 + 16 * v + v)
+    let data = lm.dataset(sample())
+    let text = sample()
+    assert_eq(data.len(), text.chars().len() - 3)
+    assert_eq(data.inputs.shape(), [data.len(), 3 * v])
+    // every input row is a one-hot window: exactly three ones
+    let sums = data.inputs.sum(1)
+    assert(allclose(sums, full([data.len()], 3.0)))
+    // the first window is the first three characters and its target the fourth
+    let ids = tok.encode(sample())
+    let first = data.inputs.get(0)
+    assert_eq(first.get(ids[0]).item(), 1.0)
+    assert_eq(first.get(v + ids[1]).item(), 1.0)
+    assert_eq(first.get(2 * v + ids[2]).item(), 1.0)
+    assert_eq(data.targets[0], ids[3])
+    // logits of a window have one value per character
+    let logits = lm.logits([ids[0], ids[1], ids[2]])
+    assert_eq(logits.shape(), [v])
+}
+
+test "MlpLM trains, lowers the loss and records history" {
+    let tok = CharTokenizer::from_text(sample())
+    manual_seed(42)
+    var lm = MlpLM::new(tok, 3, 32)
+    let before = lm.loss(sample())
+    assert(std.math.abs(before - std.math.ln(tok.vocab_size().to_float())) < 0.2, "untrained loss is near ln(vocab): {before}")
+    let losses = lm.train(sample(), 40, 0.05, 16, 1)
+    assert_eq(losses.len(), 40)
+    assert_eq(lm.history.len(), 40)
+    assert(lm.history[0] == losses[0], "history records every epoch")
+    assert(lm.history[39] == losses[39], "history records every epoch")
+    let after = lm.loss(sample())
+    assert(after < before, "loss goes down: {before} -> {after}")
+    assert(losses[39] < losses[0], "epoch loss goes down: {losses[0]} -> {losses[39]}")
+    assert(after < 2.0, "the model learns the sample(): {after}")
+}
+
+test "MlpLM training is reproducible" {
+    let tok = CharTokenizer::from_text(sample())
+    manual_seed(7)
+    var a = MlpLM::new(tok, 2, 16)
+    let la = a.train(sample(), 5, 0.05, 16, 3)
+    manual_seed(7)
+    var b = MlpLM::new(tok, 2, 16)
+    let lb = b.train(sample(), 5, 0.05, 16, 3)
+    assert_eq(la, lb)
+    assert_eq(a.loss(sample()), b.loss(sample()))
+}
+
+test "MlpLM.generate keeps the prompt and the length" {
+    let tok = CharTokenizer::from_text(sample())
+    manual_seed(3)
+    var lm = MlpLM::new(tok, 4, 24)
+    lm.train(sample(), 30, 0.05, 16, 2)
+    let text = lm.generate("the", 25, 0.8, 11)
+    assert_eq(text.len(), 28)
+    assert(text.starts_with("the"), "prompt kept: {text}")
+    assert_eq(text, lm.generate("the", 25, 0.8, 11))
+    // a prompt shorter than the context is padded, not rejected
+    let short = lm.generate("t", 5, 0.0, 1)
+    assert_eq(short.len(), 6)
+    assert(short.starts_with("t"))
+    // greedy decoding is deterministic and in-vocabulary
+    for ch in text.chars() {
+        assert(tok.id_of(ch.to_string()) >= 0, "known character: {ch}")
+    }
+    assert_eq(lm.generate("the", 0, 0.5, 1), "the")
+}

@@ -5,6 +5,7 @@ members = [
     "crates/cantle-lexer",
     "crates/cantle-parser",
     "crates/cantle-interp",
+    "crates/cantle-typeck",
     "crates/cantle-codegen",
     "crates/cantle-cli",
 ]
@@ -19,6 +20,7 @@ cantle-diag = { path = "crates/cantle-diag" }
 cantle-lexer = { path = "crates/cantle-lexer" }
 cantle-parser = { path = "crates/cantle-parser" }
 cantle-interp = { path = "crates/cantle-interp" }
+cantle-typeck = { path = "crates/cantle-typeck" }
 cantle-codegen = { path = "crates/cantle-codegen" }
 unicode-ident = "1"
 

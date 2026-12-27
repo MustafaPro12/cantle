@@ -1,0 +1,25 @@
+[package]
+name = "cantle-games"
+description = "Browser player core for the Cantle 2D game examples: bundles the Cantle sources (random, game toolkit and six games) into one WebAssembly module that the static page in games/ drives."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cantle-parser = { path = "../../compiler/crates/cantle-parser" }
+cantle-interp = { path = "../../compiler/crates/cantle-interp" }
+
+# Release profile for both targets. The wasm build adds `panic = "abort"` and
+# `strip` through the environment (see games/README.md): a `cargo test --release`
+# harness needs unwinding, so they cannot live in this table.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
+members = ["."]

@@ -1,0 +1,50 @@
+// Character-level language modelling with the ml package.
+//
+// Two models read the same tiny text and learn to predict the next character:
+//   - BigramModel: counts adjacent pairs and turns them into a probability
+//     table (no gradients, instant to train).
+//   - MlpLM: a one-hidden-layer neural network over a fixed context window,
+//     trained with cross entropy and Adam on std.tensor / std.grad.
+// The package re-exports the tensor package, so `use ml.*` is enough.
+use ml.*
+use std.io.println
+
+fn corpus() -> String {
+    return "the quick brown fox jumps over the lazy dog. the dog sleeps on the mat. the cat sits on the mat. the fox sees the cat and runs. the dog sees the fox and runs after it. a cat sleeps, a dog runs, a fox jumps. the cat and the dog and the fox."
+}
+
+fn main() {
+    let text = corpus()
+    let tok = CharTokenizer::from_text(text)
+    println("text: {text.len()} characters, vocabulary of {tok.vocab_size()}: {tok.chars}")
+
+    // ---- bigram baseline -------------------------------------------------
+    var bigram = BigramModel::new(tok)
+    println("bigram before training: loss = {bigram.loss(text)} (ln(vocab) = {std.math.ln(tok.vocab_size().to_float())})")
+    bigram.train(text)
+    println("bigram after training:  loss = {bigram.loss(text)}")
+    let bigram_greedy = bigram.generate("the ", 60, 0.0, 1)
+    println("bigram sample (greedy): {bigram_greedy}")
+
+    // ---- neural language model --------------------------------------------
+    let context = 6
+    let hidden = 64
+    manual_seed(7)
+    var lm = MlpLM::new(tok, context, hidden)
+    println("MlpLM: context {context}, hidden {hidden}, {count_parameters(lm.model)} parameters")
+    println("neural before training: loss = {lm.loss(text)}")
+    let epochs = 60
+    let losses = lm.train(text, epochs, 0.05, 16, 1)
+    for epoch in 0..<epochs {
+        if epoch % 15 == 14 {
+            println("  epoch {epoch + 1}: loss = {losses[epoch]}")
+        }
+    }
+    println("neural after training:  loss = {lm.loss(text)}")
+    let neural_greedy = lm.generate("the ", 60, 0.0, 1)
+    let neural_warm = lm.generate("the ", 60, 0.6, 2)
+    let bigram_warm = bigram.generate("the ", 60, 0.6, 2)
+    println("neural sample (greedy):    {neural_greedy}")
+    println("neural sample (temp 0.6):  {neural_warm}")
+    println("bigram sample (temp 0.6):  {bigram_warm}")
+}

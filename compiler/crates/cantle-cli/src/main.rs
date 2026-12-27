@@ -12,12 +12,14 @@ mod project;
 mod repl;
 mod sha256;
 mod toml;
+mod ui;
+mod web;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cantle_diag::{json_string, Diagnostic, LineIndex, Renderer};
+use cantle_diag::{json_string, sort_diagnostics, Diagnostic, LineIndex, Renderer};
 use cantle_interp::{show, show_nested, Interpreter, LoadFailure, ModuleEnv, ModuleHost, RunError, Value};
 use cantle_lexer::lex;
 use cantle_parser::{parse, parse_fragment};
@@ -113,14 +115,24 @@ COMMANDS
         eval \"<source>\"               Evaluate a source fragment or module and print the last value
         test [file.cnt|dir]           Run `test \"name\" {{ ... }}` blocks (default: tests/ or the package entry)
         repl                          Start the interactive REPL
+    Interfaces
+        ui run [file|dir]             Show a `std.ui` program in a native window, or render it
+                                      --screenshot out.png   render headlessly (no display needed)
+                                      --theme light|dark     override the theme
+                                      --size WxH             override the logical size
+                                      --app                  open the window too
+        ui render [file|dir] -o out.png   Headless render of a `std.ui` program (see docs/UI-LANGUAGE.md)
     Native builds
         build [file.cnt|dir]          Compile a Cantle file to native x86 code (no interpreter, no libc)
                                       --target x86_64-linux (default) or i686-unknown-none (Multiboot kernel)
                                       --emit asm|bin, -o <path>
+                                      --target web builds one self-contained HTML page (docs/WEB.md)
     Source tools
         lex <file>                    Tokenize a file and list the tokens
         parse <file>                  Parse a file and dump the syntax tree
-        check <file>                  Report lexical and syntax diagnostics
+        check <file>                  Report lexical, syntax and type diagnostics
+                                      --no-types             skip the type checker
+                                      --types-only           print only type diagnostics
     Projects and packages
         new <name>                    Create a new Cantle project
         init [dir]                    Add Cantle.toml to an existing directory
@@ -138,6 +150,8 @@ COMMANDS
 
 OPTIONS
     --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
+    --no-types              `check`: skip the type checker (syntax diagnostics only)
+    --types-only            `check`: report only type diagnostics
     --registry <dir|url>    Use this package registry for the command
     -h, --help              Print help
     -V, --version           Print the version
@@ -186,8 +200,14 @@ fn main() -> ExitCode {
             println!("{}", version_line());
             return ExitCode::SUCCESS;
         }
+        // The native window needs the main thread, so `ui` runs here
+        // instead of on the big-stack worker thread.
+        "ui" => return ui::cmd_ui(&args[1..]),
         "build" => {
             let rest = args[1..].to_vec();
+            if web::wants_build(&rest) {
+                return with_big_stack(move || web::cmd_build(&rest));
+            }
             return with_big_stack(move || native::cmd_build(&rest));
         }
         "run" | "serve" | "eval" | "test" | "repl" => {
@@ -203,6 +223,8 @@ fn main() -> ExitCode {
         _ => {}
     }
     let mut json = false;
+    let mut no_types = false;
+    let mut types_only = false;
     let mut registry: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut after_dd = false;
@@ -217,6 +239,9 @@ fn main() -> ExitCode {
         match a {
             "--" => after_dd = true,
             "--json" => json = true,
+            // `check` type-checker switches; ignored by the other commands.
+            "--no-types" => no_types = true,
+            "--types-only" => types_only = true,
             "--registry" => {
                 i += 1;
                 if i >= args.len() {
@@ -250,7 +275,7 @@ fn main() -> ExitCode {
     let cmd = positional[0].clone();
     let rest = positional[1..].to_vec();
     match cmd.as_str() {
-        "lex" | "parse" | "check" => cmd_source_tool(&cmd, &rest, json),
+        "lex" | "parse" | "check" => cmd_source_tool(&cmd, &rest, json, no_types, types_only),
         "new" => cmd_new(&rest),
         "init" => cmd_init(&rest),
         "add" => cmd_add(&rest, registry.as_deref()),
@@ -263,7 +288,7 @@ fn main() -> ExitCode {
         "publish" => cmd_publish(&rest, registry.as_deref()),
         other => {
             eprintln!("error: unknown command `{}`", other);
-            eprintln!("commands: run, serve, build, eval, test, repl, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
+            eprintln!("commands: run, serve, build, eval, test, repl, ui, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
             ExitCode::from(2)
         }
     }
@@ -306,17 +331,30 @@ fn show_token_text(text: &str) -> String {
     }
 }
 
-fn cmd_source_tool(cmd: &str, rest: &[String], json: bool) -> ExitCode {
+fn cmd_source_tool(
+    cmd: &str,
+    rest: &[String],
+    json: bool,
+    no_types: bool,
+    types_only: bool,
+) -> ExitCode {
     if rest.iter().any(|a| a == "-h" || a == "--help") {
         let what = match cmd {
             "lex" => "tokenize a file and list the tokens",
             "parse" => "parse a file and dump the syntax tree",
-            _ => "report lexical and syntax diagnostics",
+            _ => "report lexical, syntax and type diagnostics",
         };
-        print!(
-            "cantle {} — {}\n\nUSAGE\n    cantle {} [--json] <file>\n\nA file of `-` reads the source from standard input. `--json` writes one JSON\ndocument to stdout; in text mode the result goes to stdout and the diagnostics\nto stderr.\n",
-            cmd, what, cmd
-        );
+        if cmd == "check" {
+            print!(
+                "cantle check — {}\n\nUSAGE\n    cantle check [--json] [--no-types] [--types-only] <file>\n\nA file of `-` reads the source from standard input. `--json` writes one JSON\ndocument to stdout; in text mode the result goes to stdout and the diagnostics\nto stderr.\n\n`cantle check` parses the file and then runs the gradual type checker\n(cantle-typeck) on the syntax tree. `--no-types` skips the type checker and\nreports only lexical and syntax diagnostics; `--types-only` prints only the\ntype diagnostics. When the file has syntax errors the type checker is skipped.\nType diagnostics use the `T0xxx` code range; see compiler/README.md.\n",
+                what
+            );
+        } else {
+            print!(
+                "cantle {} — {}\n\nUSAGE\n    cantle {} [--json] <file>\n\nA file of `-` reads the source from standard input. `--json` writes one JSON\ndocument to stdout; in text mode the result goes to stdout and the diagnostics\nto stderr.\n",
+                cmd, what, cmd
+            );
+        }
         return ExitCode::SUCCESS;
     }
     if rest.is_empty() {
@@ -344,7 +382,7 @@ fn cmd_source_tool(cmd: &str, rest: &[String], json: bool) -> ExitCode {
     match cmd {
         "lex" => cmd_lex(&src, &display, json),
         "parse" => cmd_parse(&src, &display, json),
-        _ => cmd_check(&src, &display, json),
+        _ => cmd_check(&src, &display, json, no_types, types_only),
     }
 }
 
@@ -429,22 +467,62 @@ fn cmd_parse(src: &str, file: &str, json: bool) -> ExitCode {
     }
 }
 
-fn cmd_check(src: &str, file: &str, json: bool) -> ExitCode {
+fn cmd_check(src: &str, file: &str, json: bool, no_types: bool, types_only: bool) -> ExitCode {
     let r = parse(src, file);
     let renderer = Renderer::new(file, src);
-    let errors = r.diagnostics.iter().filter(|d| d.is_error()).count();
-    let warnings = r.diagnostics.len() - errors;
+    let syntax_errors = r.diagnostics.iter().filter(|d| d.is_error()).count();
+    // The type checker needs a complete syntax tree, so it runs only when the
+    // file parsed cleanly and `--no-types` was not given.
+    let run_types = !no_types && syntax_errors == 0;
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    let mut report: Option<cantle_typeck::TypeReport> = None;
+    if run_types {
+        if !types_only {
+            diags.extend(r.diagnostics.iter().cloned());
+        }
+        let (type_diags, rep) = cantle_typeck::check_with_report(&r.tree, src, file);
+        diags.extend(type_diags);
+        report = Some(rep);
+    } else {
+        diags.extend(r.diagnostics.iter().cloned());
+    }
+    sort_diagnostics(&mut diags);
+    let errors = diags.iter().filter(|d| d.is_error()).count();
+    let warnings = diags.len() - errors;
     if json {
         let mut out = String::new();
         out.push_str("{\"file\":");
         out.push_str(&json_string(file));
         out.push_str(",\"diagnostics\":");
-        out.push_str(&renderer.render_json_all(&r.diagnostics));
-        out.push_str(&format!(",\"errors\":{},\"warnings\":{}}}", errors, warnings));
+        out.push_str(&renderer.render_json_all(&diags));
+        out.push_str(&format!(",\"errors\":{},\"warnings\":{}", errors, warnings));
+        match &report {
+            Some(rep) => {
+                out.push_str(",\"types\":{");
+                out.push_str(&format!(
+                    "\"errors\":{},\"warnings\":{},\"functions\":{},\"methods\":{},\"structs\":{},\"enums\":{},\"interfaces\":{},\"aliases\":{},\"consts\":{},\"impls\":{},\"tests\":{},\"checked_expressions\":{}",
+                    rep.errors,
+                    rep.warnings,
+                    rep.functions,
+                    rep.methods,
+                    rep.structs,
+                    rep.enums,
+                    rep.interfaces,
+                    rep.aliases,
+                    rep.consts,
+                    rep.impls,
+                    rep.tests,
+                    rep.checked_expressions
+                ));
+                out.push('}');
+            }
+            None => out.push_str(",\"types\":null"),
+        }
+        out.push('}');
         println!("{}", out);
     } else {
-        if !r.diagnostics.is_empty() {
-            eprint!("{}", renderer.render_all(&r.diagnostics));
+        if !diags.is_empty() {
+            eprint!("{}", renderer.render_all(&diags));
         }
         if errors == 0 && warnings == 0 {
             println!("{}: no errors", file);

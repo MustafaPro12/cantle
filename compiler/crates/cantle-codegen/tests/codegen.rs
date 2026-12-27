@@ -317,10 +317,11 @@ fn error_duplicate_and_reserved_names() {
 
 #[test]
 fn error_unsupported_language_features_have_clear_messages() {
-    assert!(err("fn main() { let x = match 1 { _ => 2 } }", HOST).contains("`match` is not supported"));
+    assert!(err("impl P { fn f() {} }\nfn main() { }", HOST).contains("only `fn`, `const`, `var`, `struct` and `enum`"));
+    assert!(err("interface I { }\nfn main() { }", HOST).contains("only `fn`, `const`, `var`, `struct` and `enum`"));
     assert!(err("fn main() { let s = \"a{1}b\" }", HOST).contains("string interpolation is not supported"));
     assert!(err("use std.io\nfn main() { }", HOST).contains("`use` is not supported"));
-    assert!(err("struct P { x: Int }\nfn main() { }", HOST).contains("only `fn`, `const` and `var`"));
+    assert!(err("trait T { }\nfn main() { }", HOST).contains("only `fn`, `const`, `var`, `struct` and `enum`"));
     assert!(err("let x = 1\nfn main() { }", HOST).contains("top-level `let`"));
     assert!(err("fn main() { let (a, b) = 1 }", HOST).contains("destructuring"));
     assert!(err("fn main() { fn inner() { } }", HOST).contains("nested functions"));
@@ -652,4 +653,981 @@ fn main(magic: Int, info: Int) -> Int {
     assert_ne!(code, -999, "qemu did not exit: the kernel did not power the machine off; output: {}", out);
     assert!(out.contains("kernel-up checks-ok"), "output: {}", out);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// extended language features: compile and run under qemu-x86_64
+// ---------------------------------------------------------------------------
+
+/// Small output helpers shared by the runtime tests below: `puts`, `putc`,
+/// `put_uint` and `put_int` on top of raw Linux `write` syscalls.
+const IO: &str = r##"
+var out_buf: Int = 0
+fn putc(c: Int) {
+    __write8(&out_buf, c)
+    __syscall3(1, 1, &out_buf, 1)
+}
+fn puts(s: String) {
+    __syscall3(1, 1, s, __strlen(s))
+}
+fn put_uint(mut x: Int) {
+    var buf: [u8; 24] = [0; 24]
+    var i = 24
+    if x == 0 {
+        i -= 1
+        buf[i] = 48
+    }
+    while x > 0 {
+        i -= 1
+        buf[i] = 48 + (x % 10).to_uint8()
+        x = x / 10
+    }
+    __syscall3(1, 1, &buf[i], 24 - i)
+}
+fn put_int(x: Int) {
+    if x < 0 {
+        putc(45)
+        put_uint(-x)
+        return
+    }
+    put_uint(x)
+}
+"##;
+
+fn skip_no_runner() -> bool {
+    if host_runner().is_none() {
+        eprintln!("skipping: no x86_64 runner (install qemu-user for qemu-x86_64)");
+        true
+    } else {
+        false
+    }
+}
+
+/// Compiles `src` for x86_64-linux, links a static executable and runs it
+/// under qemu-x86_64; returns (exit code, stdout followed by stderr).
+fn run_host(src: &str, tag: &str) -> (i32, String) {
+    let runner = host_runner().expect("an x86_64 runner is needed");
+    let dir = temp_dir(tag);
+    let exe = build_host(src, &dir, "prog");
+    let mut cmd = if runner.is_empty() {
+        Command::new(&exe)
+    } else {
+        let mut c = Command::new(runner);
+        c.arg(&exe);
+        c
+    };
+    let (code, out) = run_with_timeout(&mut cmd, None, Duration::from_secs(10)).expect("program runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    (code, out)
+}
+
+#[test]
+fn strings_support_concat_equality_length_and_indexing() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn repeat(s: String, n: Int) -> String {
+    var out = ""
+    for i in 0..<n {
+        out = out + s
+    }
+    return out
+}
+fn main() -> Int {
+    let a = "native"
+    let b = "cantle"
+    let joined = a + " " + b
+    puts(joined)
+    puts("\n")
+    puts("len=")
+    put_uint(__strlen(joined))
+    puts("\n")
+    puts("joined.len=")
+    put_uint(joined.len().to_int())
+    puts("\n")
+    puts("eq=")
+    if joined == "native cantle" {
+        puts("yes")
+    } else {
+        puts("no")
+    }
+    puts("\n")
+    puts("ne=")
+    if joined != a {
+        puts("yes")
+    } else {
+        puts("no")
+    }
+    puts("\n")
+    puts("first=")
+    putc(joined[0])
+    puts("\n")
+    puts("last=")
+    putc(joined[__strlen(joined) - 1])
+    puts("\n")
+    puts("rep=")
+    puts(repeat("ab", 3))
+    puts("\n")
+    puts("esc=\"q\"\\\n")
+    if joined == "native cantle" && joined.len() == 13 && joined[7] == 99 && repeat("x", 4) == "xxxx" {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "strings");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(
+        out,
+        "native cantle\nlen=13\njoined.len=13\neq=yes\nne=yes\nfirst=n\nlast=e\nrep=ababab\nesc=\"q\"\\\n"
+    );
+}
+
+#[test]
+fn string_concatenation_reuses_the_arena_after_it_fills() {
+    if skip_no_runner() {
+        return;
+    }
+    // 7000 * 10 = 70000 bytes of concatenated strings: the 1 MiB arena is
+    // reused several times along the way and the final string must be intact.
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn main() -> Int {
+    var s = ""
+    for i in 0..<7000 {
+        s = s + "0123456789"
+    }
+    puts("len=")
+    put_uint(__strlen(s))
+    puts("\n")
+    puts("head=")
+    putc(s[0])
+    putc(s[1])
+    puts("\n")
+    if __strlen(s) == 70000 && s[0] == 48 && s[69999] == 57 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "arena");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "len=70000\nhead=01\n");
+}
+
+#[test]
+fn arrays_are_bounds_checked_and_panic_on_out_of_range() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn main() -> Int {
+    let a: [Int; 3] = [10, 20, 30]
+    var i = 2
+    puts("a[2]=")
+    put_uint(a[i])
+    puts("\n")
+    i = 3
+    return a[i]
+}
+"##
+    );
+    let (code, out) = run_host(&src, "bounds");
+    assert_eq!(code, 134, "output: {}", out);
+    assert!(out.starts_with("a[2]=30\n"), "output: {}", out);
+    assert!(out.contains("panic: index out of bounds"), "output: {}", out);
+}
+
+#[test]
+fn constant_out_of_range_index_is_rejected_at_compile_time() {
+    let e = err("fn main() -> Int { let a: [Int; 3] = [1, 2, 3]\n a[3] }", HOST);
+    assert!(e.contains("index 3 is out of bounds for an array of length 3"), "{}", e);
+    let e = err("fn main() -> Int { let a: [Int; 3] = [1, 2, 3]\n a[-1] }", HOST);
+    assert!(e.contains("out of bounds"), "{}", e);
+    let e = err("fn main() -> Int { let a: [Int; 2] = [1, 2]\n let p = &a\n return p[2] }", HOST);
+    assert!(e.contains("out of bounds"), "{}", e);
+}
+
+#[test]
+fn arrays_support_repeat_initialisers_nested_arrays_and_pointer_indexing() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn fill(a: *[Int; 5], base: Int) {
+    for i in 0..<5 {
+        a[i] = base + i
+    }
+}
+fn main() -> Int {
+    var a: [Int; 5] = [1, 2, 3, 4, 5]
+    a[1] = 20
+    fill(&a, 7)
+    for i in 0..<5 {
+        if i > 0 {
+            putc(32)
+        }
+        put_uint(a[i])
+    }
+    puts("\n")
+    var z: [Int; 4] = [0; 4]
+    puts("len=")
+    put_uint(z.len().to_int())
+    puts(" z=")
+    for i in 0..<4 {
+        put_uint(z[i])
+    }
+    puts("\n")
+    var grid: [[Int; 2]; 2] = [[1, 2], [3, 4]]
+    grid[1][0] = 9
+    puts("grid=")
+    put_uint(grid[0][0] + grid[0][1] + grid[1][0] + grid[1][1])
+    puts("\n")
+    if a[0] == 7 && a[4] == 11 && z[3] == 0 && grid[1][0] == 9 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "arrays");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "7 8 9 10 11\nlen=4 z=0000\ngrid=16\n");
+}
+
+#[test]
+fn structs_work_by_value_by_pointer_and_nested() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+struct Point {
+    x: Int,
+    y: Int,
+}
+struct Rect {
+    origin: Point,
+    width: Int,
+    height: Int,
+}
+fn make(x: Int, y: Int) -> Point {
+    return Point { x: x, y: y }
+}
+fn add(a: Point, b: Point) -> Point {
+    return Point { x: a.x + b.x, y: a.y + b.y }
+}
+fn translate(p: *Point, dx: Int, dy: Int) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+fn area(r: Rect) -> Int {
+    return r.width * r.height
+}
+fn main() -> Int {
+    var p = make(1, 2)
+    translate(&p, 3, 4)
+    let q = add(p, Point { x: 10, y: 20 })
+    puts("p=")
+    put_uint(p.x)
+    putc(44)
+    put_uint(p.y)
+    puts("\n")
+    puts("q=")
+    put_uint(q.x)
+    putc(44)
+    put_uint(q.y)
+    puts("\n")
+    var r = Rect { origin: Point { x: 1, y: 2 }, width: 6, height: 7 }
+    r.origin.x = 5
+    puts("r=")
+    put_uint(r.origin.x)
+    putc(44)
+    put_uint(area(r))
+    puts("\n")
+    let rp = &r
+    rp.width = 10
+    puts("w=")
+    put_uint(r.width)
+    puts("\n")
+    if p.x == 4 && p.y == 6 && q.x == 14 && q.y == 26 && r.origin.x == 5 && area(r) == 70 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "structs");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "p=4,6\nq=14,26\nr=5,42\nw=10\n");
+}
+
+#[test]
+fn enums_and_match_dispatch_on_tags_and_bind_payloads() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+enum Shape {
+    Circle(Int),
+    Rect(Int, Int),
+    Empty,
+}
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+fn area(s: Shape) -> Int {
+    match s {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Empty => 0,
+    }
+}
+fn code(c: Color) -> Int {
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Blue => 3,
+    }
+}
+fn kind(n: Int) -> String {
+    match n {
+        0 => "zero",
+        1 => "one",
+        _ => "many",
+    }
+}
+fn main() -> Int {
+    let shapes: [Shape; 3] = [Shape::Circle(2), Shape::Rect(3, 5), Shape::Empty]
+    var total = 0
+    for i in 0..<3 {
+        total += area(shapes[i])
+    }
+    puts("total=")
+    put_uint(total)
+    puts("\n")
+    let c = Color::Blue
+    puts("code=")
+    put_uint(code(c) + code(Color::Red))
+    puts("\n")
+    puts(kind(0))
+    putc(32)
+    puts(kind(1))
+    putc(32)
+    puts(kind(7))
+    puts("\n")
+    if total == 27 && code(c) == 3 && kind(7) == "many" {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "enums");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "total=27\ncode=4\nzero one many\n");
+}
+
+#[test]
+fn floats_compute_compare_and_cast() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn avg(a: Float, b: Float) -> Float {
+    return (a + b) / 2.0
+}
+fn main() -> Int {
+    let a: Float = 7.0
+    let b: Float = 2.0
+    puts("sum=")
+    put_uint((a + b).to_int())
+    puts("\n")
+    puts("diff=")
+    put_int((a - b).to_int())
+    puts("\n")
+    puts("prod=")
+    put_uint((a * b).to_int())
+    puts("\n")
+    puts("div=")
+    put_uint((a / b).to_int())
+    puts("\n")
+    puts("avg=")
+    put_uint(avg(3.0, 4.5).to_int())
+    puts("\n")
+    let f: Float = 2.75
+    puts("trunc=")
+    put_int(f.to_int())
+    puts("\n")
+    puts("neg=")
+    put_int((-f).to_int())
+    puts("\n")
+    if a > b && b < a && a == 7.0 && a != b && !(b > a) {
+        puts("cmp=ok\n")
+    }
+    let big: Float = 1000000.0
+    puts("big=")
+    put_uint((big / 1000.0).to_int())
+    puts("\n")
+    if avg(3.0, 4.5) == 3.75 && (a + b).to_int() == 9 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "floats");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(
+        out,
+        "sum=9\ndiff=5\nprod=14\ndiv=3\navg=3\ntrunc=2\nneg=-2\ncmp=ok\nbig=1000\n"
+    );
+}
+
+#[test]
+fn casts_between_integer_widths_truncate_and_extend() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+fn main() -> Int {
+    let n1 = 300
+    let n2 = 200
+    let n3 = 70000
+    let n4 = 40000
+    let n5 = 5000000000
+    let n6 = 3000000000
+    let a: u8 = n1
+    let b: i8 = n2
+    let c: u16 = n3
+    let d: i16 = n4
+    let e: u32 = n5
+    let f: i32 = n6
+    let g: i64 = -5
+    let h: u64 = 42
+    puts("u8=")
+    put_uint(a.to_int())
+    puts("\n")
+    puts("i8=")
+    put_int(b.to_int())
+    puts("\n")
+    puts("u16=")
+    put_uint(c.to_int())
+    puts("\n")
+    puts("i16=")
+    put_int(d.to_int())
+    puts("\n")
+    puts("u32=")
+    put_uint(e.to_int())
+    puts("\n")
+    puts("i32=")
+    put_int(f.to_int())
+    puts("\n")
+    puts("i64=")
+    put_int(g.to_int())
+    puts("\n")
+    puts("u64=")
+    put_uint(h.to_int())
+    puts("\n")
+    puts("widen=")
+    put_int(a.to_uint64().to_int() + b.to_int64().to_int())
+    puts("\n")
+    let ch: Char = 'A'
+    puts("char=")
+    put_uint(ch.to_int())
+    puts("\n")
+    let zero = 0
+    let flag: Bool = 3.to_bool()
+    puts("bool=")
+    if flag && !zero.to_bool() {
+        puts("ok")
+    }
+    puts("\n")
+    let back: Int = Int(flag) + Int(ch)
+    puts("back=")
+    put_uint(back)
+    puts("\n")
+    let fl = Float(back)
+    puts("float=")
+    put_uint(fl.to_int())
+    puts("\n")
+    if a.to_int() == 44 && b.to_int() == -56 && c.to_int() == 4464 && d.to_int() == -25536 && e.to_int() == 705032704 && f.to_int() == -1294967296 && back == 66 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "casts");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(
+        out,
+        "u8=44\ni8=-56\nu16=4464\ni16=-25536\nu32=705032704\ni32=-1294967296\ni64=-5\nu64=42\nwiden=-12\nchar=65\nbool=ok\nback=66\nfloat=66\n"
+    );
+}
+
+#[test]
+fn control_flow_break_continue_ranges_and_short_circuit() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+var hit_count: Int = 0
+fn hit() -> Bool {
+    hit_count += 1
+    return true
+}
+fn first_root(n: Int) -> Int {
+    for i in 1..=n {
+        if i * i > n {
+            return i
+        }
+    }
+    return -1
+}
+fn main() -> Int {
+    var total = 0
+    for i in 0..<10 {
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            break
+        }
+        total += i
+    }
+    puts("odd=")
+    put_uint(total)
+    puts("\n")
+    var nested = 0
+    for i in 0..<3 {
+        for j in 0..<3 {
+            if j == 1 {
+                continue
+            }
+            if i == 2 {
+                break
+            }
+            nested += 1
+        }
+    }
+    puts("nested=")
+    put_uint(nested)
+    puts("\n")
+    puts("root=")
+    put_int(first_root(50))
+    puts("\n")
+    var k = 0
+    loop {
+        k += 1
+        if k >= 5 {
+            break
+        }
+    }
+    puts("loop=")
+    put_uint(k)
+    puts("\n")
+    var hits = 0
+    let off = false
+    if off && hit() {
+        hits += 100
+    }
+    if !off || hit() {
+        hits += 1
+    }
+    puts("hits=")
+    put_uint(hits)
+    puts(" calls=")
+    put_uint(hit_count)
+    puts("\n")
+    if total == 16 && nested == 4 && first_root(50) == 8 && k == 5 && hits == 1 && hit_count == 0 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "flow");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "odd=16\nnested=4\nroot=8\nloop=5\nhits=1 calls=0\n");
+}
+
+#[test]
+fn globals_const_and_static_live_in_data_and_bss() {
+    if skip_no_runner() {
+        return;
+    }
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+const BASE: Int = 40
+const SCALE: Float = 2.5
+const NAME: String = "cantle"
+static hits: Int = 0
+var counter: Int = 10
+var ratio: Float = 1.25
+var flag: Bool = true
+var letter: Char = 'z'
+var greeting: String = "hi"
+fn bump() -> Int {
+    hits += 1
+    counter += 1
+    return hits
+}
+fn main() -> Int {
+    let a = bump() + bump()
+    puts("hits=")
+    put_uint(hits)
+    puts(" a=")
+    put_uint(a)
+    puts(" counter=")
+    put_uint(counter)
+    puts("\n")
+    puts("base=")
+    put_uint(BASE)
+    puts(" name=")
+    puts(NAME)
+    puts("\n")
+    puts("ratio=")
+    put_uint((ratio * SCALE).to_int())
+    puts("\n")
+    puts("flag=")
+    if flag {
+        puts("true")
+    }
+    puts(" letter=")
+    putc(letter)
+    puts("\n")
+    puts("greeting=")
+    puts(greeting)
+    puts("\n")
+    greeting = greeting + "!"
+    puts("greeting=")
+    puts(greeting)
+    puts("\n")
+    if hits == 2 && a == 3 && counter == 12 && (ratio * SCALE).to_int() == 3 && letter == 122 {
+        return 0
+    }
+    return 1
+}
+"##
+    );
+    let (code, out) = run_host(&src, "globals");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(
+        out,
+        "hits=2 a=3 counter=12\nbase=40 name=cantle\nratio=3\nflag=true letter=z\ngreeting=hi\ngreeting=hi!\n"
+    );
+    // `static` and `var` globals are writable and live in .data / .bss.
+    let a = asm("static hits: Int = 0\nvar counter: Int = 10\nconst BASE: Int = 40\nfn main() -> Int { hits += 1\n counter += BASE\n return hits + counter }");
+    assert!(has(&a, ".quad 10"), "{}", a);
+    assert!(has(&a, ".bss"), "{}", a);
+    assert!(has(&a, "movq .Lglob_0(%rip), %rax"), "{}", a);
+}
+
+#[test]
+fn match_must_be_exhaustive_and_variants_must_exist() {
+    let e = err("enum E { A, B }\nfn main() -> Int { match E::A { E::A => 1 } }", HOST);
+    assert!(e.contains("non-exhaustive `match`"), "{}", e);
+    let e = err("fn main() -> Int { match 1 { 1 => 2 } }", HOST);
+    assert!(e.contains("non-exhaustive `match`"), "{}", e);
+    let e = err("enum E { A }\nfn main() -> Int { match E::A { E::B => 1, _ => 2 } }", HOST);
+    assert!(e.contains("enum `E` has no variant `B`"), "{}", e);
+    let e = err("enum E { A(Int, Int) }\nfn main() -> Int { let e = E::A(1)\n return 0 }", HOST);
+    assert!(e.contains("variant `E::A` has 2 field(s), but the constructor gives 1"), "{}", e);
+    let e = err("enum E { A(Int, Int) }\nfn main() -> Int { match E::A(1, 2) { E::A(x) => x } }", HOST);
+    assert!(e.contains("variant `A` has 2 field(s) but the pattern gives 1"), "{}", e);
+    let e = err("enum E { A }\nfn main() -> Int { match E::A { E::A => 1, _ => \"s\" } }", HOST);
+    assert!(e.contains("`match` arms have different types: Int and String"), "{}", e);
+    // A wildcard arm makes an enum match exhaustive.
+    assert!(compile("enum E { A, B }\nfn main() -> Int { match E::B { E::A => 1, _ => 2 } }", HOST).is_ok());
+}
+
+#[test]
+fn type_errors_for_structs_enums_arrays_and_pointers() {
+    let e = err("struct P { x: Int }\nfn main() -> Int { let p = P { x: 1 }\n return p.y }", HOST);
+    assert!(e.contains("struct `P` has no field `y`"), "{}", e);
+    let e = err("struct P { x: Int, y: Int }\nfn main() -> Int { let p = P { x: 1 }\n return p.x }", HOST);
+    assert!(e.contains("missing field `y` in struct `P`"), "{}", e);
+    let e = err("struct P { x: Int }\nfn main() -> Int { let p = P { x: 1, z: 2 }\n return p.x }", HOST);
+    assert!(e.contains("struct `P` has no field `z`"), "{}", e);
+    let e = err("struct P { x: Int }\nfn main() -> Int { let p = P { x: \"s\" }\n return p.x }", HOST);
+    assert!(e.contains("expected Int, found String"), "{}", e);
+    let e = err("fn main() -> Int { let a: [Int; 2] = [1, \"x\"]\n return a[0] }", HOST);
+    assert!(e.contains("expected Int, found String"), "{}", e);
+    let e = err("fn main() -> Int { let a: [Int; 3] = [1, 2]\n return a[0] }", HOST);
+    assert!(e.contains("this array literal has 2 item(s) but its type is [Int; 3]"), "{}", e);
+    let e = err("fn main() -> Int { let f: Float = \"s\"\n return 0 }", HOST);
+    assert!(e.contains("expected Float, found String"), "{}", e);
+    let e = err("fn main() -> Int { let x = 1\n return *x }", HOST);
+    assert!(e.contains("cannot dereference a value of type Int"), "{}", e);
+    let e = err("fn main() -> Int { let x: Foo = 1\n return 0 }", HOST);
+    assert!(e.contains("unknown type `Foo`"), "{}", e);
+    let e = err("struct A { b: A }\nfn main() -> Int { return 0 }", HOST);
+    assert!(e.contains("struct `A`: contains itself"), "{}", e);
+    let e = err("enum E { A(E) }\nfn main() -> Int { return 0 }", HOST);
+    assert!(e.contains("enum `E`: contains itself"), "{}", e);
+    let e = err("struct A { x: Int }\nstruct A { y: Int }\nfn main() -> Int { return 0 }", HOST);
+    assert!(e.contains("type `A` is defined more than once"), "{}", e);
+    let e = err("enum E { A, A }\nfn main() -> Int { return 0 }", HOST);
+    assert!(e.contains("enum `E` has two variants named `A`"), "{}", e);
+    let e = err("fn main() -> Int { let x = 1\n return x.frob() }", HOST);
+    assert!(e.contains("type Int has no method `frob`"), "{}", e);
+    let e = err("struct P { x: Int }\nfn main() -> Int { let p = P { x: 1 }\n p.x = 2\n return p.x }", HOST);
+    assert!(e.contains("read-only"), "{}", e);
+    let e = err("fn main() -> Int { let a: [Int; 2] = [1, 2]\n a[0] = 5\n return a[0] }", HOST);
+    assert!(e.contains("read-only"), "{}", e);
+    let e = err("struct P { x: Int }\nfn main() -> Int { let p = P { x: 1 }\n return p }", HOST);
+    assert!(e.contains("expected Int, found P"), "{}", e);
+    let e = err("enum E { A }\nfn main() -> Int { let e = E::A\n let x = e.x\n return 0 }", HOST);
+    assert!(e.contains("an enum value has no fields"), "{}", e);
+    let e = err("fn f(x: Int) -> Int { x = 2\n return x }\nfn main() -> Int { return f(1) }", HOST);
+    assert!(e.contains("cannot assign to immutable binding `x`"), "{}", e);
+    // `mut` parameters are assignable.
+    assert!(compile("fn f(mut x: Int) -> Int { x = 2\n return x }\nfn main() -> Int { return f(1) }", HOST).is_ok());
+}
+
+#[test]
+fn floats_use_sse_and_match_compiles_to_tag_checks() {
+    let a = asm(
+        r##"
+enum Color { Red, Green(Int) }
+fn pick(c: Color) -> Int {
+    match c {
+        Color::Red => 0,
+        Color::Green(v) => v,
+    }
+}
+fn half(x: Float) -> Float {
+    return x / 2.0
+}
+fn main() -> Int {
+    let n = 3
+    let g: Float = n.to_float()
+    let f: Float = half(5.0)
+    if f > g {
+        return pick(Color::Green(f.to_int()))
+    }
+    return 0
+}
+"##,
+    );
+    for op in ["divsd", "ucomisd", "cvttsd2si", "cvtsi2sd", "movsd .Lflt0(%rip), %xmm0", "movsd %xmm0, -"] {
+        assert!(has(&a, op), "missing `{}` in:\n{}", op, a);
+    }
+    assert!(has(&a, ".Lflt0:\n  .quad "), "{}", a);
+    // The enum tag is a word at offset 0 compared against each variant's tag.
+    assert!(has(&a, "cmp $0, %rax"), "{}", a);
+    assert!(has(&a, "cmp $1, %rax"), "{}", a);
+    assert!(has(&a, "jne .Larm_"), "{}", a);
+    assert!(has(&a, ".Lmend_"), "{}", a);
+    // Floats travel in %xmm0, never in the integer result register.
+    assert!(!has(&a, "mov %rax, %xmm"), "{}", a);
+}
+
+#[test]
+fn strings_and_bounds_checks_emit_runtime_helpers() {
+    let a = asm(r##"
+fn main() -> Int {
+    let s = "a" + "b"
+    if s == "ab" {
+        return 1
+    }
+    let arr: [Int; 2] = [1, 2]
+    var i = 1
+    return arr[i]
+}
+"##);
+    assert!(has(&a, "call .Lrt_concat"), "{}", a);
+    assert!(has(&a, "call .Lrt_strcmp"), "{}", a);
+    assert!(has(&a, ".Lrt_concat:"), "{}", a);
+    assert!(has(&a, ".Lrt_strcmp:"), "{}", a);
+    assert!(has(&a, ".Lstr_arena:\n  .skip 1048576"), "{}", a);
+    assert!(has(&a, "cmp $2, %rax"), "{}", a);
+    assert!(has(&a, "jae .Lpanic_bounds"), "{}", a);
+    assert!(has(&a, ".Lpanic_bounds:"), "{}", a);
+    // A program without strings or dynamic indexing carries none of this.
+    let plain = asm("fn main() -> Int { return 1 + 2 }");
+    assert!(!has(&plain, ".Lrt_concat"), "{}", plain);
+    assert!(!has(&plain, ".Lstr_arena"), "{}", plain);
+    assert!(!has(&plain, ".Lpanic_bounds"), "{}", plain);
+}
+
+#[test]
+fn i686_target_compiles_and_assembles_the_extended_language() {
+    let src = r##"
+struct Point { x: Int, y: Int }
+enum Shape { Circle(Int), Rect(Int, Int), Empty }
+fn area(s: Shape) -> Int {
+    match s {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Empty => 0,
+    }
+}
+fn main() -> Int {
+    var p = Point { x: 3, y: 4 }
+    p.x = p.x + 1
+    let a: [Int; 3] = [1, 2, 3]
+    var sum = 0
+    for i in 0..<3 {
+        sum += a[i]
+    }
+    let s = "a" + "b"
+    let f: Float = 1.5 * 2.0
+    let n = __strlen(s)
+    return p.x + p.y + sum + n + f.to_int() + area(Shape::Rect(2, 5)) - 35
+}
+"##;
+    let a = asm32(src);
+    assert!(has(&a, ".code32"), "{}", a);
+    assert!(has(&a, "%eax"), "{}", a);
+    for reg in ["%rax", "%rbx", "%rcx", "%rdx", "%rsi", "%rdi", "%rbp", "%rsp", "%r8d", "%r9d", "%r10d", "%r11d"] {
+        assert!(!has(&a, reg), "32-bit output must not use {}:\n{}", reg, a);
+    }
+    assert!(has(&a, "movsd .Lflt0, %xmm0"), "{}", a);
+    assert!(has(&a, "call .Lrt_concat"), "{}", a);
+    // The i686 output assembles and links into a Multiboot kernel ELF.
+    let dir = temp_dir("i686");
+    match assemble(&a, BARE, &dir.join("kernel.elf")) {
+        Ok(()) => {}
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("no assembler") || msg.contains("no linker") {
+                eprintln!("skipping: {}", msg);
+            } else {
+                panic!("i686 kernel did not assemble: {}", msg);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn example_programs_run_correctly_under_qemu() {
+    if skip_no_runner() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/native");
+    let cases: [(&str, &str); 5] = [
+        (
+            "hello.cnt",
+            "hello from native Cantle\nfib(20) = 6765\nsquares: 1 4 9 16 25 36 49 64 81 100 \n",
+        ),
+        (
+            "strings.cnt",
+            "hello, cantle!\nlength: 14\ngreeting == \"hello, cantle!\": true\ngreeting != hello: true\nfirst char: h (104)\nlast char: !\nrepeat: abababab\ncount of 'l' in hello: 2\nescaped: \"quoted\"\tbackslash: \\\n",
+        ),
+        (
+            "structs.cnt",
+            "p = (3, 4)\nafter translate(&p, 10, -2): (13, 2)\np + (1, 1) = (14, 3)\nrect origin.y = 2, area = 60\nrect contains (11, 6): true\nrect contains (12, 6): false\n",
+        ),
+        (
+            "arrays.cnt",
+            "before: 42 7 19 3 25 11 8 30\nsorted: 3 7 8 11 19 25 30 42\nsum: 145\nreversed: 42 30 25 19 11 8 7 3\nmin: 3, len: 8\n",
+        ),
+        (
+            "match.cnt",
+            "circle area=12\nrect area=12\ntriangle area=15\nempty area=0\ntotal area: 39\nturn left: -90, turn right: 90, wait: 0\ngrade(0) = zero\ngrade(1) = one\ngrade(2) = two\ngrade(3) = many\n",
+        ),
+    ];
+    for (name, expected) in cases {
+        let src = std::fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("cannot read {}: {}", name, e));
+        let (code, out) = run_host(&src, name.trim_end_matches(".cnt"));
+        assert_eq!(code, 0, "{} failed with output:\n{}", name, out);
+        assert_eq!(out, expected, "{} printed unexpected output", name);
+    }
+}
+#[test]
+fn function_pointers_use_the_fn_type_in_params_arrays_and_structs() {
+    let src = format!(
+        "{}{}",
+        IO,
+        r##"
+struct Ops { op: fn, tag: Int }
+fn add(a: Int, b: Int) -> Int { a + b }
+fn sub(a: Int, b: Int) -> Int { a - b }
+fn apply(f: fn, a: Int, b: Int) -> Int { f(a, b) }
+fn main() -> Int {
+    var table: [fn; 2] = [&add, &sub]
+    let f = table[0]
+    let g = table[1]
+    var o = Ops { op: &add, tag: 7 }
+    let h = o.op
+    puts("table: ")
+    put_int(apply(f, 20, 22))
+    putc(32)
+    put_int(apply(g, 50, 8))
+    putc(32)
+    put_int(apply(h, 1, 2))
+    putc(32)
+    put_int(o.tag)
+    putc(32)
+    if Int(f) != 0 && Int(h) != 0 && Int(f) == Int(table[0]) && Int(g) != Int(f) {
+        puts("ptr-ok")
+    }
+    puts("\n")
+    return 0
+}
+"##
+    );
+    let (code, out) = run_host(&src, "fnptr");
+    assert_eq!(code, 0, "output: {}", out);
+    assert_eq!(out, "table: 42 42 3 7 ptr-ok\n");
+    // `fn` is a first-class type name: wrong initialisers are rejected.
+    let e = err("fn main() -> Int { let x: fn = 5 return 0 }", HOST);
+    assert!(e.contains("expected fn, found Int"), "error: {}", e);
+    // A function pointer lives in a register-sized slot.
+    let a = asm("fn f() -> Int { 1 }\nfn main() -> Int { let g: fn = &f return Int(g) }");
+    assert!(has(&a, "lea f(%rip)") || has(&a, "mov $f,"), "{}", a);
+}
+#[test]
+fn control_register_and_descriptor_intrinsics_are_bare_metal_only() {
+    let a = asm32(
+        "fn main() -> Int { let a = __read_cr0() let b = __read_cr2() let c = __read_cr3() let d = __read_cr4() __write_cr3(c) __write_cr0(a | 0x80000000) return b + d }",
+    );
+    for op in ["mov %cr0, %eax", "mov %cr2, %eax", "mov %cr3, %eax", "mov %cr4, %eax", "mov %eax, %cr3", "mov %eax, %cr0"] {
+        assert!(has(&a, op), "missing `{}` in:\n{}", op, a);
+    }
+    let k = asm32(
+        "fn main() -> Int { __lgdt(0x1000) __lidt(0x1000) __ltr(0x28) __load_data_segments(0x10) __invlpg(0x2000) __pusha() __popa() __ud2() return 0 }",
+    );
+    for op in ["lgdt (%eax)", "lidt (%eax)", "ltr %ax", "mov %ax, %ds", "mov %ax, %es", "mov %ax, %fs", "mov %ax, %gs", "mov %ax, %ss", "invlpg (%eax)", "pusha", "popa", "ud2"] {
+        assert!(has(&k, op), "missing `{}` in:\n{}", op, k);
+    }
+    for name in ["__read_cr0", "__read_cr3", "__write_cr0", "__lgdt", "__ltr", "__iret", "__esp"] {
+        let e = err(&format!("fn main() -> Int {{ {}() }}", name), HOST);
+        assert!(e.contains("only available for bare-metal targets"), "{}: {}", name, e);
+    }
 }

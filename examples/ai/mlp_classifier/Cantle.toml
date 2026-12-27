@@ -1,0 +1,9 @@
+[package]
+name = "mlp_classifier"
+version = "1.0.0"
+entry = "src/main.cnt"
+description = "Trains an MLP on a three-class spiral dataset with the tensor package and reports train/test accuracy and a confusion matrix"
+license = "MIT"
+authors = ["Cantle contributors"]
+[dependencies]
+tensor = { path = "../../../packages/tensor" }

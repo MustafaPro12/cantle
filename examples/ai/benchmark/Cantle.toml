@@ -1,0 +1,9 @@
+[package]
+name = "benchmark"
+version = "1.0.0"
+entry = "src/main.cnt"
+description = "Micro-benchmarks for std.tensor kernels and a small neural network training step"
+license = "MIT"
+authors = ["Cantle contributors"]
+[dependencies]
+tensor = { path = "../../../packages/tensor" }

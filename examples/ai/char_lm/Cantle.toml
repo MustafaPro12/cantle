@@ -1,0 +1,10 @@
+[package]
+name = "char_lm"
+version = "1.0.0"
+entry = "src/main.cnt"
+description = "Character language modelling with the ml package: a bigram baseline and a neural context model trained on a tiny text"
+license = "MIT"
+authors = ["Cantle contributors"]
+[dependencies]
+ml = { path = "../../../packages/ml" }
+tensor = { path = "../../../packages/tensor" }

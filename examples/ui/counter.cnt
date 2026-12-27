@@ -1,0 +1,65 @@
+// Counter — the smallest complete Cantle UI app.
+//
+//   cantle ui run examples/ui/counter.cnt --screenshot counter.png
+//   cantle ui run examples/ui/counter.cnt --app
+//
+// Shows: an app, signals, bound text, buttons with on_click, and a theme
+// switch that re-themes the window while it is running.
+use std.ui
+
+fn view(app: Int, count: Int, dark: Bool) -> Int {
+    ui.column()
+        .fill()
+        .align("center")
+        .justify("center")
+        .padding(32.0)
+        .child(ui.card()
+            .width(400.0)
+            .padding(32.0)
+            .gap(14.0)
+            .align("center")
+            .child(ui.overline("CANTLE UI · STD.UI").color("accent"))
+            .child(ui.title("Counter"))
+            .child(ui.bound(app, count, "\{v\}")
+                .font_size(64.0)
+                .bold()
+                .color("accent")
+                .text_align("center"))
+            .child(ui.text("Use the buttons below, or switch the palette.")
+                .color("text_muted")
+                .text_align("center"))
+            .child(ui.row()
+                .gap(10.0)
+                .justify("center")
+                .child(ui.button("−1")
+                    .id("dec")
+                    .variant("secondary")
+                    .on_click(app, || { ui.add(app, count, -1) }))
+                .child(ui.button("+1")
+                    .id("inc")
+                    .on_click(app, || { ui.add(app, count, 1) }))
+                .child(ui.button("Reset")
+                    .id("reset")
+                    .variant("ghost")
+                    .disabled(count == 0)
+                    .on_click(app, || { ui.set(app, count, 0) })))
+            .child(ui.divider())
+            .child(ui.switch(dark, "Dark theme")
+                .id("dark")
+                .on_change(app, || {
+                    if ui.get(app, dark) {
+                        ui.theme(app, "dark")
+                    } else {
+                        ui.theme(app, "light")
+                    }
+                })))
+}
+
+fn main() {
+    let app = ui.app(560.0, 520.0)
+    ui.window_title(app, "Counter — Cantle UI")
+    let count = ui.signal(app, 0)
+    let dark = ui.signal(app, false)
+    ui.mount(app, view(app, count, dark))
+    ui.run(app)
+}

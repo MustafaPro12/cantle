@@ -1,0 +1,936 @@
+// Test suite for the `game` package. Run with `cantle test` in packages/game.
+use std.test.assert_eq
+use game.*
+
+fn near(a: Float, b: Float, eps: Float) -> Bool {
+    return abs_f(a - b) <= eps
+}
+
+// ---------------------------------------------------------------------------
+// Keys and input
+// ---------------------------------------------------------------------------
+
+test "key names map to bits and back" {
+    assert_eq(key_index("left"), KEY_LEFT)
+    assert_eq(key_index("  SPACE "), KEY_SPACE)
+    assert_eq(key_index("arrowup"), KEY_UP)
+    assert_eq(key_index("return"), KEY_ENTER)
+    assert_eq(key_index("nope"), -1)
+    assert_eq(key_name(KEY_LEFT), "left")
+    assert_eq(key_name(KEY_SPACE), "space")
+    assert_eq(key_name(KEY_1), "1")
+    assert_eq(key_name(KEY_5), "5")
+    assert_eq(key_name(99), "?")
+    assert_eq(key_bit(KEY_LEFT), 1 << KEY_LEFT)
+}
+
+test "key_mask combines names" {
+    assert_eq(key_mask("left+space"), key_bit(KEY_LEFT) | key_bit(KEY_SPACE))
+    assert_eq(key_mask("right, down"), key_bit(KEY_RIGHT) | key_bit(KEY_DOWN))
+    assert_eq(key_mask(""), 0)
+    assert_eq(key_mask("left+bogus"), key_bit(KEY_LEFT))
+}
+
+test "parse_keys decodes raw keyboard bytes" {
+    let esc = Char::from_code(27)
+    assert_eq(parse_keys("a"), key_bit(KEY_A))
+    assert_eq(parse_keys(" "), key_bit(KEY_SPACE))
+    assert_eq(parse_keys("{esc}[A"), key_bit(KEY_UP))
+    assert_eq(parse_keys("{esc}[B"), key_bit(KEY_DOWN))
+    assert_eq(parse_keys("{esc}[C"), key_bit(KEY_RIGHT))
+    assert_eq(parse_keys("{esc}[D"), key_bit(KEY_LEFT))
+    assert_eq(parse_keys("{esc}"), key_bit(KEY_ESCAPE))
+    assert_eq(parse_keys("x{esc}[D"), key_bit(KEY_X) | key_bit(KEY_LEFT))
+    assert_eq(parse_keys("1"), key_bit(KEY_1))
+}
+
+test "input tracks pressed, held and released" {
+    var input = Input::new()
+    input.update(key_bit(KEY_LEFT))
+    assert_eq(input.is_down(KEY_LEFT), true)
+    assert_eq(input.is_pressed(KEY_LEFT), true)
+    assert_eq(input.is_released(KEY_LEFT), false)
+    assert_eq(input.any_pressed(), true)
+    assert_eq(input.any_down(), true)
+    input.update(key_bit(KEY_LEFT))
+    assert_eq(input.is_down(KEY_LEFT), true)
+    assert_eq(input.is_pressed(KEY_LEFT), false)
+    input.update(0)
+    assert_eq(input.is_down(KEY_LEFT), false)
+    assert_eq(input.is_released(KEY_LEFT), true)
+    assert_eq(input.any_down(), false)
+    input.update(0)
+    assert_eq(input.is_released(KEY_LEFT), false)
+}
+
+test "input clear_edges keeps held keys" {
+    var input = Input::new()
+    input.update(key_bit(KEY_RIGHT))
+    input.clear_edges()
+    assert_eq(input.is_down(KEY_RIGHT), true)
+    assert_eq(input.is_pressed(KEY_RIGHT), false)
+    input.reset()
+    assert_eq(input.is_down(KEY_RIGHT), false)
+}
+
+test "input axis and direction" {
+    var input = Input::new()
+    input.update(key_bit(KEY_RIGHT))
+    assert_eq(input.axis_x(), 1)
+    assert_eq(input.axis_y(), 0)
+    assert_eq(input.dir_x(), 1.0)
+    input.update(key_bit(KEY_LEFT) | key_bit(KEY_UP))
+    assert_eq(input.axis_x(), -1)
+    assert_eq(input.axis_y(), -1)
+    assert_eq(input.dir_y(), -1.0)
+    input.update(0)
+    assert_eq(input.axis_x(), 0)
+    assert_eq(input.dir_x(), 0.0)
+}
+
+test "input with_prev keeps a held key from pressing twice" {
+    // The browser player samples one frame at a time: the previous mask has to
+    // be passed in, otherwise every held key would look freshly pressed.
+    var prev = 0
+    var a = Input::with_prev(prev, key_bit(KEY_SPACE))
+    assert_eq(a.is_pressed(KEY_SPACE), true)
+    prev = a.held
+    var b = Input::with_prev(prev, key_bit(KEY_SPACE))
+    assert_eq(b.is_down(KEY_SPACE), true)
+    assert_eq(b.is_pressed(KEY_SPACE), false)
+    assert_eq(b.any_pressed(), false)
+    prev = b.held
+    var c = Input::with_prev(prev, 0)
+    assert_eq(c.is_released(KEY_SPACE), true)
+    assert_eq(c.is_pressed(KEY_SPACE), false)
+}
+
+// ---------------------------------------------------------------------------
+// Scripts and options
+// ---------------------------------------------------------------------------
+
+test "script holds keys for the given frame spans" {
+    let script = script_parse("right:3,right+space:2,down")
+    assert_eq(script.total, 6)
+    assert_eq(script.spans.len(), 3)
+    assert_eq(script_mask_at(script, 0), key_bit(KEY_RIGHT))
+    assert_eq(script_mask_at(script, 2), key_bit(KEY_RIGHT))
+    assert_eq(script_mask_at(script, 3), key_bit(KEY_RIGHT) | key_bit(KEY_SPACE))
+    assert_eq(script_mask_at(script, 4), key_bit(KEY_RIGHT) | key_bit(KEY_SPACE))
+    assert_eq(script_mask_at(script, 5), key_bit(KEY_DOWN))
+    assert_eq(script_mask_at(script, 6), 0)
+}
+
+test "empty and malformed scripts are harmless" {
+    assert_eq(script_parse("").total, 0)
+    assert_eq(script_parse(" , ").total, 0)
+    assert_eq(script_parse("left:0,right").total, 1)
+    assert_eq(script_mask_at(script_parse(""), 0), 0)
+}
+
+test "options default values" {
+    let o = options_default()
+    assert_eq(o.backend, "term")
+    assert_eq(o.fps, 30)
+    assert_eq(o.frames, 0)
+    assert_eq(o.seed, 0)
+    assert_eq(o.quiet, false)
+    assert_eq(o.summary, false)
+    assert_eq(o.help, false)
+}
+
+test "options parse flags and positionals" {
+    let o = parse_options(["--backend", "ASCII", "--frames", "120", "--keys", "left:5", "--seed", "7", "--fps", "60", "--quiet", "--summary", "--snapshot", "/tmp/x.txt", "--scores", "/tmp/s.tsv", "snake"])
+    assert_eq(o.backend, "ascii")
+    assert_eq(o.frames, 120)
+    assert_eq(o.keys, "left:5")
+    assert_eq(o.seed, 7)
+    assert_eq(o.fps, 60)
+    assert_eq(o.quiet, true)
+    assert_eq(o.summary, true)
+    assert_eq(o.snapshot, "/tmp/x.txt")
+    assert_eq(o.score_file, "/tmp/s.tsv")
+    assert_eq(o.game, "snake")
+    assert_eq(o.help, false)
+}
+
+test "options short flags and clamping" {
+    let o = parse_options(["-b", "web", "-q", "-h", "--fps", "500", "--frames", "-3"])
+    assert_eq(o.backend, "web")
+    assert_eq(o.quiet, true)
+    assert_eq(o.help, true)
+    assert_eq(o.fps, 120)
+    assert_eq(o.frames, 0)
+    let slow = parse_options(["--fps", "0"])
+    assert_eq(slow.fps, 1)
+    assert_eq(Options::parse(["--seed", "3"]).seed, 3)
+}
+
+test "backend names resolve to kinds" {
+    assert_eq(backend_kind_of("ascii"), BACKEND_ASCII)
+    assert_eq(backend_kind_of("plain"), BACKEND_ASCII)
+    assert_eq(backend_kind_of("web"), BACKEND_WEB)
+    assert_eq(backend_kind_of("canvas"), BACKEND_WEB)
+    assert_eq(backend_kind_of("term"), BACKEND_TERM)
+    assert_eq(backend_kind_of("anything"), BACKEND_TERM)
+}
+
+test "seed_from honours the flag and never returns zero" {
+    let o = options_default()
+    assert_eq(seed_from(parse_options(["--seed", "42"])), 42)
+    assert_eq(seed_from(o) > 0, true)
+}
+
+// ---------------------------------------------------------------------------
+// Colors
+// ---------------------------------------------------------------------------
+
+test "colors pack and unpack" {
+    let c = Color::rgb(18, 52, 86)
+    assert_eq(c.pack(), 0x123456)
+    assert_eq(c.hex_string(), "#123456")
+    let back = Color::unpack(0x123456)
+    assert_eq(back.r, 18)
+    assert_eq(back.g, 52)
+    assert_eq(back.b, 86)
+    assert_eq(Color::hex(0xff8000).hex_string(), "#ff8000")
+    assert_eq(Color::hex_str("#00ff80").pack(), 0x00ff80)
+    assert_eq(c.same(Color::rgb(18, 52, 86)), true)
+    assert_eq(c.same(Color::rgb(18, 52, 87)), false)
+}
+
+test "colors mix, darken and lighten" {
+    let mid = Color::rgb(0, 100, 200).lerp(Color::rgb(100, 200, 0), 0.5)
+    assert_eq(mid.r, 50)
+    assert_eq(mid.g, 150)
+    assert_eq(mid.b, 100)
+    assert_eq(Color::rgb(100, 100, 100).darken(1.0).pack(), 0)
+    assert_eq(Color::rgb(100, 100, 100).lighten(1.0).pack(), 0xffffff)
+    // `t` is clamped to 0..1.
+    assert_eq(Color::rgb(10, 20, 30).lerp(Color::white(), 5.0).pack(), 0xffffff)
+    assert_eq(Color::rgb(10, 20, 30).lerp(Color::white(), -1.0).pack(), 0x0a141e)
+}
+
+test "colors produce ansi sequences" {
+    let c = Color::rgb(255, 128, 0)
+    assert_eq(c.ansi_fg(), "{Char::from_code(27)}[38;2;255;128;0m")
+    assert_eq(c.ansi_bg(), "{Char::from_code(27)}[48;2;255;128;0m")
+    assert_eq(c.ansi256_fg().starts_with("{Char::from_code(27)}[38;5;"), true)
+    assert_eq(c.index256() >= 16 && c.index256() <= 231, true)
+    assert_eq(Color::black().index256(), 16)
+    assert_eq(Color::white().index256(), 231)
+}
+
+// ---------------------------------------------------------------------------
+// Vectors, rectangles and collisions
+// ---------------------------------------------------------------------------
+
+test "vec2 arithmetic" {
+    let a = Vec2::new(3.0, 4.0)
+    assert_eq(a.length(), 5.0)
+    assert_eq(a.length_sq(), 25.0)
+    assert_eq(a.add(Vec2::new(1.0, 1.0)).x, 4.0)
+    assert_eq(a.sub(Vec2::new(1.0, 1.0)).y, 3.0)
+    assert_eq(a.scale(2.0).length(), 10.0)
+    assert_eq(a.neg().x, -3.0)
+    assert_eq(a.dot(Vec2::new(1.0, 0.0)), 3.0)
+    assert_eq(a.perp().x, -4.0)
+    assert_eq(near(a.normalize().length(), 1.0, 0.0001), true)
+    assert_eq(a.distance(Vec2::zero()), 5.0)
+    assert_eq(Vec2::zero().length(), 0.0)
+    assert_eq(Vec2::zero().normalize().length(), 0.0)
+    assert_eq(Vec2::from_angle(0.0, 2.0).x, 2.0)
+    assert_eq(near(Vec2::from_angle(1.5707963, 3.0).y, 3.0, 0.001), true)
+}
+
+test "vec2 rotate, lerp and clamp_length" {
+    let r = Vec2::new(1.0, 0.0).rotate(1.5707963)
+    assert_eq(near(r.x, 0.0, 0.001), true)
+    assert_eq(near(r.y, 1.0, 0.001), true)
+    assert_eq(Vec2::new(0.0, 0.0).lerp(Vec2::new(10.0, 20.0), 0.25).y, 5.0)
+    assert_eq(Vec2::new(3.0, 4.0).clamp_length(2.0).length() <= 2.0001, true)
+    assert_eq(Vec2::new(1.0, 0.0).clamp_length(2.0).length(), 1.0)
+    assert_eq(near(Vec2::new(1.0, 1.0).angle(), 0.785398, 0.001), true)
+}
+
+test "ivec2 equality" {
+    assert_eq(IVec2::new(2, 3).same(IVec2::new(2, 3)), true)
+    assert_eq(IVec2::new(2, 3).same(IVec2::new(3, 2)), false)
+    assert_eq(IVec2::new(2, 3).add(IVec2::new(1, -1)).same(IVec2::new(3, 2)), true)
+}
+
+test "rect edges, center and contains" {
+    let r = Rect::new(10.0, 20.0, 30.0, 40.0)
+    assert_eq(r.left(), 10.0)
+    assert_eq(r.right(), 40.0)
+    assert_eq(r.top(), 20.0)
+    assert_eq(r.bottom(), 60.0)
+    assert_eq(r.center_x(), 25.0)
+    assert_eq(r.center_y(), 40.0)
+    assert_eq(r.size().x, 30.0)
+    assert_eq(r.contains(Vec2::new(25.0, 40.0)), true)
+    assert_eq(r.contains(Vec2::new(5.0, 40.0)), false)
+    assert_eq(Rect::from_ints(1, 2, 3, 4).w, 3.0)
+}
+
+test "rect intersection, inflate and translate" {
+    let a = Rect::new(0.0, 0.0, 10.0, 10.0)
+    let b = Rect::new(5.0, 5.0, 10.0, 10.0)
+    assert_eq(a.intersects(b), true)
+    assert_eq(a.intersects(Rect::new(20.0, 20.0, 5.0, 5.0)), false)
+    assert_eq(a.intersects(Rect::new(10.0, 0.0, 5.0, 5.0)), false)
+    let i = a.intersection(b)
+    assert_eq(i.x, 5.0)
+    assert_eq(i.y, 5.0)
+    assert_eq(i.w, 5.0)
+    assert_eq(i.h, 5.0)
+    assert_eq(a.inflated(1.0, 2.0).w, 12.0)
+    assert_eq(a.inflated(1.0, 2.0).h, 14.0)
+    assert_eq(a.translated(3.0, 4.0).x, 3.0)
+    assert_eq(a.moved_to(7.0, 8.0).y, 8.0)
+    assert_eq(a.overlaps(b), true)
+}
+
+test "aabb, circle and penetration helpers" {
+    let a = Rect::new(0.0, 0.0, 10.0, 10.0)
+    let b = Rect::new(8.0, 4.0, 10.0, 10.0)
+    assert_eq(aabb(a, b), true)
+    assert_eq(aabb(a, Rect::new(20.0, 0.0, 1.0, 1.0)), false)
+    assert_eq(point_in_rect(Vec2::new(1.0, 1.0), a), true)
+    assert_eq(circle_circle(0.0, 0.0, 5.0, 8.0, 0.0, 5.0), true)
+    assert_eq(circle_circle(0.0, 0.0, 5.0, 11.0, 0.0, 5.0), false)
+    assert_eq(circle_rect(5.0, 5.0, 1.0, a), true)
+    assert_eq(circle_rect(15.0, 5.0, 1.0, a), false)
+    assert_eq(circle_aabb(15.0, 5.0, 6.0, a), true)
+    let p = penetration(a, b)
+    assert_eq(p.x, 2.0)
+    assert_eq(p.y, 6.0)
+    let none = penetration(a, Rect::new(20.0, 20.0, 2.0, 2.0))
+    assert_eq(none.x, 0.0)
+    assert_eq(none.y, 0.0)
+}
+
+// ---------------------------------------------------------------------------
+// Math, easing, tween, timing
+// ---------------------------------------------------------------------------
+
+test "math helpers" {
+    assert_eq(clamp(5.0, 0.0, 1.0), 1.0)
+    assert_eq(clamp(-5.0, 0.0, 1.0), 0.0)
+    assert_eq(clamp(0.5, 0.0, 1.0), 0.5)
+    assert_eq(clamp_int(7, 0, 5), 5)
+    assert_eq(clamp_int(-2, 0, 5), 0)
+    assert_eq(max_int(3, 9), 9)
+    assert_eq(min_int(3, 9), 3)
+    assert_eq(max_f(1.5, 2.5), 2.5)
+    assert_eq(min_f(1.5, 2.5), 1.5)
+    assert_eq(lerp(10.0, 20.0, 0.5), 15.0)
+    assert_eq(sign(-3.0), -1.0)
+    assert_eq(sign(0.0), 0.0)
+    assert_eq(move_toward(0.0, 10.0, 3.0), 3.0)
+    assert_eq(move_toward(9.0, 10.0, 3.0), 10.0)
+    assert_eq(move_toward(10.0, 0.0, 4.0), 6.0)
+    assert_eq(wrap_int(11, 0, 10), 1)
+    assert_eq(wrap_int(-1, 0, 10), 9)
+    assert_eq(near(wrap_f(6.5, 0.0, 6.2831853), 0.2168147, 0.001), true)
+    assert_eq(snap(1.3, 0.5), 1.5)
+    assert_eq(abs_int(-4), 4)
+    assert_eq(abs_f(-2.5), 2.5)
+    assert_eq(sqrt_f(16.0), 4.0)
+    assert_eq(near(sin_f(0.0), 0.0, 0.0001), true)
+    assert_eq(near(cos_f(0.0), 1.0, 0.0001), true)
+    assert_eq(near(atan2_f(1.0, 1.0), 0.785398, 0.001), true)
+    assert_eq(pow_f(2.0, 10.0), 1024.0)
+}
+
+test "easing curves hit their endpoints" {
+    assert_eq(ease_linear(0.0), 0.0)
+    assert_eq(ease_linear(1.0), 1.0)
+    assert_eq(ease_in_quad(0.5), 0.25)
+    assert_eq(ease_out_quad(0.5), 0.75)
+    assert_eq(ease_in_out_quad(0.5), 0.5)
+    assert_eq(ease_in_cubic(0.5), 0.125)
+    assert_eq(near(ease_out_cubic(0.5), 0.875, 0.0001), true)
+    assert_eq(ease_in_out_cubic(0.0), 0.0)
+    assert_eq(near(ease_in_out_cubic(1.0), 1.0, 0.000001), true)
+    assert_eq(near(ease_out_back(0.0), 0.0, 0.000001), true)
+    assert_eq(near(ease_out_back(1.0), 1.0, 0.0001), true)
+    assert_eq(ease_out_bounce(0.0), 0.0)
+    assert_eq(near(ease_out_bounce(1.0), 1.0, 0.001), true)
+    assert_eq(near(ease_out_elastic(0.0), 0.0, 0.0001), true)
+    assert_eq(ease_out_elastic(0.5) > 1.0, true)
+    assert_eq(near(ease_out_elastic(1.0), 1.0, 0.0001), true)
+    assert_eq(ease(EASE_LINEAR, 0.3), 0.3)
+    assert_eq(ease(EASE_IN_QUAD, 0.5), 0.25)
+    assert_eq(ease(999, 0.3), 0.3)
+}
+
+test "tween advances over its duration" {
+    var t = Tween::new(0.0, 100.0, 1000.0, EASE_LINEAR)
+    assert_eq(t.progress(), 0.0)
+    assert_eq(t.value, 0.0)
+    t.update(250.0)
+    assert_eq(t.progress(), 0.25)
+    assert_eq(t.value, 25.0)
+    assert_eq(t.done, false)
+    t.update(1000.0)
+    assert_eq(t.progress(), 1.0)
+    assert_eq(t.value, 100.0)
+    assert_eq(t.done, true)
+    t.reset(10.0, 20.0, 500.0)
+    assert_eq(t.value, 10.0)
+    assert_eq(t.done, false)
+    t.update(250.0)
+    assert_eq(near(t.value, 15.0, 0.001), true)
+    restart_tween(t)
+    assert_eq(t.value, 10.0)
+    assert_eq(t.progress(), 0.0)
+    var instant = Tween::new(5.0, 6.0, 0.0, EASE_LINEAR)
+    instant.update(1.0)
+    assert_eq(instant.value, 6.0)
+}
+
+test "fixed step accumulates whole steps" {
+    var f = FixedStep::new(30)
+    assert_eq(f.step_ms, 33)
+    assert_eq(f.advance(16), 0)
+    assert_eq(f.advance(16), 0)
+    assert_eq(f.advance(16), 1)
+    assert_eq(f.advance(100), 3)
+    var slow = FixedStep::new(1)
+    assert_eq(slow.step_ms, 1000)
+    assert_eq(slow.advance(2500), 2)
+}
+
+// ---------------------------------------------------------------------------
+// Sprites
+// ---------------------------------------------------------------------------
+
+test "sprite rows and palette" {
+    let art = "ab\ncd\n\n"
+    let rows = sprite_rows(art)
+    assert_eq(rows.len(), 2)
+    assert_eq(rows[0], "ab")
+    let pal = parse_palette("a=#ff0000; b=#00ff00")
+    assert_eq(pal.get("a"), Some(0xff0000))
+    assert_eq(pal.get("b"), Some(0x00ff00))
+    assert_eq(pal.get("zz"), None)
+}
+
+test "sprite parse and lookup" {
+    let sp = Sprite::parse("xy\nzw")
+    assert_eq(sp.at(0, 0), "x")
+    assert_eq(sp.at(1, 1), "w")
+    assert_eq(sp.at(9, 9), " ")
+    assert_eq(sp.joined(), "xy|zw")
+}
+
+// ---------------------------------------------------------------------------
+// Canvas (cell and web)
+// ---------------------------------------------------------------------------
+
+test "cell canvas draws text and renders rows" {
+    var c = Canvas::cell(6, 2, Color::black(), true)
+    c.clear()
+    c.text(1, 0, "hi", Color::white())
+    assert_eq(c.render_text(), " hi   \n      \n")
+    assert_eq(c.dirty_count(), 2)
+    assert_eq(c.is_cell(), true)
+    assert_eq(c.is_web(), false)
+}
+
+test "cell canvas clips drawing to its bounds" {
+    var c = Canvas::cell(4, 2, Color::black(), true)
+    c.clear()
+    c.box(-2, -2, 3, 3, Color::red(), "#")
+    c.text(-1, 0, "abc", Color::white())
+    c.text(3, 1, "xyz", Color::white())
+    assert_eq(c.render_text(), "bc  \n   x\n")
+}
+
+test "cell canvas box, rect and frame_rect" {
+    var c = Canvas::cell(4, 4, Color::black(), true)
+    c.clear()
+    c.box(1, 1, 2, 1, Color::red(), "#")
+    assert_eq(c.render_text().split("\n")[1], " ## ")
+    c.clear()
+    c.rect(0, 0, 1, 1, Color::blue())
+    assert_eq(c.render_text().split("\n")[0], "    ")
+    c.clear()
+    c.frame_rect(0, 0, 4, 3, Color::red())
+    let rows = c.render_text().split("\n")
+    assert_eq(rows[0], "####")
+    assert_eq(rows[1], "#  #")
+    assert_eq(rows[2], "####")
+    assert_eq(rows[3], "    ")
+}
+
+test "cell canvas pixel, circle and line" {
+    var c = Canvas::cell(9, 9, Color::black(), false)
+    c.clear()
+    c.pixel(4, 4, Color::white())
+    assert_eq(c.bgs[4 * 9 + 4], Color::white().pack())
+    assert_eq(c.bgs[0], Color::black().pack())
+    assert_eq(c.render_text().split("\n")[4], "         ")
+    c.plain = true
+    c.clear()
+    c.line(0.0, 0.0, 8.0, 0.0, Color::white())
+    assert_eq(c.render_text().split("\n")[0], "#########")
+    c.clear()
+    c.circle(4.0, 4.0, 3.0, Color::white())
+    assert_eq(c.render_text().split("\n")[4].contains("o"), true)
+    assert_eq(c.render_text().split("\n")[0].contains("o"), false)
+    c.clear()
+    c.circle(4.0, 4.0, 3.0, Color::white())
+    assert_eq(c.render_text().split("\n")[1].contains("o"), true)
+}
+
+test "frozen layer survives clear" {
+    var c = Canvas::cell(4, 2, Color::black(), true)
+    c.clear()
+    c.text(0, 0, "AB", Color::white())
+    c.freeze()
+    c.clear()
+    assert_eq(c.render_text(), "AB  \n    \n")
+    c.text(3, 1, "z", Color::white())
+    assert_eq(c.render_text(), "AB  \n   z\n")
+    c.clear()
+    assert_eq(c.render_text(), "AB  \n    \n")
+}
+
+test "layer_box paints through the frozen layer" {
+    var c = Canvas::cell(4, 2, Color::black(), true)
+    c.clear()
+    c.box(0, 0, 4, 1, Color::red(), "#")
+    c.freeze()
+    c.clear()
+    assert_eq(c.render_text().split("\n")[0], "####")
+    c.layer_box(1, 0, 2, 1, Color::black(), " ")
+    assert_eq(c.render_text().split("\n")[0], "#  #")
+    // The clear restored four cells and layer_box repainted two of them.
+    assert_eq(c.dirty_count(), 4)
+    // The change is part of the layer, so it comes back after a clear.
+    c.clear()
+    assert_eq(c.render_text().split("\n")[0], "#  #")
+    assert_eq(c.dirty_count(), 0)
+}
+
+test "layer_box without a frozen layer draws normally" {
+    var c = Canvas::cell(3, 1, Color::black(), true)
+    c.clear()
+    c.layer_box(0, 0, 3, 1, Color::red(), "=")
+    assert_eq(c.render_text(), "===\n")
+}
+
+test "reset forgets the layer and every mark" {
+    var c = Canvas::cell(3, 1, Color::black(), true)
+    c.clear()
+    c.box(0, 0, 3, 1, Color::red(), "#")
+    c.freeze()
+    c.reset()
+    assert_eq(c.render_text(), "   \n")
+    assert_eq(c.dirty_count(), 0)
+    c.clear()
+    assert_eq(c.render_text(), "   \n")
+}
+
+test "web canvas encodes drawing commands" {
+    var c = Canvas::web(10, 10, Color::rgb(1, 2, 3))
+    c.clear()
+    assert_eq(c.encode(), "C #010203\n")
+    c.box(1, 2, 3, 4, Color::rgb(255, 0, 0), "#")
+    c.rect(0, 0, 1, 1, Color::rgb(0, 255, 0))
+    c.text(2, 3, "hi", Color::white())
+    c.circle(5.0, 5.0, 2.0, Color::rgb(0, 0, 255))
+    let out = c.encode()
+    assert_eq(out.contains("R 1 2 3 4 #ff0000"), true)
+    assert_eq(out.contains("R 0 0 1 1 #00ff00"), true)
+    assert_eq(out.contains("T 2 3 "), true)
+    assert_eq(out.contains("hi"), true)
+    assert_eq(out.contains("O 5.00 5.00 2.00 #0000ff"), true)
+    assert_eq(c.is_web(), true)
+    assert_eq(c.is_cell(), false)
+}
+
+test "web canvas replays its layer after every clear" {
+    var c = Canvas::web(10, 10, Color::black())
+    c.clear()
+    c.box(0, 0, 10, 1, Color::rgb(40, 40, 40), "#")
+    c.freeze()
+    c.clear()
+    c.text(1, 1, "a", Color::white())
+    let out = c.encode()
+    let lines = out.split("\n")
+    assert_eq(lines[0], "C #000000")
+    // The layer still holds the clear command recorded before `freeze`.
+    assert_eq(lines[1], "C #000000")
+    assert_eq(lines[2], "R 0 0 10 1 #282828")
+    assert_eq(lines[3].starts_with("T 1 1 "), true)
+    // A layer_box on the web canvas becomes another layer command.
+    c.layer_box(2, 0, 3, 1, Color::rgb(9, 9, 9), " ")
+    c.clear()
+    let again = c.encode()
+    assert_eq(again.contains("R 2 0 3 1 #090909"), true)
+}
+
+test "canvas for_backend picks the canvas kind" {
+    assert_eq(Canvas::for_backend(BACKEND_TERM, 8, 4, Color::black()).is_cell(), true)
+    assert_eq(Canvas::for_backend(BACKEND_ASCII, 8, 4, Color::black()).is_cell(), true)
+    assert_eq(Canvas::for_backend(BACKEND_WEB, 8, 4, Color::black()).is_web(), true)
+}
+
+// ---------------------------------------------------------------------------
+// Tile maps and bodies
+// ---------------------------------------------------------------------------
+
+fn sample_tileset() -> TileSet {
+    var ts = TileSet::new()
+    ts.define("#", "#", Color::gray(), Color::black(), "solid,wall")
+    ts.define("o", "o", Color::yellow(), Color::black(), "coin")
+    ts.define("^", "^", Color::red(), Color::black(), "solid,hazard")
+    return ts
+}
+
+test "tileset define, ids and flags" {
+    var ts = sample_tileset()
+    assert_eq(ts.len(), 4)
+    assert_eq(ts.id_of("#"), 1)
+    assert_eq(ts.id_of("o"), 2)
+    assert_eq(ts.id_of("?"), -1)
+    assert_eq(ts.tile(1).solid, true)
+    assert_eq(ts.tile(2).solid, false)
+    assert_eq(ts.tile(1).tag, "solid,wall")
+    assert_eq(ts.tile(99).key, " ")
+    assert_eq(ts.tile(-3).key, " ")
+}
+
+test "tilemap from art reads cells and solidity" {
+    let art = "....\n.#..\n..o.\n..^."
+    let map = TileMap::from_art(art, 1.0, sample_tileset())
+    assert_eq(map.cols, 4)
+    assert_eq(map.rows, 4)
+    assert_eq(map.at(1, 1), 1)
+    assert_eq(map.at(2, 2), 2)
+    assert_eq(map.at(0, 0), 0)
+    assert_eq(map.at(-1, 0), -1)
+    assert_eq(map.at(4, 0), -1)
+    assert_eq(map.is_solid(1, 1), true)
+    assert_eq(map.is_solid(2, 2), false)
+    assert_eq(map.is_solid(-1, 0), true)
+    assert_eq(map.is_open(2, 2), true)
+    assert_eq(map.in_bounds(3, 3), true)
+    assert_eq(map.in_bounds(4, 3), false)
+    assert_eq(map.has_tag(1, 1, "wall"), true)
+    assert_eq(map.has_tag(2, 2, "coin"), true)
+    assert_eq(map.has_tag(2, 2, "wall"), false)
+    assert_eq(map.tag_at(0, 0), "")
+}
+
+test "tilemap set, clear_cell and set_solid" {
+    var map = TileMap::from_art("....\n....\n....\n....", 1.0, sample_tileset())
+    map.set(1, 1, 1)
+    assert_eq(map.is_solid(1, 1), true)
+    assert_eq(map.at(1, 1), 1)
+    map.clear_cell(1, 1)
+    assert_eq(map.is_solid(1, 1), false)
+    assert_eq(map.at(1, 1), 0)
+    map.set_solid(0, 0, true)
+    assert_eq(map.is_solid(0, 0), true)
+    assert_eq(map.at(0, 0), 0)
+    // Out of bounds writes are ignored.
+    map.set(9, 9, 1)
+    map.set_solid(-1, -1, true)
+    assert_eq(map.at(9, 9), -1)
+}
+
+test "tilemap world coordinates and rect queries" {
+    let map = TileMap::from_art("....\n.#..\n....\n....", 2.0, sample_tileset())
+    assert_eq(map.col_of(5.0), 2)
+    assert_eq(map.row_of(3.0), 1)
+    assert_eq(map.rect_solid(Rect::new(2.0, 2.0, 1.0, 1.0)), true)
+    assert_eq(map.rect_solid(Rect::new(0.0, 0.0, 1.0, 1.0)), false)
+    assert_eq(map.rect_solid(Rect::new(-1.0, 0.0, 1.0, 1.0)), true)
+}
+
+test "each_cell_in visits tagged cells" {
+    var map = TileMap::from_art("oo..\n..^.\n....\n....", 1.0, sample_tileset())
+    var seen = 0
+    var coins = 0
+    let visit = |cx: Int, cy: Int, tag: String| {
+        seen = seen + 1
+        if tag.contains("coin") { coins = coins + 1 }
+        return true
+    }
+    map.each_cell_in(Rect::new(0.0, 0.0, 4.0, 3.0), visit)
+    assert_eq(seen, 3)
+    assert_eq(coins, 2)
+    var early = 0
+    let stop = |cx: Int, cy: Int, tag: String| {
+        early = early + 1
+        return false
+    }
+    map.each_cell_in(Rect::new(0.0, 0.0, 4.0, 3.0), stop)
+    assert_eq(early, 1)
+}
+
+test "compile_map merges runs and draw_ops paints them" {
+    let map = TileMap::from_art("###.\n..o.\n....\n....", 1.0, sample_tileset())
+    let ops = compile_map(map)
+    assert_eq(ops.len(), 2)
+    assert_eq(ops[0].x, 0)
+    assert_eq(ops[0].y, 0)
+    assert_eq(ops[0].s, "###")
+    assert_eq(ops[1].x, 2)
+    assert_eq(ops[1].s, "o")
+    var c = Canvas::cell(4, 4, Color::black(), true)
+    c.clear()
+    draw_ops(c, ops, 0, 0, 4, 4, Color::black())
+    let rows = c.render_text().split("\n")
+    assert_eq(rows[0], "### ")
+    assert_eq(rows[1], "  o ")
+    assert_eq(rows[2], "    ")
+}
+
+test "draw_ops scrolls and clips with the camera" {
+    let map = TileMap::from_art("####\n####\n####\n####", 1.0, sample_tileset())
+    let ops = compile_map(map)
+    var c = Canvas::cell(2, 2, Color::black(), true)
+    c.clear()
+    draw_ops(c, ops, 2, 1, 2, 2, Color::black())
+    assert_eq(c.render_text(), "##\n##\n")
+    var empty = Canvas::cell(2, 2, Color::black(), true)
+    empty.clear()
+    draw_ops(empty, ops, 9, 9, 2, 2, Color::black())
+    assert_eq(empty.render_text(), "  \n  \n")
+}
+
+test "body integrates acceleration and gravity" {
+    var b = Body::new(0.0, 0.0, 1.0, 1.0)
+    b.gravity = 10.0
+    b.integrate(1.0)
+    assert_eq(b.vy, 10.0)
+    assert_eq(b.y, 10.0)
+    b.integrate(0.0)
+    assert_eq(b.y, 10.0)
+    b.vy = 0.0
+    b.integrate_ms(500)
+    assert_eq(near(b.vy, 5.0, 0.001), true)
+    b.stop()
+    assert_eq(b.vy, 0.0)
+    assert_eq(b.center().x, 0.5)
+    assert_eq(b.rect().w, 1.0)
+}
+
+test "body friction, max speed and bouncing" {
+    var b = Body::new(0.0, 0.0, 1.0, 1.0)
+    b.vx = 10.0
+    b.max_speed = 4.0
+    b.integrate(0.1)
+    assert_eq(near(b.vx, 4.0, 0.01), true)
+    var f = Body::new(0.0, 0.0, 1.0, 1.0)
+    f.vx = 10.0
+    f.friction = 1.0
+    f.integrate(0.5)
+    assert_eq(near(f.vx, 5.0, 0.001), true)
+    var inside = Body::new(0.5, 0.5, 1.0, 1.0)
+    inside.vx = 5.0
+    inside.vy = 5.0
+    assert_eq(inside.bounce_bounds(Rect::new(0.0, 0.0, 2.0, 2.0)), false)
+    var r = Body::new(1.5, -0.5, 1.0, 1.0)
+    r.vx = 5.0
+    r.vy = -5.0
+    let hit = r.bounce_bounds(Rect::new(0.0, 0.0, 2.0, 2.0))
+    assert_eq(hit, true)
+    assert_eq(r.vx, -5.0)
+    assert_eq(r.vy, 5.0)
+    assert_eq(r.x, 1.0)
+    assert_eq(r.y, 0.0)
+    var left = Body::new(-1.0, 5.0, 1.0, 1.0)
+    left.vx = -3.0
+    assert_eq(left.bounce_bounds(Rect::new(0.0, 0.0, 4.0, 4.0)), true)
+    assert_eq(left.x, 0.0)
+    assert_eq(left.vx, 3.0)
+    assert_eq(left.y, 3.0)
+}
+
+fn floor_map() -> TileMap {
+    var ts = TileSet::new()
+    ts.define("#", "#", Color::gray(), Color::black(), "solid")
+    return TileMap::from_art("......\n......\n......\n######", 1.0, ts)
+}
+
+test "move_with_tiles lands on the floor" {
+    let map = floor_map()
+    var b = Body::new(1.0, 0.0, 0.8, 0.8)
+    let r1 = move_with_tiles(b, map, 0.0, 1.0)
+    assert_eq(r1.hit_y, false)
+    assert_eq(r1.on_floor, false)
+    let r2 = move_with_tiles(b, map, 0.0, 5.0)
+    assert_eq(r2.hit_y, true)
+    assert_eq(r2.on_floor, true)
+    assert_eq(r2.hit_ceiling, false)
+    assert_eq(near(b.y + b.h, 3.0, 0.001), true)
+    assert_eq(body_on_floor(b, map), true)
+    let r3 = move_with_tiles(b, map, 0.0, -1.0)
+    assert_eq(r3.hit_y, false)
+    assert_eq(body_on_floor(b, map), false)
+}
+
+test "move_with_tiles stops at walls and ceilings" {
+    let map = floor_map()
+    var b = Body::new(1.0, 1.0, 0.8, 0.8)
+    let r = move_with_tiles(b, map, 10.0, 0.0)
+    assert_eq(r.hit_x, true)
+    assert_eq(near(b.x + b.w, 6.0, 0.001), true)
+    var up = Body::new(1.0, 0.0, 0.8, 0.8)
+    let c = move_with_tiles(up, map, 0.0, -2.0)
+    assert_eq(c.hit_y, true)
+    assert_eq(c.hit_ceiling, true)
+    assert_eq(near(up.y, 0.0, 0.001), true)
+    // Fast moves are split into small steps and never tunnel.
+    var fast = Body::new(1.0, 0.0, 0.8, 0.8)
+    let f = move_with_tiles(fast, map, 0.0, 50.0)
+    assert_eq(f.hit_y, true)
+    assert_eq(near(fast.y + fast.h, 3.0, 0.001), true)
+}
+
+// ---------------------------------------------------------------------------
+// Particles
+// ---------------------------------------------------------------------------
+
+test "particles burst, update and expire" {
+    var p = Particles::new(7)
+    assert_eq(p.items.len(), 0)
+    p.burst(10.0, 10.0, 12, 20.0, 0.5, Color::red())
+    assert_eq(p.items.len(), 12)
+    p.update(0.25)
+    assert_eq(p.items.len(), 12)
+    p.update(0.5)
+    assert_eq(p.items.len(), 0)
+    p.burst_dir(5.0, 5.0, 4, 10.0, 1.0, Color::blue(), 1.0, 0.0, 0.3)
+    assert_eq(p.items.len(), 4)
+    p.clear()
+    assert_eq(p.items.len(), 0)
+}
+
+test "particles draw onto both canvas kinds" {
+    var p = Particles::new(3)
+    p.burst(2.0, 2.0, 8, 4.0, 1.0, Color::yellow())
+    var c = Canvas::cell(8, 8, Color::black(), true)
+    c.clear()
+    p.draw(c)
+    assert_eq(c.dirty_count() > 0, true)
+    var w = Canvas::web(8, 8, Color::black())
+    w.clear()
+    p.draw_at(w, 1.0, 1.0)
+    assert_eq(w.encode().contains("R "), true)
+}
+
+test "panel fills and frames a rectangle" {
+    var c = Canvas::cell(12, 6, Color::black(), true)
+    c.clear()
+    c.panel(2, 1, 8, 4, Color::hex(0x101020), Color::hex(0x4040ff))
+    let rows = c.render_text().split("\n")
+    assert_eq(rows[1].starts_with("  #"), true)
+    assert_eq(rows[4].starts_with("  #"), true)
+    var w = Canvas::web(12, 6, Color::black())
+    w.clear()
+    w.panel(2, 1, 8, 4, Color::hex(0x101020), Color::hex(0x4040ff))
+    let enc = w.encode()
+    assert_eq(enc.contains("R 2 1 8 4"), true)
+    assert_eq(enc.contains("B 2 1 8 4"), true)
+}
+test "points draws a batch of single cells" {
+    var c = Canvas::cell(10, 4, Color::black(), true)
+    c.clear()
+    c.points([1, 2, 3], [1, 1, 1], [Color::white()])
+    assert_eq(c.dirty_count(), 3)
+    assert_eq(c.render_text().split("\n")[1].trim(), "···")
+    c.clear()
+    c.points([0, 9, 99], [0, 3, 3], [Color::red(), Color::green(), Color::blue()])
+    // Three cells restored by `clear` plus the two in bounds points.
+    assert_eq(c.dirty_count(), 5)
+    var w = Canvas::web(10, 4, Color::black())
+    w.clear()
+    w.points([1, 2], [1, 1], [Color::red()])
+    assert_eq(w.encode().contains("R 1 1 1 1 #"), true)
+}
+// ---------------------------------------------------------------------------
+// Score tables
+// ---------------------------------------------------------------------------
+
+test "scores sort, cut and report the best" {
+    var table: List<ScoreEntry> = List::new()
+    table = add_score(table, "ann", 120, 3)
+    table = add_score(table, "bob", 300, 3)
+    table = add_score(table, "cid", 50, 3)
+    assert_eq(table.len(), 3)
+    assert_eq(table[0].name, "bob")
+    assert_eq(table[1].name, "ann")
+    assert_eq(table[2].name, "cid")
+    table = add_score(table, "dee", 500, 3)
+    assert_eq(table.len(), 3)
+    assert_eq(table[0].name, "dee")
+    assert_eq(best_score(table), 500)
+    assert_eq(best_score(List::new()), 0)
+    let lines = format_scores(table, 2)
+    assert_eq(lines.len(), 2)
+    assert_eq(lines[0], "1. dee  500")
+    assert_eq(lines[1], "2. bob  300")
+    assert_eq(format_scores(table, 10).len(), 3)
+}
+
+test "scores save and load round trip" {
+    let path = "/tmp/cantle_game_test_scores/scores.tsv"
+    var table: List<ScoreEntry> = List::new()
+    table = add_score(table, "ann", 120, 5)
+    table = add_score(table, "bob", 300, 5)
+    assert_eq(save_scores(path, table), true)
+    let loaded = load_scores(path)
+    assert_eq(loaded.len(), 2)
+    assert_eq(loaded[0].name, "bob")
+    assert_eq(loaded[0].score, 300)
+    assert_eq(loaded[1].name, "ann")
+    assert_eq(loaded[1].score, 120)
+    assert_eq(best_score(loaded), 300)
+    // A missing file is an empty table, not an error.
+    assert_eq(load_scores("/tmp/cantle_game_test_scores/none.tsv").len(), 0)
+    assert_eq(default_score_path("snake").contains("snake"), true)
+    assert_eq(scores_dir().is_empty(), false)
+}
+
+// ---------------------------------------------------------------------------
+// Scene stack
+// ---------------------------------------------------------------------------
+
+test "scene stack pushes, pauses and pops" {
+    var stack: SceneStack<Int> = SceneStack::new()
+    assert_eq(stack.is_empty(), true)
+    assert_eq(stack.depth(), 0)
+    stack.push("menu", 1)
+    stack.push("level", 2)
+    assert_eq(stack.depth(), 2)
+    assert_eq(stack.contains("menu"), true)
+    assert_eq(stack.contains("level"), true)
+    assert_eq(stack.contains("other"), false)
+    assert_eq(stack.items[0].paused, true)
+    assert_eq(stack.items[1].paused, false)
+    let top = stack.pop()
+    assert_eq(top.is_some(), true)
+    assert_eq(stack.depth(), 1)
+    assert_eq(stack.items[0].paused, false)
+    stack.replace("settings", 9)
+    assert_eq(stack.items[0].name, "settings")
+    assert_eq(stack.items[0].data, 9)
+    stack.reset("game", 5)
+    assert_eq(stack.depth(), 1)
+    assert_eq(stack.items[0].name, "game")
+    stack.set_paused(true)
+    assert_eq(stack.items[0].paused, true)
+    let gone = stack.pop()
+    assert_eq(gone.is_some(), true)
+    assert_eq(stack.is_empty(), true)
+    assert_eq(stack.pop().is_some(), false)
+    stack.replace("solo", 3)
+    assert_eq(stack.depth(), 1)
+}

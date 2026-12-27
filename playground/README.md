@@ -38,7 +38,7 @@ playground/
   index.html               the page (markup and CSS, no framework)
   app.js                   editor, gutter, share links, console rendering, worker lifecycle
   worker.js                loads cantle_playground.wasm and runs one source string per message
-  cantle_playground.wasm   the interpreter, prebuilt (767,179 bytes, wasm-opt -Oz)
+  cantle_playground.wasm   the interpreter, prebuilt (1,094,623 bytes, wasm-opt -Oz)
   verify/                  headless Chromium screenshots taken from the running page
   crate/                   the Rust crate that builds the wasm module (and a native CLI)
 ```
@@ -92,7 +92,7 @@ wasm-opt -Oz --enable-bulk-memory --enable-bulk-memory-opt \
   -o ../../cantle_playground.wasm
 ```
 
-The checked-in module is 767,179 bytes after `wasm-opt -Oz` (about 870 KB before it).
+The checked-in module is 1,094,623 bytes after `wasm-opt -Oz` (the interpreter gained tensors, DOM support and UI builtins since the first build).
 
 ### The C ABI the page uses
 

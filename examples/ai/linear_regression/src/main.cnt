@@ -1,0 +1,38 @@
+// Fits y = w * x + b to noisy points with plain gradient descent.
+// Uses only std.tensor and std.grad; no packages are needed.
+use std.tensor.*
+use std.io.println
+
+fn main() {
+    // Six points sampled from y = 2x + 1 with a little noise.
+    let xs = from_list([[0.0], [1.0], [2.0], [3.0], [4.0], [5.0]])
+    let ys = from_list([[1.1], [2.9], [5.1], [6.8], [9.2], [11.0]])
+
+    // Parameters start at zero. requires_grad makes them leaves of the graph.
+    let w = zeros([1, 1], true)
+    let b = zeros([1], true)
+    let lr = 0.03
+
+    println("epoch   loss")
+    for epoch in 0..<401 {
+        let pred = xs.matmul(w) + b
+        let loss = mse_loss(pred, ys)
+        if epoch % 100 == 0 {
+            println("{epoch}   {loss.item()}")
+        }
+        // The forward pass built the graph; backward() accumulates gradients
+        // into .grad() of every leaf that took part.
+        loss.backward()
+        let gw = w.grad().unwrap()
+        let gb = b.grad().unwrap()
+        w.assign(w - gw * lr)
+        b.assign(b - gb * lr)
+        w.zero_grad()
+        b.zero_grad()
+    }
+
+    println("learned w = {w.item()}, b = {b.item()}")
+    let pred = xs.matmul(w) + b
+    println("final mse = {mse_loss(pred, ys).item()}")
+    println("prediction for x = 6: {(from_list([[6.0]]).matmul(w) + b).item()}")
+}

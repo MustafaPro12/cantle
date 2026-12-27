@@ -1,19 +1,20 @@
 # Cantle compiler and interpreter — 0.1 "Kıvılcım"
 
 This directory holds the Cantle toolchain: a lexer, a parser with error recovery, diagnostics,
-a tree-walking interpreter, a multi-file module loader, a package manager, a REPL and the `cantle`
-command line tool. **Cantle programs run today**: `cantle run examples/fizzbuzz.cnt` executes the
+a gradual type checker, a tree-walking interpreter, a multi-file module loader, a package manager,
+a REPL and the `cantle` command line tool. **Cantle programs run today**: `cantle run examples/fizzbuzz.cnt` executes the
 parser tree directly with owned, garbage-collection-free values, `cantle eval` / `cantle test`
 evaluate expressions and `test "name" { ... }` blocks, `cantle repl` is an interactive session, and
 `cantle new` / `add` / `install` / `publish` manage projects and packages from a registry.
 
-The static front end (name resolution, type checking, borrow and effect checking) and code generation
-do not exist yet. `cantle-interp` is a *dynamic prototype*: type annotations are parsed and ignored,
-and every rule that a future compiler would check statically (mutability, `inout`/`sink` passing,
-pattern coverage, types of operands) is checked at run time with an English diagnostic that points at
-the source line and column. `cantle check`, `cantle parse` and `cantle lex` are unchanged from the
-0.1 skeleton and still only do lexical and syntax analysis. All diagnostics, CLI messages and help
-texts are in English.
+The static front end has a first stage: `cantle-typeck` is a *gradual* type checker that `cantle
+check` runs after parsing. Annotations are enforced statically (`T0xxx` diagnostics), unannotated
+code falls back to dynamic typing (`Any`), and borrow checking, full effect checking and code
+generation do not exist yet. `cantle-interp` is still a *dynamic prototype*: it runs programs
+without consulting the checker, and every rule it does not check statically (mutability,
+`inout`/`sink` passing, types of operands, pattern coverage) is checked at run time with an English
+diagnostic that points at the source line and column. `cantle parse` and `cantle lex` only do
+syntax and lexical analysis. All diagnostics, CLI messages and help texts are in English.
 
 Written in Rust (workspace version 0.1.0, edition 2021, minimum Rust 1.75). The only external
 dependency is `unicode-ident` (Unicode identifier rules); there are no others.
@@ -25,13 +26,15 @@ dependency is `unicode-ident` (Unicode identifier rules); there are no others.
 | Lexer (`cantle-lexer`) | Done — the whole language reference §2: comments, strings, raw strings, interpolation, numbers, labels, newline rules |
 | Parser (`cantle-parser`) | Done — the full item/statement/expression/pattern/type grammar, error recovery, depth and diagnostic limits |
 | Diagnostics (`cantle-diag`) | Done — English human-readable and JSON output, `E00xx` codes |
+| Type checker (`cantle-typeck`) | Done (gradual, 0.1) — annotation checking, local inference, generics by unification, match exhaustiveness, `?`, effects, duplicates; `T0xxx` codes; run by `cantle check` (skip with `--no-types`) |
 | Interpreter (`cantle-interp`) | Done (0.1 dynamic prototype) — the 0.1 language: values, memory-model semantics, stdlib builtins, panics |
+| AI (`std.tensor`, `std.grad`) | Done (0.1, CPU) — dense `f64` tensors with broadcasting, `matmul`, softmax and losses, and reverse-mode automatic differentiation; no GPU kernels and no static `grad` effect yet (see [`../docs/AI.md`](../docs/AI.md)) |
 | Modules (`cantle-interp::modules`) | Done — multi-file `use`: relative and plain paths, submodules, packages, aliases, globs, `pub` exports, `pub use` re-exports, cycle detection |
 | Command line (`cantle-cli`) | Done — `lex`, `parse`, `check`, `run`, `eval`, `test`, `repl`, `new`, `init`, `add`, `remove`, `install`, `list`, `search`, `update`, `info`, `publish`, `--json`, `--registry` |
-| Packages | 9 standard packages in [`../packages/`](../packages/): `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo` (92 Cantle test blocks) |
+| Packages | 15 standard packages in [`../packages/`](../packages/): `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`, `tensor`, `ml`, `game`, `http`, `auth`, `db` (158 Cantle test blocks) |
 | Installer | [`../install.sh`](../install.sh) — `curl` one-liner, POSIX `sh`; see [`../docs/INSTALL.md`](../docs/INSTALL.md) |
 | Conformance suite | 106/106 reference blocks without diagnostics (see [CONFORMANCE.md](CONFORMANCE.md)) |
-| Name resolution, type checking, borrow checking, effect checking | **Not yet** (0.2+) |
+| Borrow checking, full effect checking, full Hindley–Milner inference | **Not yet** (0.2+) |
 | HIR / MIR / optimizations / LLVM code generation / runtime | **Not yet** (0.2+) |
 | LSP, formatter, documentation generator, debugger | **Not yet** (0.2–0.3) |
 
@@ -113,10 +116,14 @@ compiler/
    │  ├─ src/crypto.rs        # std.crypto: SHA-256/SHA-1/MD5, HMAC, PBKDF2, Base64, hex, random
    │  ├─ src/sys.rs           # std.sys: syscalls, mmap/mprotect, fork/exec/waitpid, signals
    │  ├─ src/cell.rs          # std.cell: shared mutable cells for closures
+   │  ├─ src/tensor.rs        # std.tensor: dense f64 tensors, broadcasting, kernels, softmax, losses
+   │  ├─ src/grad.rs          # std.grad: reverse-mode autodiff graph, backward pass, no_grad scopes
+   │  ├─ src/web.rs           # std.dom and std.web: browser builtins, event handlers, wasm host bridge
    │  └─ tests/
    │     ├─ interp.rs         # 40 interpreter tests
    │     ├─ modules.rs        # 19 module tests
-   │     └─ stdlib.rs         # 26 tests of std.crypto, std.net, std.http, std.sys, std.cell
+   │     ├─ stdlib.rs         # 26 tests of std.crypto, std.net, std.http, std.sys, std.cell
+   │     └─ tensor.rs         # 23 tests of std.tensor and std.grad
    ├─ cantle-codegen/         # native backend behind `cantle build`
    │  ├─ src/lib.rs           # compile(src, target) -> assembly, Target, Error
    │  ├─ src/lexer.rs         # tokens for the native subset
@@ -124,9 +131,22 @@ compiler/
    │  ├─ src/emit.rs          # x86_64-linux and i686-unknown-none assembly emission, intrinsics
    │  ├─ src/toolchain.rs     # GNU as / ld invocation, linker scripts, output formats
    │  └─ tests/codegen.rs     # 36 tests: asm shape, ops, guards, diagnostics, QEMU runs
+   ├─ cantle-typeck/          # gradual static type checker behind `cantle check`
+   │  ├─ src/lib.rs           # check_module / check_with_report -> diagnostics + TypeReport
+   │  ├─ src/types.rs         # Ty, assignable/compatible/join, generic parameter matching
+   │  ├─ src/builtins.rs      # std.* signatures, effects, built-in type arities
+   │  ├─ src/collect.rs       # module index: items, imports, type-annotation resolution
+   │  ├─ src/check.rs         # body checker: expressions, calls, statements, patterns
+   │  ├─ src/codes.rs         # T0xxx diagnostic codes
+   │  ├─ examples/check.rs    # development helper: check files from the command line
+   │  └─ tests/
+   │     ├─ typeck.rs         # 81 per-rule tests (positive and negative)
+   │     ├─ corpus.rs         # every parseable `.cnt` file in the repository checks cleanly
+   │     └─ fuzz.rs           # truncated, mutated and random inputs never panic
    └─ cantle-cli/             # the `cantle` binary
       ├─ src/main.rs          # command dispatch, run/serve/eval/test/lex/parse/check, project commands
       ├─ src/native.rs        # `cantle build`: options, target resolution, asm/bin output
+      ├─ src/web.rs           # `cantle build --target web`: CWEB bundle, embedded runtime, HTML page
       ├─ src/repl.rs          # `cantle repl`
       ├─ src/project.rs       # Cantle.toml, Cantle.lock, project root, package cache, checksums
       ├─ src/pkg.rs           # registry index, fetch/install, search, publish
@@ -137,17 +157,21 @@ compiler/
          ├─ cli.rs            # 21 end-to-end tests of lex/parse/check
          ├─ run.rs            # 38 end-to-end tests of run/serve/eval/test + robustness
          ├─ project.rs        # 14 end-to-end tests of projects, packages and the REPL
-         └─ build.rs          # 15 end-to-end tests of `cantle build` and QEMU boot
+         ├─ build.rs          # 15 end-to-end tests of `cantle build` and QEMU boot
+         └─ web.rs            # 19 end-to-end tests of `cantle build --target web`
 ```
 
 Outside `compiler/`, in the repository root: `install.sh` (the installer),
 `packages/` (the standard packages plus the generated `index.json`; `http`,
-`auth` and `db` are the server-side ones), `scripts/build-index.py`
+`auth` and `db` are the server-side ones, `tensor` and `ml` the AI ones), `scripts/build-index.py`
 (regenerates and checks `packages/index.json`), `examples/` (single-file
 examples, the multi-file `examples/modules/`, the servers under
-`examples/server/` and the native example `examples/native/`), `os/` (the
+`examples/server/`, the AI programs under `examples/ai/` and the native example
+`examples/native/`, the browser examples under `examples/web/`), `os/` (the
 CantleOS kernel, built with `cantle build --target i686-unknown-none`),
-`docs/INSTALL.md`, `docs/PACKAGES.md`, `docs/SERVER.md` and `docs/NATIVE.md`.
+`docs/INSTALL.md`, `docs/PACKAGES.md`, `docs/SERVER.md`, `docs/AI.md`,
+`docs/NATIVE.md` and `docs/WEB.md`; `web-runtime/` is the browser runtime crate (its own
+Cargo workspace, outside the compiler workspace).
 
 ## Architecture
 
@@ -179,9 +203,11 @@ cantle-cli ─────► lex / parse / check / run / eval / test / repl
 | `cantle-diag` | `Span`, `LineIndex` (LF/CRLF/CR, 1-based line/column), `Severity`, `Diagnostic` (code, span, message, label, help, notes), `Renderer` (human + JSON), `json_string`, `sort_diagnostics` | — | 7 unit |
 | `cantle-lexer` | `lex(src)` / `lex_at(src, base)`: `TokenKind`, `Token`, string interpolation (`StringPart::Text` / `Interp` + optional `FormatSpec`), comments (`//`, `///`, `//!`, nested `/* */`), newline rules | `cantle-diag`, `unicode-ident` | 27 unit |
 | `cantle-parser` | `parse(src, file)` and `parse_fragment(src, file)`; `ast.rs` with `NodeKind`, `Node`, `Element`, `Tree`; recursive-descent parser with precedence climbing, error recovery, `MAX_DEPTH = 128`, `MAX_DIAGNOSTICS = 64` | `cantle-diag`, `cantle-lexer` | 23 unit + 3 conformance + 5 fuzz |
-| `cantle-interp` | `Program` (item index), `ModuleHost` (loads the entry file and every `use`d module, resolves paths and packages, checks visibility and cycles), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics; the server-side standard library: `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell` plus the `std.fs`/`std.io`/`std.process`/`std.time`/`std.env` additions | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 40 integration + 19 modules + 26 stdlib |
+| `cantle-interp` | `Program` (item index), `ModuleHost` (loads the entry file and every `use`d module, resolves paths and packages, checks visibility and cycles), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics; the server-side standard library: `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell` plus the `std.fs`/`std.io`/`std.process`/`std.time`/`std.env` additions; the AI builtins `std.tensor` (dense `f64` tensors, broadcasting, kernels, softmax, losses) and `std.grad` (reverse-mode autodiff); the browser builtins `std.dom` and `std.web` (`web.rs`) | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 40 integration + 19 modules + 26 stdlib + 23 tensor |
+| `cantle-typeck` | the gradual static type checker behind `cantle check`: `check_module(tree, src, file)` and `check_with_report` → `(Vec<Diagnostic>, TypeReport)`; annotated bindings, calls, returns, operators, conditions, matches, `?`, loops, duplicates and effects; `T0xxx` codes | `cantle-diag`, `cantle-parser` | 12 unit + 81 `typeck.rs` + 2 `corpus.rs` + 4 `fuzz.rs` |
 | `cantle-codegen` | the native backend behind `cantle build`: its own lexer, parser for the native subset, x86_64-linux and i686-unknown-none assembly emission, the `__` intrinsics, and the GNU `as`/`ld` toolchain driver; 256-level nesting and tree-depth guards turn pathological input into ordinary diagnostics | — | 36 integration + 1 doc-test |
-| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes, REPL, `Cantle.toml`/`Cantle.lock` handling, registry index, package cache, `curl` downloads, SHA-256 checksums, `cantle build` | all of the above | 14 unit + 21 `cli.rs` + 38 `run.rs` + 14 `project.rs` + 15 `build.rs` |
+| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes, REPL, `Cantle.toml`/`Cantle.lock` handling, registry index, package cache, `curl` downloads, SHA-256 checksums, `cantle build` (native and web targets) | all of the above | 14 unit + 21 `cli.rs` + 38 `run.rs` + 14 `project.rs` + 15 `build.rs` |
+| `web-runtime` (`web-runtime/`, separate workspace) | the browser runtime: `cantle-interp` compiled to `wasm32-unknown-unknown` with the `wb_*` ABI and four host imports, `page.html` and `runtime.js`; `build.sh` produces the committed `cantle_web_runtime.wasm` (1,061,719 bytes) that `cantle-cli` embeds with `include_bytes!` | `cantle-interp` | 18 integration (`tests/runtime.rs`) |
 
 ### How the interpreter works
 
@@ -248,7 +274,9 @@ COMMANDS
     Source tools
         lex <file>                    Tokenize a file and list the tokens
         parse <file>                  Parse a file and dump the syntax tree
-        check <file>                  Report lexical and syntax diagnostics
+        check <file>                  Report lexical, syntax and type diagnostics
+                                      --no-types             skip the type checker
+                                      --types-only           print only type diagnostics
     Projects and packages
         new <name>                    Create a new Cantle project
         init [dir]                    Add Cantle.toml to an existing directory
@@ -266,6 +294,8 @@ COMMANDS
 
 OPTIONS
     --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
+    --no-types              `check`: skip the type checker (syntax diagnostics only)
+    --types-only            `check`: report only type diagnostics
     --registry <dir|url>    Use this package registry for the command
     -h, --help              Print help
     -V, --version           Print the version
@@ -320,6 +350,66 @@ local checkout found by walking up from the current directory or the binary's di
 `packages/index.json`), and finally the public registry URL
 `https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages`, which is read with `curl`.
 Remote fetches that fail produce a single ``error: cannot fetch `<url>`: ...`` line.
+
+### `cantle check` and the type checker
+`cantle check <file>` parses the file and, when it parses cleanly, runs the gradual type checker
+(`cantle-typeck`) on the syntax tree. Type diagnostics use the `T0xxx` code range and are printed
+like every other diagnostic; the exit code is 1 when any error was found and 0 otherwise.
+
+| Flag | Effect |
+|---|---|
+| (none) | Syntax diagnostics, then type diagnostics; exit 1 if any error |
+| `--no-types` | Skip the type checker: lexical and syntax diagnostics only |
+| `--types-only` | Print only the type diagnostics |
+| `--json` | One JSON document; adds `"types": {...}` (a `TypeReport`) or `"types": null` when the checker was skipped |
+
+The checker is *gradual*: an annotation that is present is enforced, an unannotated binding gets the
+type inferred from its initializer when that is obvious (literals, constructors, calls to annotated
+functions, known built-ins) and `Any` (the dynamic top type) otherwise. `Any` is compatible with
+every type in both directions and suppresses cascading diagnostics, so existing dynamic code keeps
+checking cleanly. Functions without a return type return `()`; the body of such a function must
+therefore end in a statement of type `()`. Generic functions and structs are checked by matching
+their type parameters against the argument types. `use` statements are not resolved by the checker:
+names imported from `std` get their built-in signatures (`std.math.PI`, `std.io.read_to_string`,
+`std.test.assert_eq`, ...), and every other imported name or module is dynamic.
+
+| Code | Rule | Example |
+|---|---|---|
+| `T0101` | Undefined variable | `let x = y` |
+| `T0102` | Undefined function | `missing(1)` |
+| `T0103` | Unknown type name | `fn f(x: Missing)` |
+| `T0104` | Unknown struct field | `p.z` on a struct without `z` |
+| `T0105` | Unknown method on a known type | `1.nope()`, `"a".shout()` |
+| `T0106` | Unknown enum variant | `Shape::Triangle` |
+| `T0201` | Wrong argument count | `f(1, 2)` for a one-parameter function |
+| `T0202` | Argument type mismatch | `f("x")` where `f(a: Int)` |
+| `T0203` | Return type mismatch | `fn f() -> Int { "x" }` |
+| `T0204` | Assignment type mismatch | `var x = 1; x = "s"` |
+| `T0205` | Binding annotation mismatch | `let x: Int = "s"` |
+| `T0206` | Operator on wrong operands | `"a" + 1`, `-true`, `for x in 5` |
+| `T0207` | Condition is not `Bool` | `if 1 { }` |
+| `T0208` | Calling a non-function | `let x = 1; x(2)` |
+| `T0209` | Indexing a non-indexable value | `let x = 1; x[0]` |
+| `T0210` | Struct literal misses a field | `P { x: 1 }` without `y` |
+| `T0211` | Struct literal repeats or invents a field | `P { x: 1, z: 2 }` |
+| `T0212` | Struct literal field has the wrong type | `P { x: "s" }` where `x: Int` |
+| `T0301` | Non-exhaustive `match` | `match e { E::A => 1 }` without `E::B` |
+| `T0303` | `?` outside a `Result`/`Option` function | `fn main() { let x = Some(1)? }` |
+| `T0304` | `break`/`continue` outside a loop | `fn main() { break }` |
+| `T0305` | `return` outside a function | `const X: Int = return 1` |
+| `T0306` | `?` on a value that is not `Result`/`Option` | `let x = 1?` in an `Option` function |
+| `T0307` | Incompatible `if`/`else` branches or `match` arms | `if b { 1 } else { "s" }` |
+| `T0401` | Duplicate definition (function, type, field, variant, parameter) | two `fn dup()` |
+| `T0402` | Unknown effect name in a `with` clause | `fn f() -> Int with bogus` |
+| `T0403` | Wrong number of type arguments | `List<Int, String>` |
+| `T0406` | Invalid assignment target | `x + 1 = 2` |
+
+What the checker deliberately leaves to the interpreter or to a later stage: `use` imports of
+non-`std` modules are dynamic; there is no borrow or move checking and no mutability checking
+(`let` vs `var`); interfaces are not checked structurally; array/list literals with mixed element
+types are joined to `Any` rather than rejected; compiler intrinsics (`__syscall3`, ...) are
+dynamic; `if let` does not check the scrutinee type against the pattern; and the checker never
+runs during `cantle run` or `cantle test`, which stay dynamic.
 
 ### `cantle repl`
 
@@ -509,12 +599,43 @@ memory layout and limits — is in [docs/NATIVE.md](../docs/NATIVE.md). The
 CantleOS kernel under [os/](../os/README.md) is the working example that boots
 under QEMU.
 
+### `cantle build --target web`
+`cantle build --target web` (alias `--target wasm32-web`) compiles a Cantle program —
+a single `.cnt` file or a whole `Cantle.toml` project with modules and path
+dependencies — into one self-contained HTML page: the interpreter compiled to
+WebAssembly (base64), a small JavaScript loader, and the program's sources packed as a
+`CWEB` v1 bundle that the interpreter reads through an in-memory file system. Opening the
+file runs `main()`; DOM events and timers keep calling back into the interpreter after it
+returns.
+```console
+$ cantle build --target web examples/web/hello
+built examples/web/hello/dist/index.html (1447875 bytes; target web, 1 module(s), runtime 1061719 bytes, program 2988 bytes)
+$ cantle build --target web hello.cnt -o hello.html --title "Hello" --minify
+```
+Options: `--target web|wasm32-web`, `-o/--output <path>` (a directory path is created;
+default `dist/index.html` in the project, `<file>.html` in the current directory for a
+single file), `--title <text>` (default: the package name, or the file name without
+extension), `--minify` (strips comments and indentation; about 6 KB smaller) and
+`--runtime <path.wasm>` (use another runtime module instead of the embedded one; its
+`wb_api_version` must be 1). `--print-targets` lists `web` next to the native targets,
+and `cantle build --help` has a WEB TARGET section. Build errors (no `main`, a syntax or
+type error, a missing module, a directory without `Cantle.toml`, a bad runtime file) exit
+with 1 and are rendered with `--> file:line:col`; usage errors exit with 2. Output is
+deterministic: the same inputs give the same bytes.
+The page provides `#app` for the program's markup and `#cantle-console` (when the page
+defines one) for `println` output; a collapsible developer console opens with `?debug` or
+the "Cantle console" button, and runtime errors — including errors inside event handlers,
+which leave the page alive — appear in an overlay with the file, line, column and source
+line. The browser APIs (`std.dom` and `std.web`) are documented in
+[docs/WEB.md](../docs/WEB.md), together with the bundle format, the wasm ABI, the limits
+(time budgets of 5 s for `main` and 2 s per handler, no sockets, CORS rules for `fetch`,
+`localStorage` on `file://`) and the examples under [examples/web/](../examples/web/).
 ### Exit codes
 
 | Code | Meaning |
 |---:|---|
 | 0 | Success: no diagnostics, the program finished, or all tests passed |
-| 1 | A syntax error, a runtime error (`error: ...`), a failing test, an `expect` outside a test, or an unsupported construct (`error[E05xx]: ...`) |
+| 1 | A syntax error, a type error (`error[T0xxx]: ...`), a runtime error (`error: ...`), a failing test, an `expect` outside a test, or an unsupported construct (`error[E05xx]: ...`) |
 | 2 | Usage error (unknown command/option, missing or extra argument), a file that cannot be read, or a missing dependency (``run `cantle install` ``) |
 | 3–255 | The code passed to `std.process.exit(n)` / `std.env.exit(n)`, clamped to 0–255 |
 | 70 | A panic: `panic("...")`, a failed `assert` or `assert_eq`, `unwrap()` on `None`/`Err`, index out of bounds, division by zero, integer overflow, an invalid `?`, ... |
@@ -528,7 +649,7 @@ In the human-readable mode of `lex`/`parse`/`check`, the **result** goes to stdo
 |---|---|
 | `lex --json` | `{"file": "...", "tokens": [{"kind", "text", "start", "end", "line", "column"}], "diagnostics": [...]}` |
 | `parse --json` | `{"file": "...", "tree": {"kind": "program", "start", "end", "children": [...]}, "diagnostics": [...]}` |
-| `check --json` | `{"file": "...", "diagnostics": [...], "errors": N, "warnings": M}` |
+| `check --json` | `{"file": "...", "diagnostics": [...], "errors": N, "warnings": M, "types": {"errors", "warnings", "functions", "methods", "structs", "enums", "interfaces", "aliases", "consts", "impls", "tests", "checked_expressions"}}` (or `"types": null` when the checker was skipped) |
 | `list --json` | `{"package": "...", "version": "...", "dependencies": [{"name", "requirement", "locked", "source", "installed"}]}` |
 | `search --json` | `{"registry": "...", "query": "...", "packages": [{"name", "version", "description", "tags"}]}` |
 | `info --json` | `{"name", "description", "tags", "latest", "versions", "registry", "checksum", "files"}` |
@@ -709,6 +830,8 @@ interpreter implements the observable rules:
 | `std.time` | `now_ms() -> Int`, `now_ns() -> Int` (since the Unix epoch) |
 | `std.core` (prelude) | `panic(message)`, `assert(cond)`, `todo()`, `unreachable()`, `drop(value)` — usable without an import |
 | `std.test` | `assert(cond)`, `assert_eq(actual, expected)` (prints left/right on failure) |
+| `std.tensor` | Dense `f64` tensors with NumPy-style broadcasting: `zeros`, `ones`, `full`, `arange`, `rand`, `randn`, `randint`, `randperm`, `manual_seed`, `from_list`, `one_hot`, `zeros_like`/`ones_like`, `shape`, `ndim`, `size`, `numel`, `to_list`, `to_int_list`, `to_string`, `item`, `equal`, `allclose`, `neg`, `abs`, `exp`, `log`, `sqrt`, `tanh`, `relu`, `sigmoid`, `gelu`, `clamp`, `pow`, `square`, `add`, `sub`, `mul`, `div`, `maximum`, `minimum`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `matmul`, `transpose`, `swap_axes`, `sum`, `mean`, `max`, `min`, `argmax`, `softmax`, `cross_entropy`, `mse_loss`, `reshape`, `ravel`, `flatten`, `slice`, `get`, `set`, `set_at`, `assign`, `index_select`, `cat`, `stack`; `+ - * /` and unary `-` also work on tensors (numbers are promoted to 0-d tensors). See [`../docs/AI.md`](../docs/AI.md) |
+| `std.grad` | Reverse-mode automatic differentiation for `std.tensor`: `grad(loss[, params])`, `backward(loss)`, `zero_grad(tensor_or_list)`, `detach(t)`, `no_grad(closure)`, `is_grad_enabled()`; the same functions are also under `std.tensor.*`. See [`../docs/AI.md`](../docs/AI.md) |
 | constructors | `List::new()`, `List::filled(value, count)`, `List::from(list_or_iter)`, `Map::new()`, `Set::new()`, `Set::from(list_or_iter)`, `StringBuilder::new()`, `StringBuilder::from(text)`, `String::new()`, `String::from(text)`, `Box::new(v)`, `Shared::new(v)`, `Shared::downgrade(s)`, `Weak::upgrade(w)`, `Array::filled(value, count)`, `Option::Some(v)`, `Option::None`, `Result::Ok(v)`, `Result::Err(e)`, `Char::from_code(code)`, `Int::from(x)`, `Float::from(x)`, `Int::parse(text)`, `Float::parse(text)`, `Iterator::empty()` |
 | constants | `std.math.PI`, `TAU`, `E`, `INF`/`INFINITY`, `NAN`, `MAX_INT`, `MIN_INT`; `Int::MAX`, `Int::MIN`; `Float::INFINITY`, `NAN`, `EPSILON`, `MAX`, `MIN` |
 
@@ -734,6 +857,7 @@ interpreter implements the observable rules:
 | `Box` | `get`/`deref`, `clone` |
 | `Shared` | `get`/`deref`, `strong_count`, `clone` |
 | `Weak` | `upgrade`, `strong_count`, `clone` |
+| `Tensor` | `shape`, `ndim`, `size`, `numel`, `to_list`/`tolist`, `to_int_list`, `to_string`/`str`, `item`, `is_leaf`, `requires_grad([flag])`, `detach`, `clone`/`copy`, `equal`, `allclose`, `add`, `sub`, `mul`, `div`, `matmul`/`mm`, `maximum`, `minimum`, `pow`, `square`, `neg`, `abs`, `exp`, `log`, `sqrt`, `tanh`, `relu`, `sigmoid`, `gelu`, `clamp`/`clip`, `sum`, `mean`, `max`, `min`, `argmax`, `softmax`, `cross_entropy`, `mse_loss`, `t`/`transpose`, `swap_axes`, `reshape`, `ravel`/`flatten`, `slice`, `get`/`at`, `set`, `set_at`, `assign`, `index_select`, `backward`, `zero_grad`, `grad()` (the accumulated gradient as `Option<Tensor>`, for leaves) |
 | any | `to_string`, `clone`, `eq`, `compare` |
 
 ### Tests and unsupported constructs
@@ -762,8 +886,12 @@ cargo test --workspace                                   # 208 tests
 cargo test -p cantle-parser --test conformance -- --nocapture   # conformance: 106/106
 cargo test -p cantle-parser --test fuzz -- --nocapture          # parser fuzz: N damaged sources
 cargo test -p cantle-cli --test project -- --nocapture          # projects, packages, REPL
+cargo test -p cantle-cli --test web                              # 19 tests of `cantle build --target web`
+(cd ../web-runtime && cargo test --release)                      # 18 tests of the browser runtime
+node ../examples/web/verify/verify.mjs                           # headless Chromium: 132 checks on the built examples
+cargo test -p cantle-interp --test tensor                       # 23 tests of std.tensor and std.grad
 ./target/release/cantle test tests/language.cnt           # 17 Cantle test blocks
-for p in ../packages/*/; do (cd "$p" && ../../compiler/target/release/cantle test); done   # 92 package tests
+for p in ../packages/*/; do (cd "$p" && ../../compiler/target/release/cantle test); done   # 158 package tests
 ```
 
 | Test suite | What it checks | Count |
@@ -773,14 +901,22 @@ for p in ../packages/*/; do (cd "$p" && ../../compiler/target/release/cantle tes
 | `cantle-parser` unit | precedence, `>>` splitting, struct literal vs condition, `if let`, trailing closures, `?`, interpolation spans, error recovery, depth limit, forward-looking syntax, dumps/JSON | 23 |
 | `cantle-parser` conformance | the 106 ` ```cnt ` blocks of the reference (86 whole programs + 20 body fragments), `examples/*.cnt` | 3 |
 | `cantle-parser` fuzz | 3120 seeded damaged sources + 400 token soups + 200 bracket floods + over-deep nesting: no panic, spans in bounds, bounded diagnostics | 5 |
+| `cantle-typeck` unit | type assignment and joins, generic parameter matching, built-in tables, module index | 12 |
+| `cantle-typeck` `typeck.rs` | every `T0xxx` rule with a negative and a positive test, generics, closures, interfaces, imports, `Any`, `TypeReport`, span ordering | 81 |
+| `cantle-typeck` `corpus.rs` | every parseable `.cnt` file in the repository (examples, packages, compiler tests/bench) has zero type diagnostics | 2 |
+| `cantle-typeck` `fuzz.rs` | prefixes, random damage and random token soup of real programs: no panic, spans in bounds and sorted | 4 |
 | `cantle-interp` integration | arithmetic and precedence, checked overflow, bitwise operators, conversions, strings/chars/interpolation specs, builders, lists/maps/sets, value semantics and copy-on-write, `inout` write-back, `sink` moves and use-after-move, `Shared`/`Weak`/`Box`, closures, recursion and higher-order functions, enums and patterns, `?` and `Option`/`Result`, loops and labels, iterators, panics and exit codes, error rendering with file/line/column, `test` blocks, E05xx codes | 38 |
 | `cantle-interp` modules (`tests/modules.rs`) | plain, relative and nested imports; selective imports, aliases and globs; `pub` visibility and private items; missing module, syntax error and runtime error locations; circular imports; modules importing modules; structs and enums across modules; constants; module state isolation; `test` blocks with module prefixes; package self-imports and dependency imports; loading a file once; `eval` and REPL source loading with imports | 19 |
+| `cantle-interp` tensor (`tests/tensor.rs`) | construction and printing, broadcasting and shape errors, `+ - * /` and every math function with gradients checked against finite differences, `matmul` shapes (vector, matrix, batched), reductions and `keepdim`, softmax, cross entropy and MSE losses, indexing, slicing, `cat`/`stack`, in-place rules (`assign`, `set`, `set_at`, non-leaf and `requires_grad` guards), `no_grad`, `grad` / `backward` / `zero_grad`, accumulation, and the error messages of invalid shapes and indices | 23 |
 | `cantle-cli` unit | TOML manifest and lockfile round trips, version requirements, package names, index JSON, search matching | 14 |
 | `cantle-cli` end-to-end (`cli.rs`) | version/help, exit codes, `lex`/`parse`/`check` human and JSON output, stdin, syntax diagnostics, valid JSON | 21 |
 | `cantle-cli` end-to-end (`run.rs`) | exact output of all examples (including the multi-file `examples/modules/main.cnt`) plus `merhaba.cnt`/`tur.cnt`, stdin word count, program arguments, `run -`, runtime error and panic diagnostics and exit codes 0/1/2/70, `eval` printing, `test` pass/fail/default directory, unchanged `check`/`parse`/`lex`, and robustness: ~240 damaged variants of the examples, 80 random token soups and garbage input for every command never abort the process (no `panicked at`, no stack overflow, exit code always 0/1/2/70) | 37 |
 | `cantle-cli` end-to-end (`project.rs`) | `new`, `init`, the `add`/`install`/`run`/`test`/`list`/`update`/`remove` flow with a scratch `CANTLE_HOME`, missing dependency errors, `publish` to a local registry and consuming the published package, `search`/`info` (text and JSON), commands outside a project, unknown packages, local modules in a project, arguments after `--`, REPL sessions (expressions, bindings, syntax and runtime errors reported on the typed line, `:env`, `:help`, project modules, missing dependencies) and per-command `--help` | 14 |
+| `cantle-cli` end-to-end (`web.rs`) | `cantle build --target web`: help and target list, single-file and project builds, the embedded wasm equals `web-runtime/cantle_web_runtime.wasm`, the `CWEB` bundle, project modules and path dependencies, `--title` escaping, `--minify`, determinism, `--runtime`, error cases and exit codes, the committed example pages rebuild byte-identically | 19 |
+| `web-runtime` (`../web-runtime/tests/runtime.rs`) | the wasm ABI natively: bundle round trips and rejection, `main` output and errors with positions, handler dispatch (event fields, zero-argument handlers, unknown ids, handler errors), the main and handler time budgets, reset, modules and path dependencies loaded from the bundle | 18 |
+| `examples/web/verify/verify.mjs` | headless Chromium (no npm packages): every example boots and mutates the DOM (counter, temperature converter, todo with `localStorage`, SPA routes and titles, fetch success / 404 / network failure), stdout in `#cantle-console`, the developer console with `?debug`, the toggle button, and error overlays for errors in `main` and in a handler; writes the screenshots in `examples/web/verify/` | 132 checks |
 | `tests/language.cnt` | 17 Cantle `test` blocks: arithmetic, conversions, float formatting, strings/chars/interpolation, lists, maps/sets, structs/enums/patterns, closures, `inout`/`sink`, `Option`/`Result`/`?`, iterators, panics, `assert`/`assert_eq` | 17 blocks |
-| `packages/*/tests/*_test.cnt` | 92 Cantle `test` blocks across the nine standard packages: `json` 10, `mathx` 8, `random` 11, `time` 8, `strings` 11, `collections` 11, `term` 11, `cli` 10, `algo` 12 | 92 blocks |
+| `packages/*/tests/*_test.cnt` | 158 Cantle `test` blocks across the fifteen standard packages: `json` 10, `mathx` 8, `random` 11, `time` 8, `strings` 11, `collections` 11, `term` 11, `cli` 10, `algo` 12, `tensor` 19, `ml` 9, `game` 1, `http` 14, `auth` 14, `db` 9 | 158 blocks |
 
 All fuzz-style tests are deterministic (seeded generators) and need no extra crates. The
 `project.rs` tests drive the real `cantle` binary in a scratch directory with its own `CANTLE_HOME`,
@@ -816,15 +952,46 @@ The interpreter is a tree-walking prototype: it is fast enough for examples, tes
 and it is not in the same class as compiled code. Performance work for 0.2+ moves execution to the
 planned MIR/codegen pipeline; the interpreter will remain for the REPL and `const fn`.
 
+### AI kernels
+
+`std.tensor` runs its kernels as Rust loops over contiguous `f64` slices inside the interpreter
+process; `examples/ai/benchmark` times them and one Adam step of a 128 → 128 → 10 MLP on 784-feature
+inputs (101,770 parameters). Measured on an aarch64 Linux virtual machine, single-threaded, release
+build, across six runs on a shared machine — it is noisy, so both a typical value and the observed
+range are given:
+
+| Operation | Typical | Range |
+|---|---:|---:|
+| `add` [1000, 1000] | 2.7 ms | 2.5 – 6.1 ms |
+| `mul` [1000, 1000] | 2.9 ms | 2.5 – 4.3 ms |
+| `exp` [1000, 1000] | 7.9 ms | 7.5 – 15.4 ms |
+| `sum` [1000, 1000] → scalar | 1.8 ms | 0.8 – 3.8 ms |
+| `matmul` 512 × 512 | 62 ms (~4.3 GFLOPS) | 51 – 105 ms (first call 49 – 113 ms) |
+| `matmul` 256 × 256 | 7.1 ms | 6.1 – 12.5 ms |
+| `matmul` [128, 784] × [784, 128] | 11.4 ms | 10.1 – 17.0 ms |
+| `softmax` [256, 10] | 0.033 ms | 0.033 – 0.034 ms |
+| `cross_entropy` [256, 10] | 0.029 ms | 0.029 – 0.109 ms |
+| `mse_loss` [256, 10] | 0.023 ms | 0.022 – 0.073 ms |
+| `matmul` 512 × 512 forward + backward | ~300 ms | 218 – 445 ms |
+| MLP training step (batch 128, Adam) | ~43 ms | 28 – 75 ms |
+| MLP forward only (batch 128) | ~11 ms | 6.8 – 22 ms |
+
+The matrix product is an `i-k-j` loop over row-major slices, which keeps the inner loop contiguous
+and reaches a few GFLOPS without SIMD intrinsics or threads. Each tensor operation is one builtin
+call, so interpreter overhead is small next to the kernels for large tensors but visible for tiny
+ones (hundreds of elements); layers written in Cantle cost a handful of calls per forward pass.
+There are no GPU kernels, no fused kernels and no multithreaded BLAS.
+
 ## Known limitations
 
-- **Dynamic prototype, not a compiler.** There is no name resolution, type checking, borrow or
-  effect checking before execution: `cantle check` still only reports lexical and syntax
-  diagnostics, and every other error is a *runtime* error (exit 1) or panic (exit 70) found while
-  running the program. A program can run for a while before a type error appears in a branch that
-  is finally taken. Type annotations are parsed and ignored; `interface` dispatch, `actor`s, `async`/
-  `await`, `with` effect clauses, attributes and `extern` blocks are not executed (they parse, and
-  some produce a warning or an E05xx error).
+- **Gradual type checking, dynamic execution.** `cantle check` runs the static type checker, but
+  `cantle run` and `cantle test` do not: the interpreter executes the program dynamically and type
+  annotations are ignored at run time. There is no borrow or mutability checking, no structural
+  interface checking, and the checker's view of imported non-`std` modules is `Any` (see
+  "`cantle check` and the type checker" above for the exact rules and limits). Every error the
+  checker does not catch is a *runtime* error (exit 1) or panic (exit 70) found while running the
+  program. `interface` dispatch, `actor`s, `async`/`await`, `with` effect clauses, attributes and
+  `extern` blocks are not executed (they parse, and some produce a warning or an E05xx error).
 - **No static borrow checker.** `inout`/`sink`/mutability rules are enforced dynamically at the
   moment of the call or assignment. Moving out of a field or element of a `let` aggregate is not
   tracked as a move (only variables are); use-after-move is reported for variables. A `let` binding
@@ -853,6 +1020,12 @@ planned MIR/codegen pipeline; the interpreter will remain for the REPL and `cons
   registry it prints the index entry to commit.
 - **No optimizer.** Constant folding, inlining and dead-code elimination are absent; `const` items
   are evaluated lazily at run time.
+- **AI is CPU-only and run-time.** `std.tensor` and `std.grad` are implemented in the interpreter
+  with dense `f64` storage, plain single-threaded loops (no SIMD intrinsics, no threads, no GPU
+  kernels) and an autograd graph recorded at run time; `grad` is not yet an effect in the type
+  checker. There are no convolution, attention, embedding, normalization or dropout builtins, and
+  the `tensor` / `ml` packages are ordinary Cantle packages whose dependencies are not transitive.
+  See [`../docs/AI.md`](../docs/AI.md).
 - **Data structure costs.** `Map` and `Set` are insertion-ordered vectors with linear lookup (good
   for small collections, O(n) for large ones); `Iterator` adapters snapshot the current elements;
   strings are immutable and `+` does not concatenate.
@@ -888,13 +1061,13 @@ planned MIR/codegen pipeline; the interpreter will remain for the REPL and `cons
 | 2 | `cantle-hir` | name resolution, module/package graph, desugaring | 0.2 |
 | 3 | `cantle-types` | bidirectional local inference, generics, interfaces, coherence | 0.2 |
 | 4 | `cantle-borrow` | borrow/lifetime inference and checking, region checking, `@noalloc` analysis | 0.2 |
-| 5 | `cantle-effects` | effect inference and checking (`async`, `grad`, `io`, `with`) | 0.2–0.3 |
+| 5 | `cantle-effects` | effect inference and checking (`async`, `grad`, `io`, `with`); `std.grad` provides run-time autodiff today | 0.2–0.3 |
 | 6 | `cantle-mir` | SSA-based mid-level IR, drop elaboration, monomorphization | 0.2 |
 | 7 | `cantle-opt` | MIR optimizations, bounds-check elimination, escape analysis | 0.2 |
 | 8 | `cantle-const-eval` | `const fn`, array/tensor sizes, compile-time evaluation | 0.2 |
 | 9 | `cantle-codegen-llvm` | LLVM IR, debug info, LTO, PGO | 0.1–0.2 |
 | 10 | `cantle-codegen-cranelift` | fast debug builds, REPL/JIT | 0.2–0.3 |
-| 11 | `cantle-codegen-gpu` | SPIR-V, CUDA/HIP | 0.4+ |
+| 11 | `cantle-codegen-gpu` | SPIR-V, CUDA/HIP (CPU tensor kernels in `std.tensor` exist) | 0.4+ |
 | 12 | `cantle-interp` | interpreter (REPL, `const fn`); the 0.1 prototype exists | 0.2–0.3 |
 | 13 | `cantle-db` | query-based incremental compilation (salsa) | 0.2 |
 | 14 | `cantle-lsp` | language server | 0.2–0.3 |
@@ -911,11 +1084,17 @@ replacing the interpreter's dynamic checks with the static front end as each cra
 - Language reference, grammar and open questions: [`../docs/`](../docs/)
 - Installing the toolchain: [`../docs/INSTALL.md`](../docs/INSTALL.md)
 - Projects, packages, registries, modules and the standard packages: [`../docs/PACKAGES.md`](../docs/PACKAGES.md)
+- AI: `std.tensor`, `std.grad`, the `tensor` and `ml` packages, examples and benchmarks: [`../docs/AI.md`](../docs/AI.md)
+- Web pages: `cantle build --target web`, `std.dom`, `std.web`, the page runtime, limits and examples: [`../docs/WEB.md`](../docs/WEB.md)
 - Standard packages: [`../packages/`](../packages/)
 - Conformance report and deliberate deviations: [CONFORMANCE.md](CONFORMANCE.md)
 - Examples: [`../examples/`](../examples/) — `fizzbuzz.cnt`, `fibonacci.cnt`, `word_count.cnt`,
   `shapes.cnt`, `matrix.cnt`, `calculator.cnt`, `merhaba.cnt`, `tur.cnt`, and the multi-file
-  `modules/main.cnt` (`greeter.cnt`, `util/text.cnt`)
+  `modules/main.cnt` (`greeter.cnt`, `util/text.cnt`); the AI programs under
+  [`../examples/ai/`](../examples/ai/) (`linear_regression`, `xor`, `mlp_classifier`, `char_lm`,
+  `benchmark`); the browser examples under [`../examples/web/`](../examples/web/) (`hello`,
+  `counter`, `todo`, `spa`, `fetch_demo`), their gallery `examples/web/index.html` and the
+  verification script `examples/web/verify/verify.mjs`
 
 ## Contributing
 
@@ -926,7 +1105,10 @@ span of the offending expression; syntax diagnostics come from the parser with a
 `crates/cantle-interp/tests/interp.rs` for interpreter internals;
 `crates/cantle-interp/tests/modules.rs` for module loading and `use` resolution;
 `crates/cantle-cli/tests/run.rs` for command line behaviour;
-`crates/cantle-cli/tests/project.rs` for projects, packages, the registry and the REPL. If you add
+`crates/cantle-cli/tests/project.rs` for projects, packages, the registry and the REPL;
+`crates/cantle-cli/tests/web.rs` and `../web-runtime/` for the web target (rebuild
+`web-runtime/cantle_web_runtime.wasm` with `web-runtime/build.sh` after changing the
+interpreter). If you add
 a syntax form to the parser, update the grammar in `../docs/` first, and if the behaviour
 deliberately differs from the reference, add an entry to [CONFORMANCE.md](CONFORMANCE.md). When a
 standard package changes, run `python3 ../scripts/build-index.py` so `packages/index.json` stays

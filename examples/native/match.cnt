@@ -1,0 +1,113 @@
+// Enums with payloads and `match` in the native subset.
+//
+//     cantle build examples/native/match.cnt -o /tmp/match
+//     /tmp/match
+//
+// An enum value is a tag word followed by the payload of the active variant.
+// `match` compiles to a chain of tag comparisons; the binding in a variant
+// pattern (`Shape::Circle(r)`) copies that variant's payload into a local.
+// `match` must be exhaustive: every variant, or a `_` arm, has to be covered.
+enum Shape {
+    Circle(Int),
+    Rect(Int, Int),
+    Triangle(Int, Int),
+    Empty,
+}
+enum Step {
+    Left,
+    Right,
+    Wait,
+}
+fn puts(s: String) {
+    __syscall3(1, 1, s, __strlen(s))
+}
+fn put_int(mut x: Int) {
+    var buf: [u8; 24] = [0; 24]
+    var i = 24
+    let negative = x < 0
+    if negative {
+        x = -x
+    }
+    if x == 0 {
+        i -= 1
+        buf[i] = 48
+    }
+    while x > 0 {
+        i -= 1
+        buf[i] = 48 + (x % 10).to_uint8()
+        x = x / 10
+    }
+    if negative {
+        i -= 1
+        buf[i] = 45
+    }
+    __syscall3(1, 1, &buf[i], 24 - i)
+}
+fn name(s: Shape) -> String {
+    match s {
+        Shape::Circle(r) => "circle",
+        Shape::Rect(w, h) => "rect",
+        Shape::Triangle(b, h) => "triangle",
+        Shape::Empty => "empty",
+    }
+}
+fn area(s: Shape) -> Int {
+    match s {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Triangle(b, h) => b * h / 2,
+        Shape::Empty => 0,
+    }
+}
+// Describes how many degrees a step turns.
+fn turn(s: Step) -> Int {
+    match s {
+        Step::Left => -90,
+        Step::Right => 90,
+        Step::Wait => 0,
+    }
+}
+// Classifies an integer with literal patterns and a wildcard.
+fn grade(n: Int) -> String {
+    match n {
+        0 => "zero",
+        1 => "one",
+        2 => "two",
+        _ => "many",
+    }
+}
+fn describe(s: Shape) {
+    puts(name(s))
+    puts(" area=")
+    put_int(area(s))
+    puts("\n")
+}
+fn main() -> Int {
+    let shapes: [Shape; 4] = [Shape::Circle(2), Shape::Rect(3, 4), Shape::Triangle(6, 5), Shape::Empty]
+    var total = 0
+    for i in 0..<4 {
+        describe(shapes[i])
+        total += area(shapes[i])
+    }
+    puts("total area: ")
+    put_int(total)
+    puts("\n")
+    puts("turn left: ")
+    put_int(turn(Step::Left))
+    puts(", turn right: ")
+    put_int(turn(Step::Right))
+    puts(", wait: ")
+    put_int(turn(Step::Wait))
+    puts("\n")
+    for i in 0..=3 {
+        puts("grade(")
+        put_int(i)
+        puts(") = ")
+        puts(grade(i))
+        puts("\n")
+    }
+    if total == 39 && grade(1) == "one" && grade(9) == "many" && turn(Step::Right) == 90 {
+        return 0
+    }
+    return 1
+}

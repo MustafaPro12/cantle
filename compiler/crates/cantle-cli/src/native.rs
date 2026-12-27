@@ -221,7 +221,7 @@ fn set_option(
                 Ok(())
             }
             None => Err(usage_error(&format!(
-                "unknown target `{}`; supported targets: {}",
+                "unknown target `{}`; supported targets: {}, web (alias wasm32-web)",
                 value,
                 Target::ALL.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")
             ))),

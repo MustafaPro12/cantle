@@ -1,0 +1,241 @@
+// Behaviour tests for the Tetris example game.
+use game.*
+use tetris.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+fn idle() -> Input {
+    var i = Input::new()
+    i.update(0)
+    return i
+}
+
+fn bit_count(m: Int) -> Int {
+    var n = m
+    var c = 0
+    while n != 0 {
+        c = c + n % 2
+        n = n / 2
+    }
+    return c
+}
+
+test "tetris starts with an empty board and a spawned piece" {
+    let s = tet_new(1)
+    assert_eq(s.board.len(), 200)
+    var filled = 0
+    for v in s.board {
+        if v != 0 { filled = filled + 1 }
+    }
+    assert_eq(filled, 0)
+    assert_eq(s.alive, true)
+    assert(s.piece >= 1 && s.piece <= 7, "the current piece should be 1..7")
+    assert(s.next >= 1 && s.next <= 7, "the next piece should be 1..7")
+    assert_eq(s.level, 1)
+    assert_eq(s.lines, 0)
+    assert_eq(s.drop_ms, 620)
+    assert_eq(s.px, 3)
+    assert_eq(s.py, 0)
+}
+
+test "every piece has four cells and four rotations" {
+    var piece = 1
+    while piece <= 7 {
+        let base = tet_base(piece)
+        assert_eq(bit_count(base), 4)
+        var m = base
+        var rot = 0
+        while rot < 4 {
+            assert_eq(bit_count(m), 4)
+            assert_eq(tet_mask(piece, rot), m)
+            m = tet_rotate(m)
+            rot = rot + 1
+        }
+        assert_eq(m, base)
+        piece = piece + 1
+    }
+}
+
+test "the I piece is horizontal on spawn" {
+    let s = tet_new(1)
+    assert(tet_fits(s, 1, 0, 0, 0), "a horizontal I should fit at the top left")
+    assert(tet_fits(s, 1, 1, 0, 0), "a vertical I should fit too")
+    assert(tet_fits(s, 1, 0, 6, 0), "a horizontal I should fit at column 6")
+    assert_eq(tet_fits(s, 1, 0, 7, 0), false)
+    assert_eq(tet_fits(s, 1, 0, -1, 0), false)
+    assert_eq(tet_fits(s, 1, 0, 0, 20), false)
+}
+
+test "hard drop lands the piece, scores and spawns the next one" {
+    var s = tet_new(1)
+    let piece = s.piece
+    let mask = tet_mask(piece, 0)
+    tet_step(s, tap("space"), 16)
+    assert_eq(s.pieces, 1)
+    assert(s.score > 0 && s.score % 2 == 0, "hard drop should score two points per cell")
+    var filled = 0
+    for v in s.board {
+        if v == piece { filled = filled + 1 }
+    }
+    assert_eq(filled, 4)
+    assert_eq(s.rot, 0)
+    assert_eq(s.px, 3)
+    assert_eq(s.py, 0)
+    assert_eq(mask != 0, true)
+}
+
+test "left and right move the falling piece" {
+    var s = tet_new(1)
+    let x0 = s.px
+    tet_step(s, tap("left"), 16)
+    assert_eq(s.px, x0 - 1)
+    tet_step(s, idle(), 16)
+    tet_step(s, tap("right"), 16)
+    assert_eq(s.px, x0)
+}
+
+test "rotating cycles through the four orientations" {
+    var s = tet_new(1)
+    s.piece = 1
+    s.rot = 0
+    s.px = 3
+    s.py = 0
+    tet_step(s, tap("up"), 16)
+    assert_eq(s.rot, 1)
+    tet_step(s, idle(), 16)
+    tet_step(s, tap("up"), 16)
+    tet_step(s, idle(), 16)
+    tet_step(s, tap("up"), 16)
+    tet_step(s, idle(), 16)
+    tet_step(s, tap("up"), 16)
+    assert_eq(s.rot, 0)
+}
+
+test "gravity drops the piece over time" {
+    var s = tet_new(1)
+    s.drop_acc = 0
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    assert_eq(s.py, 1)
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    assert_eq(s.py, 2)
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    tet_step(s, idle(), 300)
+    assert_eq(s.py, 3)
+}
+
+test "soft drop moves faster and scores per cell" {
+    var s = tet_new(1)
+    tet_step(s, tap("down"), 80)
+    assert(s.py >= 1, "soft drop should move the piece down quickly")
+    assert(s.score > 0, "soft drop should award points")
+}
+
+test "clearing a line removes it and scores" {
+    var s = tet_new(1)
+    var x = 4
+    while x < 10 {
+        s.board[19 * 10 + x] = 3
+        x = x + 1
+    }
+    s.piece = 1
+    s.rot = 0
+    s.px = 0
+    s.py = 0
+    tet_step(s, tap("space"), 16)
+    assert_eq(s.lines, 1)
+    assert(s.score >= 100, "a single line should be worth at least 100 points")
+    var filled = 0
+    for v in s.board {
+        if v != 0 { filled = filled + 1 }
+    }
+    assert_eq(filled, 0)
+    assert_eq(s.level, 1)
+}
+
+test "clearing a line at level 1 levels up and speeds up" {
+    var s = tet_new(1)
+    s.lines = 9
+    var x = 4
+    while x < 10 {
+        s.board[19 * 10 + x] = 2
+        x = x + 1
+    }
+    s.piece = 1
+    s.rot = 0
+    s.px = 0
+    s.py = 0
+    tet_step(s, tap("space"), 16)
+    assert_eq(s.lines, 10)
+    assert_eq(s.level, 2)
+    assert_eq(s.drop_ms, 565)
+    assert_eq(tet_drop_ms(2), 565)
+    assert_eq(tet_drop_ms(1), 620)
+    assert(tet_drop_ms(20) >= 90, "the drop interval should never go below the floor")
+}
+
+test "clearing four lines awards more than four singles" {
+    assert_eq(tet_line_points(1), 100)
+    assert_eq(tet_line_points(2), 300)
+    assert_eq(tet_line_points(3), 500)
+    assert_eq(tet_line_points(4), 800)
+}
+
+test "a blocked spawn ends the game and R restarts" {
+    var s = tet_new(1)
+    var row = 0
+    while row < 4 {
+        var col = 3
+        while col < 7 {
+            s.board[row * 10 + col] = 1
+            col = col + 1
+        }
+        row = row + 1
+    }
+    s.piece = 1
+    s.px = 3
+    s.py = 0
+    tet_step(s, tap("space"), 16)
+    assert_eq(s.alive, false)
+    tet_step(s, tap("r"), 16)
+    assert_eq(s.alive, true)
+    assert_eq(s.score, 0)
+    assert_eq(s.pieces, 0)
+    var filled = 0
+    for v in s.board {
+        if v != 0 { filled = filled + 1 }
+    }
+    assert_eq(filled, 0)
+}
+
+test "pause freezes the piece and quit returns false" {
+    var s = tet_new(1)
+    tet_step(s, tap("p"), 16)
+    assert_eq(s.paused, true)
+    tet_step(s, idle(), 2000)
+    assert_eq(s.py, 0)
+    tet_step(s, tap("p"), 16)
+    assert_eq(tet_step(s, tap("q"), 16), false)
+}
+
+test "tetris draws to cell and web canvases" {
+    var s = tet_new(1)
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    s.repaint = true
+    tet_draw(s, c)
+    assert(c.dirty_count() > 0, "cell canvas should paint the board and piece")
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    tet_draw(s, w)
+    assert(w.encode().contains("B "), "web canvas should record box commands")
+}

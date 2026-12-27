@@ -19,12 +19,12 @@ pub mod emit;
 pub mod lexer;
 pub mod parser;
 pub mod toolchain;
+pub mod types;
 
 use std::fmt;
 
 pub use toolchain::{assemble, BuildError};
 pub use lexer::lex;
-pub use parser::parse_program;
 
 /// A position in the source text (1-based line and column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,10 +117,63 @@ impl Target {
     }
 }
 
+/// Stack reserved for the recursive front end and code generator. Debug
+/// builds use generous frames per recursion level, so parsing and code
+/// generation run on a dedicated thread with a large stack; the parser's
+/// depth limits keep the recursion itself bounded well inside it.
+const COMPILER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Runs `work` on a worker thread with a large stack (falling back to the
+/// calling stack if no thread can be started) and returns its result.
+fn with_large_stack<T, F>(work: F) -> T
+where
+    T: Send,
+    F: FnOnce() -> T + Send,
+{
+    let slot = std::sync::Mutex::new(Some(work));
+    let mut result: Option<T> = None;
+    let mut ran = false;
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("cantle-codegen".to_string())
+            .stack_size(COMPILER_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let f = slot.lock().unwrap().take().expect("compiler work runs once");
+                f()
+            });
+        match spawned {
+            Ok(handle) => {
+                ran = true;
+                match handle.join() {
+                    Ok(value) => result = Some(value),
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            }
+            Err(_) => {
+                // No thread available: `slot` still holds the work, which runs
+                // on the calling stack below.
+            }
+        }
+    });
+    if ran {
+        result.expect("compiler thread returned a result")
+    } else {
+        let f = slot.lock().unwrap().take().expect("compiler work runs once");
+        f()
+    }
+}
+
+/// Parses Cantle source text into an abstract syntax tree.
+pub fn parse_program(source: &str) -> Result<parser::Program, Error> {
+    with_large_stack(|| parser::parse_program(source))
+}
+
 /// Compiles Cantle source text to GNU `as` assembly for `target`.
 pub fn compile(source: &str, target: Target) -> Result<String, Error> {
-    let program = parse_program(source)?;
-    emit::compile(&program, target)
+    with_large_stack(|| {
+        let program = parser::parse_program(source)?;
+        emit::compile(&program, target)
+    })
 }
 
 /// Compiles, assembles and links Cantle source text into an executable file.

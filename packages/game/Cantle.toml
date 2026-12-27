@@ -1,0 +1,10 @@
+[package]
+name = "game"
+version = "1.0.0"
+entry = "src/game.cnt"
+description = "2D game toolkit: canvases, terminal and browser backends, sprites, tile maps, physics, particles, input and a fixed-timestep loop"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+random = { path = "../random" }

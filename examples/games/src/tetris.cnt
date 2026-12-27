@@ -1,0 +1,625 @@
+// Tetris — stack falling tetrominoes, clear lines, do not top out.
+//
+// Shows how the game package draws a cell grid: the settled blocks live in
+// the canvas layer (so a terminal only repaints the few cells that change),
+// the falling piece and its ghost are drawn on top every frame, and the
+// seven tetrominoes are described as 4x4 bit masks that rotate with a small
+// helper instead of a hand written table of twenty-eight shapes.
+use game.*
+use std.io.println
+
+const TET_W: Int = 80
+const TET_H: Int = 24
+const TET_STEP: Int = 33
+const TET_BG: Int = 0x0c0d18
+const TET_COLS: Int = 10
+const TET_ROWS: Int = 20
+const TET_BX: Int = 28
+const TET_BY: Int = 2
+const TET_REPEAT: Int = 130
+
+/// The whole game state. `tet_new` builds a fresh one and `tet_step`
+/// advances it by one fixed step.
+pub struct TetState {
+    /// The settled blocks, row by row, 0 for empty and 1..7 for a piece colour.
+    pub board: List<Int>,
+    pub piece: Int,
+    pub rot: Int,
+    pub px: Int,
+    pub py: Int,
+    pub next: Int,
+    pub bag: List<Int>,
+    pub rng: Rng,
+    pub score: Int,
+    pub best: Int,
+    pub lines: Int,
+    pub level: Int,
+    pub pieces: Int,
+    pub drop_ms: Int,
+    pub drop_acc: Int,
+    pub move_dir: Int,
+    pub move_ms: Int,
+    pub alive: Bool,
+    pub paused: Bool,
+    pub acc_ms: Int,
+    /// Board cells whose layer image is stale, and a full repaint request.
+    pub dirty: List<Int>,
+    pub repaint: Bool,
+    /// Landing row of the falling piece, refreshed only when it moves.
+    pub ghost: Int,
+    pub ghost_dirty: Bool,
+    pub particles: Particles,
+    /// Key mask of the previous browser frame, for press/release edges.
+    pub keys_prev: Int,
+}
+
+/// The colour of a piece id.
+pub fn tet_color(piece: Int) -> Color {
+    if piece == 1 { return Color::rgb(90, 210, 240) }
+    if piece == 2 { return Color::rgb(250, 220, 90) }
+    if piece == 3 { return Color::rgb(180, 120, 240) }
+    if piece == 4 { return Color::rgb(110, 220, 130) }
+    if piece == 5 { return Color::rgb(250, 100, 110) }
+    if piece == 6 { return Color::rgb(100, 140, 250) }
+    return Color::rgb(250, 160, 80)
+}
+
+/// The name of a piece id, used in the summary line.
+pub fn tet_name(piece: Int) -> String {
+    if piece == 1 { return "I" }
+    if piece == 2 { return "O" }
+    if piece == 3 { return "T" }
+    if piece == 4 { return "S" }
+    if piece == 5 { return "Z" }
+    if piece == 6 { return "J" }
+    return "L"
+}
+
+/// The spawn orientation of a piece as a 4x4 bit mask (bit `row * 4 + col`).
+/// The O piece sits in the middle so that rotating it changes nothing.
+pub fn tet_base(piece: Int) -> Int {
+    if piece == 1 { return 0x0f0 }
+    if piece == 2 { return 0x660 }
+    if piece == 3 { return 0x072 }
+    if piece == 4 { return 0x036 }
+    if piece == 5 { return 0x063 }
+    if piece == 6 { return 0x071 }
+    return 0x074
+}
+
+/// Rotates a 4x4 bit mask a quarter turn clockwise: (row, col) -> (col, 3 - row).
+pub fn tet_rotate(m: Int) -> Int {
+    var out = 0
+    var r = 0
+    while r < 4 {
+        var c = 0
+        while c < 4 {
+            if ((m >> (r * 4 + c)) & 1) == 1 {
+                out = out | (1 << (c * 4 + (3 - r)))
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return out
+}
+
+/// The mask of `piece` after `rot` clockwise rotations.
+pub fn tet_mask(piece: Int, rot: Int) -> Int {
+    var m = tet_base(piece)
+    var i = 0
+    while i < rot {
+        m = tet_rotate(m)
+        i = i + 1
+    }
+    return m
+}
+
+/// Whether the piece fits at that position on the board.
+pub fn tet_fits(s: TetState, piece: Int, rot: Int, px: Int, py: Int) -> Bool {
+    let m = tet_mask(piece, rot)
+    var r = 0
+    while r < 4 {
+        var c = 0
+        while c < 4 {
+            if ((m >> (r * 4 + c)) & 1) == 1 {
+                let x = px + c
+                let y = py + r
+                if x < 0 || x >= TET_COLS { return false }
+                if y >= TET_ROWS { return false }
+                if y >= 0 && s.board[y * TET_COLS + x] != 0 { return false }
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return true
+}
+
+/// The row the current piece would land on if dropped straight down.
+pub fn tet_ghost_y(s: TetState) -> Int {
+    var y = s.py
+    while tet_fits(s, s.piece, s.rot, s.px, y + 1) {
+        y = y + 1
+    }
+    return y
+}
+
+fn tet_draw_from_bag(inout s: TetState) -> Int {
+    if s.bag.is_empty() {
+        s.bag = s.rng.shuffle([1, 2, 3, 4, 5, 6, 7])
+    }
+    // The bag was refilled above when empty, so the pop always yields a piece.
+    return s.bag.pop().unwrap_or(1)
+}
+
+/// The drop interval of the current level in milliseconds.
+pub fn tet_drop_ms(level: Int) -> Int {
+    return max_int(90, 620 - (level - 1) * 55)
+}
+
+/// Builds a fresh Tetris game seeded with `seed`.
+pub fn tet_new(seed: Int) -> TetState {
+    var s = TetState {
+        keys_prev: 0,
+        board: List::filled(0, TET_COLS * TET_ROWS),
+        piece: 1,
+        rot: 0,
+        px: 3,
+        py: 0,
+        next: 2,
+        bag: List::new(),
+        rng: Rng::from_seed(seed),
+        score: 0,
+        best: 0,
+        lines: 0,
+        level: 1,
+        pieces: 0,
+        drop_ms: 620,
+        drop_acc: 0,
+        move_dir: 0,
+        move_ms: 0,
+        alive: true,
+        paused: false,
+        acc_ms: 0,
+        dirty: List::new(),
+        repaint: true,
+        ghost: 0,
+        ghost_dirty: true,
+        particles: Particles::new(seed + 3),
+    }
+    tet_reset(s)
+    return s
+}
+
+/// Clears the board and starts a new round.
+pub fn tet_reset(inout s: TetState) {
+    s.keys_prev = 0
+    if s.score > s.best { s.best = s.score }
+    s.board = List::filled(0, TET_COLS * TET_ROWS)
+    s.bag = List::new()
+    s.score = 0
+    s.lines = 0
+    s.level = 1
+    s.pieces = 0
+    s.drop_ms = tet_drop_ms(1)
+    s.drop_acc = 0
+    s.move_dir = 0
+    s.move_ms = 0
+    s.alive = true
+    s.paused = false
+    s.dirty = List::new()
+    s.repaint = true
+    s.particles.clear()
+    s.piece = tet_draw_from_bag(s)
+    s.next = tet_draw_from_bag(s)
+    s.rot = 0
+    s.px = 3
+    s.py = 0
+    if !tet_fits(s, s.piece, 0, 3, 0) {
+        s.alive = false
+    }
+    s.ghost = tet_ghost_y(s)
+    s.ghost_dirty = false
+}
+
+fn tet_try_move(inout s: TetState, dx: Int) {
+    if tet_fits(s, s.piece, s.rot, s.px + dx, s.py) {
+        s.px = s.px + dx
+        s.ghost_dirty = true
+    }
+}
+
+fn tet_try_rotate(inout s: TetState) {
+    let old_x = s.px
+    let old_y = s.py
+    let old_r = s.rot
+    tet_rotate_attempt(s)
+    if s.px != old_x || s.py != old_y || s.rot != old_r {
+        s.ghost_dirty = true
+    }
+}
+
+fn tet_rotate_attempt(inout s: TetState) {
+    let nr = (s.rot + 1) % 4
+    if tet_fits(s, s.piece, nr, s.px, s.py) {
+        s.rot = nr
+        return
+    }
+    // Wall kicks: step aside once or twice, then lift one row.
+    if tet_fits(s, s.piece, nr, s.px - 1, s.py) {
+        s.rot = nr
+        s.px = s.px - 1
+        return
+    }
+    if tet_fits(s, s.piece, nr, s.px + 1, s.py) {
+        s.rot = nr
+        s.px = s.px + 1
+        return
+    }
+    if tet_fits(s, s.piece, nr, s.px - 2, s.py) {
+        s.rot = nr
+        s.px = s.px - 2
+        return
+    }
+    if tet_fits(s, s.piece, nr, s.px + 2, s.py) {
+        s.rot = nr
+        s.px = s.px + 2
+        return
+    }
+    if tet_fits(s, s.piece, nr, s.px, s.py - 1) {
+        s.rot = nr
+        s.py = s.py - 1
+        return
+    }
+}
+
+/// Merges the falling piece into the board and marks the touched cells.
+fn tet_merge(inout s: TetState) {
+    let m = tet_mask(s.piece, s.rot)
+    var r = 0
+    while r < 4 {
+        var c = 0
+        while c < 4 {
+            if ((m >> (r * 4 + c)) & 1) == 1 {
+                let x = s.px + c
+                let y = s.py + r
+                if x >= 0 && x < TET_COLS && y >= 0 && y < TET_ROWS {
+                    s.board[y * TET_COLS + x] = s.piece
+                    s.dirty.push(y * TET_COLS + x)
+                }
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
+/// Removes the full rows and returns how many went away.
+pub fn tet_clear_lines(inout s: TetState) -> Int {
+    var full = List::filled(false, TET_ROWS)
+    var count = 0
+    var r = 0
+    while r < TET_ROWS {
+        var c = 0
+        var ok = true
+        while c < TET_COLS {
+            if s.board[r * TET_COLS + c] == 0 { ok = false }
+            c = c + 1
+        }
+        full[r] = ok
+        if ok { count = count + 1 }
+        r = r + 1
+    }
+    if count == 0 { return 0 }
+    var nb = List::new()
+    var i = 0
+    while i < count {
+        var c = 0
+        while c < TET_COLS {
+            nb.push(0)
+            c = c + 1
+        }
+        i = i + 1
+    }
+    r = 0
+    while r < TET_ROWS {
+        if !full[r] {
+            var c = 0
+            while c < TET_COLS {
+                nb.push(s.board[r * TET_COLS + c])
+                c = c + 1
+            }
+        }
+        r = r + 1
+    }
+    s.board = nb
+    s.repaint = true
+    return count
+}
+
+/// The points for clearing `n` lines at once before the level multiplier.
+pub fn tet_line_points(n: Int) -> Int {
+    if n == 1 { return 100 }
+    if n == 2 { return 300 }
+    if n == 3 { return 500 }
+    if n >= 4 { return 800 }
+    return 0
+}
+
+fn tet_lock(inout s: TetState) {
+    tet_merge(s)
+    s.pieces = s.pieces + 1
+    let cleared = tet_clear_lines(s)
+    if cleared > 0 {
+        s.score = s.score + tet_line_points(cleared) * s.level
+        s.lines = s.lines + cleared
+        s.level = 1 + s.lines / 10
+        s.drop_ms = tet_drop_ms(s.level)
+        var row = 0
+        while row < TET_ROWS {
+            if s.board[row * TET_COLS + 4] != 0 || s.board[row * TET_COLS + 5] != 0 {
+                s.particles.burst(TET_BX.to_float() + 10.0, TET_BY.to_float() + row.to_float() + 0.5, 6 + cleared * 2, 22.0, 0.4, tet_color(1 + (s.lines + row) % 7))
+            }
+            row = row + 1
+        }
+    }
+    s.piece = s.next
+    s.next = tet_draw_from_bag(s)
+    s.rot = 0
+    s.px = 3
+    s.py = 0
+    s.drop_acc = 0
+    if !tet_fits(s, s.piece, 0, 3, 0) {
+        s.alive = false
+        if s.score > s.best { s.best = s.score }
+    }
+    s.ghost = tet_ghost_y(s)
+    s.ghost_dirty = false
+}
+
+/// Advances the game one fixed step. Returns false when the player quits.
+pub fn tet_step(inout s: TetState, input: Input, dt: Int) -> Bool {
+    if input.is_pressed(KEY_Q) || input.is_pressed(KEY_ESCAPE) { return false }
+    if dt > 0 { s.particles.update(dt.to_float() / 1000.0) }
+    if !s.alive {
+        if input.is_pressed(KEY_R) || input.is_pressed(KEY_ENTER) || input.is_pressed(KEY_SPACE) {
+            tet_reset(s)
+        }
+        return true
+    }
+    if input.is_pressed(KEY_P) { s.paused = !s.paused }
+    if s.paused { return true }
+    // Horizontal movement: one step on press, then a steady repeat while held.
+    var dir = 0
+    if input.is_down(KEY_LEFT) || input.is_down(KEY_A) { dir = -1 }
+    if input.is_down(KEY_RIGHT) || input.is_down(KEY_D) { dir = 1 }
+    if dir != s.move_dir {
+        s.move_dir = dir
+        s.move_ms = 0
+        if dir != 0 { tet_try_move(s, dir) }
+    } else if dir != 0 {
+        s.move_ms = s.move_ms + dt
+        if s.move_ms >= TET_REPEAT {
+            s.move_ms = 0
+            tet_try_move(s, dir)
+        }
+    }
+    if input.is_pressed(KEY_UP) || input.is_pressed(KEY_W) || input.is_pressed(KEY_X) {
+        tet_try_rotate(s)
+    }
+    if input.is_pressed(KEY_SPACE) {
+        var dist = 0
+        while tet_fits(s, s.piece, s.rot, s.px, s.py + 1) {
+            s.py = s.py + 1
+            dist = dist + 1
+        }
+        s.score = s.score + dist * 2
+        tet_lock(s)
+        return true
+    }
+    s.drop_acc = s.drop_acc + dt
+    if input.is_down(KEY_DOWN) || input.is_down(KEY_S) { s.drop_acc = s.drop_acc + dt * 8 }
+    if s.drop_acc >= s.drop_ms {
+        s.drop_acc = 0
+        if tet_fits(s, s.piece, s.rot, s.px, s.py + 1) {
+            s.py = s.py + 1
+            if input.is_down(KEY_DOWN) || input.is_down(KEY_S) { s.score = s.score + 1 }
+        } else {
+            tet_lock(s)
+        }
+    }
+    if s.ghost_dirty && s.alive {
+        s.ghost = tet_ghost_y(s)
+        s.ghost_dirty = false
+    }
+    return true
+}
+
+/// The static frame: board border and the labels of the side panels.
+fn tet_paint_static(inout c: Canvas) {
+    c.frame_rect(TET_BX - 1, TET_BY - 1, TET_COLS * 2 + 2, TET_ROWS + 2, Color::rgb(70, 90, 140))
+    let dim = Color::rgb(110, 124, 160)
+    c.text(3, 2, "NEXT", dim)
+    c.text(3, 10, "SCORE", dim)
+    c.text(3, 13, "LINES", dim)
+    c.text(3, 16, "LEVEL", dim)
+    c.text(51, 2, "CONTROLS", dim)
+    c.text(51, 4, "LEFT RIGHT  MOVE", Color::rgb(150, 160, 190))
+    c.text(51, 5, "UP OR X     ROTATE", Color::rgb(150, 160, 190))
+    c.text(51, 6, "DOWN        SOFT DROP", Color::rgb(150, 160, 190))
+    c.text(51, 7, "SPACE       HARD DROP", Color::rgb(150, 160, 190))
+    c.text(51, 9, "P           PAUSE", Color::rgb(150, 160, 190))
+    c.text(51, 10, "R           RESTART", Color::rgb(150, 160, 190))
+    c.text(51, 11, "Q           QUIT", Color::rgb(150, 160, 190))
+    c.text(51, 14, "CLEAR LINES TO", Color::rgb(96, 106, 136))
+    c.text(51, 15, "REACH THE NEXT LEVEL", Color::rgb(96, 106, 136))
+}
+
+/// Paints the whole settled board with `box` calls (web canvas).
+fn tet_paint_board_boxes(s: TetState, inout c: Canvas) {
+    var r = 0
+    while r < TET_ROWS {
+        var x = 0
+        while x < TET_COLS {
+            let v = s.board[r * TET_COLS + x]
+            if v == 0 {
+                x = x + 1
+            } else {
+                var w = 1
+                while x + w < TET_COLS && s.board[r * TET_COLS + x + w] == v {
+                    w = w + 1
+                }
+                c.box(TET_BX + x * 2, TET_BY + r, w * 2, 1, tet_color(v), "█")
+                x = x + w
+            }
+        }
+        r = r + 1
+    }
+}
+
+/// Paints one settled cell into the frozen layer of a cell canvas.
+fn tet_paint_cell_layer(s: TetState, inout c: Canvas, idx: Int) {
+    let v = s.board[idx]
+    let x = TET_BX + (idx % TET_COLS) * 2
+    let y = TET_BY + idx / TET_COLS
+    if v == 0 {
+        c.layer_box(x, y, 2, 1, Color::hex(TET_BG), " ")
+    } else {
+        c.layer_box(x, y, 2, 1, tet_color(v), "█")
+    }
+}
+
+/// Paints one tetromino with `box` calls, used for the falling piece, its
+/// ghost and the next preview.
+fn tet_paint_piece(c: inout Canvas, piece: Int, rot: Int, px: Int, py: Int, color: Color, glyph: String) {
+    let m = tet_mask(piece, rot)
+    var r = 0
+    while r < 4 {
+        var col = 0
+        while col < 4 {
+            if ((m >> (r * 4 + col)) & 1) == 1 {
+                let y = py + r
+                if y >= 0 {
+                    c.box(TET_BX + (px + col) * 2, TET_BY + y, 2, 1, color, glyph)
+                }
+            }
+            col = col + 1
+        }
+        r = r + 1
+    }
+}
+
+/// Draws the next piece in the side panel.
+fn tet_draw_next(s: TetState, inout c: Canvas) {
+    let m = tet_base(s.next)
+    var r = 0
+    while r < 4 {
+        var col = 0
+        while col < 4 {
+            if ((m >> (r * 4 + col)) & 1) == 1 {
+                c.box(4 + col * 2, 4 + r, 2, 1, tet_color(s.next), "█")
+            }
+            col = col + 1
+        }
+        r = r + 1
+    }
+}
+
+/// Draws the whole frame.
+pub fn tet_draw(s: inout TetState, inout c: Canvas) {
+    if c.is_web() {
+        tet_paint_static(c)
+        tet_paint_board_boxes(s, c)
+    } else if s.repaint {
+        var i = 0
+        while i < TET_COLS * TET_ROWS {
+            tet_paint_cell_layer(s, c, i)
+            i = i + 1
+        }
+        s.repaint = false
+        s.dirty = List::new()
+    } else if !s.dirty.is_empty() {
+        var i = 0
+        while i < s.dirty.len() {
+            tet_paint_cell_layer(s, c, s.dirty[i])
+            i = i + 1
+        }
+        s.dirty = List::new()
+    }
+    if s.alive {
+        let gy = s.ghost
+        if gy > s.py {
+            tet_paint_piece(c, s.piece, s.rot, s.px, gy, Color::rgb(52, 58, 84), "▒")
+        }
+        tet_paint_piece(c, s.piece, s.rot, s.px, s.py, tet_color(s.piece), "█")
+    }
+    tet_draw_next(s, c)
+    let bright = Color::rgb(236, 238, 250)
+    c.text(3, 11, "{s.score}", bright)
+    c.text(3, 14, "{s.lines}", bright)
+    c.text(3, 17, "{s.level}", bright)
+    c.text(51, 18, "BEST {s.best}", Color::rgb(120, 134, 170))
+    c.text(51, 20, "PIECES {s.pieces}", Color::rgb(120, 134, 170))
+    s.particles.draw(c)
+    if s.paused {
+        c.panel(29, 10, 22, 3, Color::hex(0x0b0e1c), Color::rgb(120, 110, 70))
+        c.text_centered(11, "PAUSED", Color::rgb(255, 220, 120))
+    }
+    if !s.alive {
+        c.panel(20, 8, 40, 7, Color::hex(0x0b0e1c), Color::rgb(90, 104, 150))
+        c.text_centered(9, "GAME OVER", Color::rgb(255, 110, 110))
+        c.text_centered(11, "SCORE {s.score}   LINES {s.lines}", bright)
+        c.text_centered(13, "PRESS R TO PLAY AGAIN", Color::rgb(210, 210, 220))
+    }
+}
+
+/// Runs the game on the backend chosen by `opts`.
+pub fn tet_run(opts: Options) {
+    if print_help(opts, "Tetris - Cantle example game", "controls: left/right move, up or X rotate, down soft drop, space hard drop, P pause, R restart, Q quit") { return }
+    let seed = seed_from(opts)
+    var s = tet_new(seed)
+    let kind = backend_kind_of(opts.backend)
+    var canvas = Canvas::for_backend(kind, TET_W, TET_H, Color::hex(TET_BG))
+    canvas.clear()
+    tet_paint_static(canvas)
+    canvas.freeze()
+    let upd = |input: Input, dt: Int| tet_step(s, input, dt)
+    let ren = || {
+        canvas.clear()
+        tet_draw(s, canvas)
+        return canvas
+    }
+    let bk = run_game(opts, TET_W, TET_H, Color::hex(TET_BG), upd, ren)
+    report_summary(opts, bk, "game=tetris score={s.score} lines={s.lines} level={s.level} pieces={s.pieces} alive={s.alive} next={tet_name(s.next)}")
+}
+
+/// Web player: a fresh game state.
+pub fn tet_web_new(seed: Int) -> TetState {
+    return tet_new(seed)
+}
+
+/// Web player: one browser frame.
+pub fn tet_web_frame(inout s: TetState, keys: String, dt_ms: Int) {
+    // `keys_prev` carries the previous frame's mask so a held key is a press
+    // edge only once, exactly like the terminal backend.
+    var input = Input::with_prev(s.keys_prev, key_mask(keys))
+    s.keys_prev = input.held
+    s.acc_ms = s.acc_ms + dt_ms
+    if s.acc_ms < TET_STEP {
+        tet_step(s, input, 0)
+    } else {
+        var steps = 0
+        while s.acc_ms >= TET_STEP && steps < 4 {
+            s.acc_ms = s.acc_ms - TET_STEP
+            tet_step(s, input, TET_STEP)
+            input.clear_edges()
+            steps = steps + 1
+        }
+    }
+    var c = Canvas::web(TET_W, TET_H, Color::hex(TET_BG))
+    c.clear()
+    tet_draw(s, c)
+    std.io.print(c.encode())
+}
+fn main() { tet_run(Options::parse(std.env.args())) }

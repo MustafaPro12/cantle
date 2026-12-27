@@ -13,5 +13,10 @@ path = "src/main.rs"
 cantle-diag = { workspace = true }
 cantle-lexer = { workspace = true }
 cantle-parser = { workspace = true }
+cantle-typeck = { workspace = true }
 cantle-interp = { workspace = true }
 cantle-codegen = { workspace = true }
+cantle-ui-lang = { path = "../../../ui/crates/cantle-ui-lang" }
+
+[dev-dependencies]
+png = "0.17"

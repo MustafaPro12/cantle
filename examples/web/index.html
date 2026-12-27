@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cantle for the web — examples</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f6f3ee; color: #1c1917; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; line-height: 1.55; }
+  a { color: #9a3412; }
+  header { max-width: 68rem; margin: 0 auto; padding: 3rem 1.5rem 1rem; }
+  .brand { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #c2410c; margin: 0 0 0.9rem; }
+  .brand::before { content: ""; width: 0.6rem; height: 0.6rem; border-radius: 0.18rem; background: currentColor; }
+  h1 { font-size: clamp(2rem, 4vw, 2.9rem); line-height: 1.1; letter-spacing: -0.03em; margin: 0 0 0.8rem; }
+  .lead { font-size: 1.08rem; color: #57534e; max-width: 46rem; margin: 0 0 1.4rem; }
+  pre.cmd { display: inline-block; margin: 0 0 0.4rem; padding: 0.7rem 0.95rem; background: #1c1917; color: #e7e5e4; border-radius: 0.6rem; font: 0.86rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-x: auto; max-width: 100%; }
+  .note { font-size: 0.88rem; color: #78716c; margin: 0.5rem 0 0; max-width: 46rem; }
+  main { max-width: 68rem; margin: 0 auto; padding: 1.5rem 1.5rem 2rem; }
+  .grid { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); }
+  .card { display: flex; flex-direction: column; background: #fff; border: 1px solid #e7e2d8; border-radius: 0.9rem; overflow: hidden; box-shadow: 0 1px 2px rgba(28, 25, 23, 0.05); }
+  .card .shot { display: block; aspect-ratio: 1180 / 760; overflow: hidden; background: #efeae1; border-bottom: 1px solid #e7e2d8; }
+  .card .shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+  .card .body { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem 1.15rem 1.15rem; flex: 1; }
+  .card h2 { font-size: 1.12rem; margin: 0; letter-spacing: -0.01em; }
+  .card p { margin: 0; font-size: 0.92rem; color: #57534e; }
+  .tags { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.1rem 0 0; padding: 0; list-style: none; }
+  .tags li { font: 0.72rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #57534e; background: #f1ede4; border-radius: 0.3rem; padding: 0.15rem 0.45rem; }
+  .links { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: auto; padding-top: 0.6rem; }
+  .btn { display: inline-block; font-size: 0.88rem; font-weight: 600; text-decoration: none; border-radius: 0.5rem; padding: 0.45rem 0.85rem; color: #fff; background: #c2410c; }
+  .btn:hover { background: #9a3412; }
+  .btn.ghost { color: #9a3412; background: #fdece3; }
+  .btn.ghost:hover { background: #fbdcc9; }
+  .btn:focus-visible, .card .shot:focus-visible { outline: 3px solid #fdba74; outline-offset: 2px; }
+  section.more { max-width: 68rem; margin: 0 auto; padding: 0.5rem 1.5rem 4rem; }
+  section.more h2 { font-size: 1.15rem; margin: 0 0 0.6rem; }
+  section.more ul { margin: 0; padding-left: 1.15rem; color: #44403c; }
+  section.more li { margin: 0.3rem 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #f1ede4; border-radius: 0.25rem; padding: 0.1rem 0.3rem; }
+</style>
+</head>
+<body>
+<header>
+  <p class="brand">Cantle for the web</p>
+  <h1>Web examples</h1>
+  <p class="lead">Each page below is one Cantle program compiled into a single HTML file: the interpreter
+  (WebAssembly), the browser host and the program's sources are all inside the page, so it runs offline
+  and needs no server. Open a page, then rebuild it from its project directory:</p>
+  <pre class="cmd">cantle build --target web examples/web/&lt;name&gt;</pre>
+  <p class="note">The screenshots come from <code>examples/web/verify/verify.mjs</code>, which drives every
+  page in headless Chromium and checks what it does.</p>
+</header>
+
+<main>
+  <div class="grid">
+    <article class="card">
+      <a class="shot" href="hello/dist/index.html" aria-label="Open the hello example"><img src="verify/hello.png" alt="Hello example: a heading, a button and the click counter" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Hello</h2>
+        <p>A heading, a button and a click counter. Shows the smallest possible page: <code>main()</code> builds the markup, <code>on_event</code> reacts to clicks and <code>println</code> writes to the console area.</p>
+        <ul class="tags"><li>std.dom</li><li>on_event</li><li>std.cell</li></ul>
+        <div class="links">
+          <a class="btn" href="hello/dist/index.html">Open demo</a>
+          <a class="btn ghost" href="hello/src/main.cnt">Source</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="counter/dist/index.html" aria-label="Open the counter example"><img src="verify/counter.png" alt="Counter and temperature converter example" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Counter and temperature converter</h2>
+        <p>A multi-module project: <code>main.cnt</code> mounts two modules with <code>use counter</code> and <code>use temperature</code>. Buttons change a counter, and typing in either temperature field converts the other one as you type.</p>
+        <ul class="tags"><li>modules</li><li>input events</li><li>parse_float</li></ul>
+        <div class="links">
+          <a class="btn" href="counter/dist/index.html">Open demo</a>
+          <a class="btn ghost" href="counter/src/main.cnt">Source</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="todo/dist/index.html" aria-label="Open the todo example"><img src="verify/todo.png" alt="Todo list example with two tasks, one done" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Todo list</h2>
+        <p>Tasks are saved to <code>localStorage</code> as JSON with the <code>json</code> package, so they survive a reload. Adds, toggles, filters, deletes and escapes task text before it is drawn.</p>
+        <ul class="tags"><li>localStorage</li><li>json package</li><li>event delegation</li></ul>
+        <div class="links">
+          <a class="btn" href="todo/dist/index.html">Open demo</a>
+          <a class="btn ghost" href="todo/src/main.cnt">Source</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="spa/dist/index.html" aria-label="Open the single-page app example"><img src="verify/spa.png" alt="Single-page app example with a navigation bar" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Single-page app</h2>
+        <p>Hash routing with <code>#/</code>, <code>#/features</code>, <code>#/about</code> and a 404 view. One <code>hashchange</code> listener swaps the view, updates the title and highlights the active link; the back button and deep links work.</p>
+        <ul class="tags"><li>hashchange</li><li>location_hash</li><li>set_title</li></ul>
+        <div class="links">
+          <a class="btn" href="spa/dist/index.html">Open demo</a>
+          <a class="btn ghost" href="spa/src/main.cnt">Source</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="fetch_demo/dist/index.html" aria-label="Open the fetch example"><img src="verify/fetch_demo.png" alt="Fetch demo showing a pretty-printed JSON response" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Fetch demo</h2>
+        <p>Calls a public JSON API with <code>fetch</code> and polls for the answer with a timer. Valid JSON is pretty-printed; a 404 is shown as an answer, and an unreachable host as an error card. Buttons try each case.</p>
+        <ul class="tags"><li>fetch + poll</li><li>set_interval</li><li>error handling</li></ul>
+        <div class="links">
+          <a class="btn" href="fetch_demo/dist/index.html">Open demo</a>
+          <a class="btn ghost" href="fetch_demo/src/main.cnt">Source</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="verify/fetch_error.png" aria-label="View the fetch failure screenshot"><img src="verify/fetch_error.png" alt="Fetch demo after an unreachable host: an error card explains the failure" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>When a request fails</h2>
+        <p>The same page after asking for a host that does not exist. <code>poll</code> returns <code>Some(Err(...))</code>, the card explains what happened and the page keeps working.</p>
+        <ul class="tags"><li>screenshot</li><li>graceful failure</li></ul>
+        <div class="links">
+          <a class="btn ghost" href="verify/fetch_error.png">View screenshot</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="verify/error_overlay.png" aria-label="View the error overlay screenshot"><img src="verify/error_overlay.png" alt="Error overlay showing a panic with file, line and column" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Runtime errors</h2>
+        <p>A failing program does not freeze the page: the overlay names the file, line and column of the error and keeps the console output printed before it.</p>
+        <ul class="tags"><li>error overlay</li><li>verify/fixtures</li></ul>
+        <div class="links">
+          <a class="btn ghost" href="verify/error_overlay.png">View screenshot</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="verify/debug.png" aria-label="View the debug devtools screenshot"><img src="verify/debug.png" alt="The devtools panel opened with ?debug showing captured output" width="1180" height="900" loading="lazy"></a>
+      <div class="body">
+        <h2>Developer console</h2>
+        <p>Add <code>?debug</code> to any page's URL (or press the <code>Cantle console</code> button) to open the panel that shows everything the program printed.</p>
+        <ul class="tags"><li>?debug</li><li>stdout</li></ul>
+        <div class="links">
+          <a class="btn ghost" href="verify/debug.png">View screenshot</a>
+        </div>
+      </div>
+    </article>
+  </div>
+</main>
+
+<section class="more">
+  <h2>Under the hood</h2>
+  <ul>
+    <li><strong>Build:</strong> <code>cantle build --target web &lt;file.cnt|dir&gt; [-o out.html] [--title text] [--minify]</code> writes one HTML file (about 1.45 MB, mostly the 1.04 MB WebAssembly runtime).</li>
+    <li><strong>Runtime:</strong> the interpreter compiled to WebAssembly, a small JavaScript host for the browser side of <code>std.dom</code> and <code>std.web</code>, and the program's modules as a source bundle read through a virtual file system.</li>
+    <li><strong>API:</strong> <code>std.dom</code> (elements, attributes, classes, styles, input values, events) and <code>std.web</code> (timers, fetch, localStorage, location hash, history, title, console, alert/confirm). The full reference is in <a href="../../docs/WEB.md">docs/WEB.md</a>.</li>
+    <li><strong>Verify:</strong> <code>node examples/web/verify/verify.mjs</code> serves this directory, drives every example in headless Chromium and fails if anything regresses.</li>
+  </ul>
+</section>
+</body>
+</html>

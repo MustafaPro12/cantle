@@ -4,7 +4,7 @@ Cantle UI is a retained-mode Rust UI toolkit: a declarative widget tree, signal-
 
 It is built to stay fast when a screen is full of heavy visuals. Gradients, layered shadows, glow, frosted glass, transforms, blur layers and anti-aliased vector paths are plain render commands — no shaders, no GPU — and the engine repaints incrementally: one signal write damages about 0.1 % of a 10,000-node dashboard and costs a fraction of a millisecond to build and rasterise.
 
-The tree uses an arena and generational IDs rather than a tracing garbage collector. Font rasterisation and PNG encoding use the pure-Rust `fontdue` and `png` crates. The same engine runs in two places besides the snapshot renderers: a native desktop window (`cantle-ui-window`, winit + softbuffer) and a browser build (`cantle-ui-web`, WebAssembly + canvas 2D) with a live demo of the interactive screens. There is no Cantle language binding yet (see [Current boundaries](#current-boundaries)).
+The tree uses an arena and generational IDs rather than a tracing garbage collector. Font rasterisation and PNG encoding use the pure-Rust `fontdue` and `png` crates. The same engine runs in two places besides the snapshot renderers: a native desktop window (`cantle-ui-window`, winit + softbuffer) and a browser build (`cantle-ui-web`, WebAssembly + canvas 2D) with a live demo of the interactive screens. Interfaces can also be written in the Cantle language itself with `std.ui` and drawn through the `cantle-ui-lang` bridge — see [Writing UIs in Cantle](#writing-uis-in-cantle).
 
 ![Paint effects screen](screenshots/effects-light.png)
 
@@ -110,6 +110,38 @@ wasm-opt -Oz --strip-debug --strip-producers \
 To run **Cantle programs** (not just the UI) in a browser, see the [Cantle Playground](../playground/README.md): a static page that runs the interpreter compiled to WebAssembly in a worker, with an editor, examples and share links.
 
 The backend internals — event mapping, frame scheduling, the damage/blit path and the canvas loop — are described in [Architecture](docs/ARCHITECTURE.md#native-window-backend-cantle-ui-window).
+
+## Writing UIs in Cantle
+
+The `cantle-ui-lang` crate connects the Cantle language to this toolkit. A Cantle program imports `std.ui`, describes its interface with `ui.*` calls and is run with the `cantle ui` command of the Cantle CLI:
+
+```cantle
+use std.ui
+
+fn main() {
+    let app = ui.app(480.0, 320.0)
+    let count = ui.signal(app, 0)
+    ui.mount(app, ui.column()
+        .fill()
+        .padding(24.0)
+        .gap(12.0)
+        .child(ui.title("Counter"))
+        .child(ui.bound(app, count, "Count: \{v\}").font_size(40.0).bold())
+        .child(ui.button("+1").id("inc").on_click(app, || { ui.add(app, count, 1) })))
+    ui.run(app)
+}
+```
+
+```sh
+cantle ui run counter.cnt --screenshot counter.png            # PNG, no display needed
+cantle ui run counter.cnt --screenshot dark.png --theme dark  # light / dark / from_seed:#hex
+cantle ui run counter.cnt --app                               # a real native window
+cantle ui render counter.cnt -o counter.png --svg counter.svg --html counter.html
+```
+
+`cantle-ui-lang` turns the interpreter's scene graph into `cantle-ui` elements, keeps signal adapters in sync, forwards clicks, typing, toggles and slider drags back into Cantle callbacks, and renders through the same rasterizer, SVG and HTML exporters and window backend as the rest of the toolkit. The complete guide — widgets, chain methods, signals, themes, callbacks, the render-closure pattern and headless testing — is in [docs/UI-LANGUAGE.md](../docs/UI-LANGUAGE.md), with runnable examples and screenshots in [examples/ui](../examples/ui).
+
+![Dashboard example rendered from Cantle code](../examples/ui/screenshots/dashboard-light.png)
 
 ## A first UI
 
@@ -247,6 +279,8 @@ crates/
   cantle-ui-window/   Native desktop window: winit event loop, softbuffer blit,
                       input mapping, frame pacing (native targets only)
   cantle-ui-web/      WebAssembly + canvas backend: C ABI over WebApp, 26 exports
+  cantle-ui-lang/     Bridge from the Cantle language (`std.ui`) to cantle-ui:
+                      scene -> elements, signal adapters, PNG/SVG/HTML, window
   cantle-ui-demo/     Demo screens, live screens, frames, screenshot/web generators,
                       benchmark, --app native window mode
 screenshots/          21 generated light, dark and HiDPI PNGs
@@ -334,13 +368,14 @@ What the numbers mean:
 - **Command merging removes nothing in the card benchmark** (0 of 9,247): every card has a radius or border, which the merger treats as incompatible. It helps flat, radius-less lists.
 - **The effects screen's glow buttons are interactive for hover/press feedback but have no action**; the analytics and kitchen-sink screens demonstrate controls, not a real reporting backend. The login screen only validates locally.
 - **Accessibility** is metadata (roles, names, values, focus, checked, disabled) plus hidden ARIA in the HTML export; there is no native UIA/NSAccessibility/AT-SPI bridge.
-- No Cantle language binding, `@noalloc`, hot reload, live inspector or GPU renderer yet.
+- **The Cantle language bridge (`std.ui`)** covers the common widget set (layout containers, text, buttons, inputs, checkbox, switch, slider, dropdown, tabs, segmented control, progress, badge, alert, avatar, icon, spinner, sparkline, image placeholder) and the theme tokens. It does not expose the newer engine-only widgets (rating, number input, colour picker, stepper, pagination, breadcrumb, virtual list, canvas), has no bitmap image decoding, and its SVG/HTML output is a static snapshot. A native window needs a display server; headless machines use `--screenshot`.
+- No `@noalloc`, hot reload, live inspector or GPU renderer yet.
 
 See [Architecture](docs/ARCHITECTURE.md) for ownership, the animation clock, damage tracking, the paint cache, the tiled surface, layout, event routing and renderer behaviour.
 
 ## Tests
 
-`cargo test --workspace` runs 247 tests with zero warnings:
+`cargo test --workspace` runs 257 tests with zero warnings:
 
 | Crate | Tests |
 |---|---:|
@@ -350,3 +385,4 @@ See [Architecture](docs/ARCHITECTURE.md) for ownership, the animation clock, dam
 | `cantle-ui-web` | 10 integration tests driving `WebApp` like the page does (screens JSON, handles, pointer, keys, text, scroll, theme, resize, dirty rects, frame on demand) |
 | `cantle-ui-demo` | 1 unit (web index) + 6 live-screen tests + 42 screen tests (all 21 screens × PNG/SVG/HTML, interactions, animation sequence, frame export, fuzz, benchmark smoke) |
 | `cantle-ui` | 1 doc |
+| `cantle-ui-lang` | 3 unit (colour resolution, theme specs) + 6 integration (Cantle program → elements → PNG/SVG/HTML, clicks, signals, checkbox/text input round trip, select/submit helpers, adapters) + 1 doc |

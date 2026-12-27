@@ -1,0 +1,59 @@
+{
+  "page": "http://127.0.0.1:8770/",
+  "games": [
+    {
+      "id": "snake",
+      "fps": 60,
+      "cantleMsPerFrame": 4.35,
+      "frames": 129
+    },
+    {
+      "id": "breakout",
+      "fps": 60,
+      "cantleMsPerFrame": 3.61,
+      "frames": 129
+    },
+    {
+      "id": "pong",
+      "fps": 60,
+      "cantleMsPerFrame": 4.88,
+      "frames": 128
+    },
+    {
+      "id": "platformer",
+      "fps": 116,
+      "cantleMsPerFrame": 4.89,
+      "frames": 184
+    },
+    {
+      "id": "tetris",
+      "fps": 180,
+      "cantleMsPerFrame": 4.02,
+      "frames": 393
+    },
+    {
+      "id": "shooter",
+      "fps": 178.1,
+      "cantleMsPerFrame": 4.67,
+      "frames": 456
+    }
+  ],
+  "screenshots": [
+    "/workspace/cantle/games/verify/menu.png",
+    "/workspace/cantle/games/verify/snake.png",
+    "/workspace/cantle/games/verify/breakout.png",
+    "/workspace/cantle/games/verify/pong.png",
+    "/workspace/cantle/games/verify/platformer.png",
+    "/workspace/cantle/games/verify/tetris.png",
+    "/workspace/cantle/games/verify/shooter.png"
+  ],
+  "errors": [],
+  "cards": [
+    "snake",
+    "breakout",
+    "pong",
+    "platformer",
+    "tetris",
+    "shooter"
+  ]
+}

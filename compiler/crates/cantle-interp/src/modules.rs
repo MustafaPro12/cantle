@@ -197,9 +197,7 @@ fn normalize(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
+        crate::web::fs_cwd().join(path)
     };
     let mut out = PathBuf::new();
     for c in joined.components() {
@@ -215,13 +213,16 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn canonical_or_normalized(path: &Path) -> PathBuf {
+    if crate::web::virtual_fs_installed() {
+        return normalize(path);
+    }
     std::fs::canonicalize(path).unwrap_or_else(|_| normalize(path))
 }
 
 /// Path shown in diagnostics: relative to the current directory when the file
 /// lives inside it, absolute otherwise.
 fn display_path(path: &Path) -> String {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::web::fs_cwd();
     let abs = normalize(path);
     if let Ok(rel) = abs.strip_prefix(&cwd) {
         if !rel.as_os_str().is_empty() {
@@ -242,11 +243,11 @@ fn file_stem(path: &Path) -> String {
 fn find_module_file(base: &Path) -> Option<PathBuf> {
     let mut file = base.to_path_buf();
     file.set_extension("cnt");
-    if file.is_file() {
+    if crate::web::file_exists(&file) {
         return Some(file);
     }
     let dir_file = base.join("mod.cnt");
-    if dir_file.is_file() {
+    if crate::web::file_exists(&dir_file) {
         return Some(dir_file);
     }
     None
@@ -261,7 +262,7 @@ fn find_package_root(dir: &Path, name: &str) -> Option<PathBuf> {
         dir.join("src").join("main.cnt"),
         dir.join(format!("{}.cnt", name)),
     ];
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| crate::web::file_exists(p))
 }
 
 fn push_segs(base: &Path, segs: &[String]) -> PathBuf {
@@ -504,7 +505,7 @@ impl ModuleHost {
         if let Some(&id) = self.by_path.get(&abs) {
             return Ok(id);
         }
-        let source = match std::fs::read_to_string(&abs) {
+        let source = match crate::web::read_module_source(&abs) {
             Ok(s) => s,
             Err(e) => {
                 return Err(LoadFailure::Module(ModuleError {
@@ -884,7 +885,7 @@ impl ModuleHost {
                     u,
                     format!("unknown standard library module `{}`", full),
                     Some(
-                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.net, std.http, std.crypto, std.sys, std.cell, std.core, std.test"
+                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.net, std.http, std.crypto, std.sys, std.cell, std.tensor, std.grad, std.core, std.test, std.dom, std.web"
                             .to_string(),
                     ),
                 ));
@@ -899,6 +900,11 @@ impl ModuleHost {
         }
         if let Some(v) = builtin_const(&full) {
             return Ok(vec![(bound, Imported::BuiltinConst(v))]);
+        }
+        if full == "std.ui" {
+            // `use std.ui` binds the module as a namespace value, so Cantle
+            // code can write `ui.app(...)`, `ui.button("Save")`, and so on.
+            return Ok(vec![(bound, Imported::BuiltinConst(crate::ui::namespace()))]);
         }
         let prefix = format!("{}.", full);
         let fn_names = builtin_fn_names();
@@ -922,7 +928,7 @@ impl ModuleHost {
             u,
             format!("unknown standard library item `{}`", full),
             Some(
-                "the standard library lives under `std.io`, `std.fs`, `std.math`, `std.time`, `std.env`, `std.process`, `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell`, `std.core` and `std.test`"
+                "the standard library lives under `std.io`, `std.fs`, `std.math`, `std.time`, `std.env`, `std.process`, `std.net`, `std.http`, `std.crypto`, `std.sys`, `std.cell`, `std.tensor`, `std.grad`, `std.core`, `std.test`, `std.dom` and `std.web`"
                     .to_string(),
             ),
         ))

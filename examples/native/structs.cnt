@@ -1,0 +1,102 @@
+// Structs in the native subset: values, pointers, nesting, field assignment
+// and functions that take and return structs.
+//
+//     cantle build examples/native/structs.cnt -o /tmp/structs
+//     /tmp/structs
+//
+// Structs are plain data with no padding beyond alignment. They are passed and
+// returned by value (through a hidden result pointer when large), and `&x`
+// takes the address of a local so a function can mutate it in place.
+struct Point {
+    x: Int,
+    y: Int,
+}
+struct Rect {
+    origin: Point,
+    width: Int,
+    height: Int,
+}
+fn puts(s: String) {
+    __syscall3(1, 1, s, __strlen(s))
+}
+fn put_int(mut x: Int) {
+    var buf: [u8; 24] = [0; 24]
+    var i = 24
+    let negative = x < 0
+    if negative {
+        x = -x
+    }
+    if x == 0 {
+        i -= 1
+        buf[i] = 48
+    }
+    while x > 0 {
+        i -= 1
+        buf[i] = 48 + (x % 10).to_uint8()
+        x = x / 10
+    }
+    if negative {
+        i -= 1
+        buf[i] = 45
+    }
+    __syscall3(1, 1, &buf[i], 24 - i)
+}
+fn point(x: Int, y: Int) -> Point {
+    return Point { x: x, y: y }
+}
+fn translate(p: *Point, dx: Int, dy: Int) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+fn add(a: Point, b: Point) -> Point {
+    return Point { x: a.x + b.x, y: a.y + b.y }
+}
+fn area(r: Rect) -> Int {
+    return r.width * r.height
+}
+fn rect_contains(r: Rect, p: Point) -> Bool {
+    return p.x >= r.origin.x && p.x < r.origin.x + r.width && p.y >= r.origin.y && p.y < r.origin.y + r.height
+}
+fn main() -> Int {
+    var p = point(3, 4)
+    puts("p = (")
+    put_int(p.x)
+    puts(", ")
+    put_int(p.y)
+    puts(")\n")
+    translate(&p, 10, -2)
+    puts("after translate(&p, 10, -2): (")
+    put_int(p.x)
+    puts(", ")
+    put_int(p.y)
+    puts(")\n")
+    let q = add(p, Point { x: 1, y: 1 })
+    puts("p + (1, 1) = (")
+    put_int(q.x)
+    puts(", ")
+    put_int(q.y)
+    puts(")\n")
+    var r = Rect { origin: Point { x: 0, y: 0 }, width: 12, height: 5 }
+    r.origin.y = 2
+    puts("rect origin.y = ")
+    put_int(r.origin.y)
+    puts(", area = ")
+    put_int(area(r))
+    puts("\n")
+    puts("rect contains (11, 6): ")
+    if rect_contains(r, Point { x: 11, y: 6 }) {
+        puts("true\n")
+    } else {
+        puts("false\n")
+    }
+    puts("rect contains (12, 6): ")
+    if rect_contains(r, Point { x: 12, y: 6 }) {
+        puts("true\n")
+    } else {
+        puts("false\n")
+    }
+    if p.x == 13 && p.y == 2 && q.x == 14 && q.y == 3 && area(r) == 60 {
+        return 0
+    }
+    return 1
+}

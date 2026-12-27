@@ -1,0 +1,7 @@
+[package]
+name = "tensor"
+version = "1.0.0"
+entry = "src/tensor.cnt"
+description = "Neural network layers, optimizers and a training loop on top of std.tensor and std.grad"
+license = "MIT"
+authors = ["Cantle contributors"]

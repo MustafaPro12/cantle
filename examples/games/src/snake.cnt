@@ -1,0 +1,275 @@
+// Snake — eat the food, grow longer, do not bite yourself or the wall.
+//
+// The classic first game: a fixed grid, a tick-based simulation and edge
+// triggered input. Runs in the terminal, as ascii frames and in the browser.
+use game.*
+use std.io.println
+
+const SNAKE_W: Int = 80
+const SNAKE_H: Int = 24
+const SNAKE_STEP: Int = 33
+
+const SNAKE_BG: Int = 0x0a0c16
+
+/// The whole game state. `snake_new` builds a fresh one and `snake_step`
+/// advances it by one fixed step.
+pub struct SnakeState {
+    pub body: List<IVec2>,
+    pub dir: Int,
+    pub pending: Int,
+    pub food: IVec2,
+    pub score: Int,
+    pub best: Int,
+    pub alive: Bool,
+    pub paused: Bool,
+    pub grow: Int,
+    pub step_ms: Int,
+    pub acc: Int,
+    pub acc_ms: Int,
+    pub ticks: Int,
+    pub rng: Rng,
+    pub particles: Particles,
+    /// Key mask of the previous browser frame, for press/release edges.
+    pub keys_prev: Int,
+}
+
+/// Builds a fresh snake game seeded with `seed`.
+pub fn snake_new(seed: Int) -> SnakeState {
+    var s = SnakeState {
+        keys_prev: 0,
+        body: List::new(),
+        dir: 3,
+        pending: 3,
+        food: IVec2::new(20, 12),
+        score: 0,
+        best: 0,
+        alive: true,
+        paused: false,
+        grow: 0,
+        step_ms: 140,
+        acc: 0,
+        acc_ms: 0,
+        ticks: 0,
+        rng: Rng::from_seed(seed),
+        particles: Particles::new(seed + 7),
+    }
+    snake_reset(s)
+    return s
+}
+
+/// Puts the snake back in the middle of the field for a new round.
+pub fn snake_reset(inout s: SnakeState) {
+    s.keys_prev = 0
+    if s.score > s.best { s.best = s.score }
+    s.body = List::new()
+    s.body.push(IVec2::new(40, 12))
+    s.body.push(IVec2::new(39, 12))
+    s.body.push(IVec2::new(38, 12))
+    s.dir = 3
+    s.pending = 3
+    s.score = 0
+    s.alive = true
+    s.paused = false
+    s.grow = 0
+    s.step_ms = 140
+    s.acc = 0
+    s.ticks = 0
+    s.particles.clear()
+    snake_place_food(s)
+}
+
+/// True when the snake occupies the cell.
+pub fn snake_body_has(s: SnakeState, x: Int, y: Int) -> Bool {
+    for p in s.body {
+        if p.x == x && p.y == y { return true }
+    }
+    return false
+}
+
+/// Moves the food to a random free cell inside the border.
+pub fn snake_place_food(inout s: SnakeState) {
+    var tries = 0
+    while tries < 500 {
+        let x = 1 + s.rng.int_below(78)
+        let y = 1 + s.rng.int_below(22)
+        if !snake_body_has(s, x, y) {
+            s.food = IVec2::new(x, y)
+            return
+        }
+        tries = tries + 1
+    }
+}
+
+fn snake_die(inout s: SnakeState, x: Int, y: Int) {
+    s.alive = false
+    if s.score > s.best { s.best = s.score }
+    s.particles.burst(x.to_float() + 0.5, y.to_float() + 0.5, 26, 34.0, 0.7, Color::rgb(255, 110, 110))
+}
+
+/// Advances the snake by one grid move.
+pub fn snake_tick(inout s: SnakeState) {
+    s.dir = s.pending
+    let h = s.body[0]
+    var nx = h.x
+    var ny = h.y
+    if s.dir == 0 { ny = ny - 1 }
+    else if s.dir == 1 { ny = ny + 1 }
+    else if s.dir == 2 { nx = nx - 1 }
+    else { nx = nx + 1 }
+    s.ticks = s.ticks + 1
+    if nx < 1 || nx > 78 || ny < 1 || ny > 22 {
+        snake_die(s, h.x, h.y)
+        return
+    }
+    let n = s.body.len()
+    var i = 0
+    while i < n {
+        // The tail cell frees up this tick unless the snake is growing.
+        if i == n - 1 && s.grow == 0 { break }
+        if s.body[i].x == nx && s.body[i].y == ny {
+            snake_die(s, h.x, h.y)
+            return
+        }
+        i = i + 1
+    }
+    s.body.insert(0, IVec2::new(nx, ny))
+    if nx == s.food.x && ny == s.food.y {
+        s.grow = s.grow + 1
+        s.score = s.score + 10
+        s.particles.burst(nx.to_float() + 0.5, ny.to_float() + 0.5, 12, 22.0, 0.4, Color::rgb(255, 170, 90))
+        if s.step_ms > 60 { s.step_ms = s.step_ms - 6 }
+        snake_place_food(s)
+    }
+    if s.grow > 0 {
+        s.grow = s.grow - 1
+    } else {
+        let dropped = s.body.pop()
+        if dropped.is_some() { }
+    }
+}
+
+/// One logic step: turns, pauses and restarts are edge triggered, movement
+/// runs on its own timer so the snake speeds up as it grows.
+pub fn snake_step(inout s: SnakeState, input: Input, dt: Int) -> Bool {
+    if input.is_pressed(KEY_Q) || input.is_pressed(KEY_ESCAPE) { return false }
+    if dt > 0 { s.particles.update(dt.to_float() / 1000.0) }
+    if !s.alive {
+        if input.is_pressed(KEY_R) || input.is_pressed(KEY_ENTER) || input.is_pressed(KEY_SPACE) {
+            snake_reset(s)
+        }
+        return true
+    }
+    if input.is_pressed(KEY_P) { s.paused = !s.paused }
+    if s.paused { return true }
+    if input.is_pressed(KEY_UP) || input.is_pressed(KEY_W) {
+        if s.dir != 1 { s.pending = 0 }
+    }
+    if input.is_pressed(KEY_DOWN) || input.is_pressed(KEY_S) {
+        if s.dir != 0 { s.pending = 1 }
+    }
+    if input.is_pressed(KEY_LEFT) || input.is_pressed(KEY_A) {
+        if s.dir != 3 { s.pending = 2 }
+    }
+    if input.is_pressed(KEY_RIGHT) || input.is_pressed(KEY_D) {
+        if s.dir != 2 { s.pending = 3 }
+    }
+    s.acc = s.acc + dt
+    var guard = 0
+    while s.acc >= s.step_ms && guard < 8 && s.alive {
+        s.acc = s.acc - s.step_ms
+        snake_tick(s)
+        guard = guard + 1
+    }
+    return true
+}
+
+/// Draws the static layer (the frame around the field) once.
+pub fn snake_backdrop(inout c: Canvas) {
+    c.frame_rect(0, 0, SNAKE_W, SNAKE_H, Color::rgb(54, 84, 140))
+}
+
+/// Draws the whole frame on the canvas.
+pub fn snake_draw(s: SnakeState, inout c: Canvas) {
+    // Food pulses with the clock.
+    let pulse = 0.75 + 0.25 * sin_f(s.ticks.to_float() * 0.35)
+    c.box(s.food.x, s.food.y, 1, 1, Color::rgb(255, 80, 80).lighten(0.2 * pulse), "*")
+    let n = s.body.len()
+    var i = n - 1
+    while i >= 1 {
+        let p = s.body[i]
+        let f = i.to_float() / n.to_float()
+        let col = Color::rgb(70, 230, 130).lerp(Color::rgb(20, 110, 170), f)
+        c.box(p.x, p.y, 1, 1, col, "o")
+        i = i - 1
+    }
+    let h = s.body[0]
+    if s.alive {
+        c.box(h.x, h.y, 1, 1, Color::rgb(200, 255, 130), "@")
+    } else {
+        c.box(h.x, h.y, 1, 1, Color::rgb(220, 70, 70), "x")
+    }
+    s.particles.draw(c)
+    c.text(2, 23, "SCORE {s.score}  LEN {n}  BEST {s.best}", Color::rgb(170, 200, 255))
+    c.text(54, 23, "Q QUIT  P PAUSE  R RESET", Color::rgb(96, 116, 158))
+    if s.paused {
+        c.text_centered(11, "PAUSED", Color::rgb(255, 220, 120))
+    }
+    if !s.alive {
+        c.text_centered(10, "GAME OVER", Color::rgb(255, 120, 120))
+        c.text_centered(12, "PRESS R OR SPACE TO PLAY AGAIN", Color::rgb(225, 225, 225))
+    }
+}
+
+/// Runs the game on the backend chosen by `opts`.
+pub fn snake_run(opts: Options) {
+    if print_help(opts, "Snake - Cantle example game", "controls: arrows or WASD steer, P pause, R restart, Q quit") { return }
+    let seed = seed_from(opts)
+    var s = snake_new(seed)
+    let kind = backend_kind_of(opts.backend)
+    var canvas = Canvas::for_backend(kind, SNAKE_W, SNAKE_H, Color::hex(SNAKE_BG))
+    canvas.clear()
+    snake_backdrop(canvas)
+    canvas.freeze()
+    let upd = |input: Input, dt: Int| snake_step(s, input, dt)
+    let ren = || {
+        canvas.clear()
+        snake_draw(s, canvas)
+        return canvas
+    }
+    let bk = run_game(opts, SNAKE_W, SNAKE_H, Color::hex(SNAKE_BG), upd, ren)
+    report_summary(opts, bk, "game=snake score={s.score} len={s.body.len()} alive={s.alive} ticks={s.ticks} best={s.best}")
+}
+
+/// Web player: a fresh game state.
+pub fn snake_web_new(seed: Int) -> SnakeState {
+    return snake_new(seed)
+}
+
+/// Web player: one browser frame. `keys` is a comma separated key list, the
+/// canvas command stream is printed to standard output.
+pub fn snake_web_frame(inout s: SnakeState, keys: String, dt_ms: Int) {
+    // `keys_prev` carries the previous frame's mask so a held key is a press
+    // edge only once, exactly like the terminal backend.
+    var input = Input::with_prev(s.keys_prev, key_mask(keys))
+    s.keys_prev = input.held
+    s.acc_ms = s.acc_ms + dt_ms
+    if s.acc_ms < SNAKE_STEP {
+        snake_step(s, input, 0)
+    } else {
+        var steps = 0
+        while s.acc_ms >= SNAKE_STEP && steps < 4 {
+            s.acc_ms = s.acc_ms - SNAKE_STEP
+            snake_step(s, input, SNAKE_STEP)
+            input.clear_edges()
+            steps = steps + 1
+        }
+    }
+    var c = Canvas::web(SNAKE_W, SNAKE_H, Color::hex(SNAKE_BG))
+    c.clear()
+    snake_backdrop(c)
+    c.freeze()
+    snake_draw(s, c)
+    std.io.print(c.encode())
+}
+
+fn main() { snake_run(Options::parse(std.env.args())) }

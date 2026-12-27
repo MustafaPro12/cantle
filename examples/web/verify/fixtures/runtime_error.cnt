@@ -1,0 +1,12 @@
+// Fixture for verify.mjs: fails at run time on purpose, so the verification
+// script can check the error overlay and its line/column report.
+use std.io.println
+
+fn main() {
+    let items = [10, 20, 30]
+    let count = items.len()
+    println("runtime_error: {count} items, computing an average of zero items")
+    let total = 0
+    let average = total / (count - 3)
+    println("runtime_error: unreachable {average}")
+}

@@ -1,0 +1,751 @@
+// tensor — neural networks on top of `std.tensor` and `std.grad`.
+//
+// Quick start:
+//
+//     use tensor.*
+//
+//     fn main() {
+//         manual_seed(42)
+//         var model = Sequential::new()
+//         model.add(Linear::new(2, 8))
+//         model.add(ReLU::new())
+//         model.add(Linear::new(8, 1))
+//         let x = randn([4, 2])
+//         println("output shape: {model.forward(x).shape()}")
+//     }
+//
+// The package re-exports every `std.tensor` builtin, so `use tensor.*` is all
+// a program needs: tensors and autodiff (`zeros`, `randn`, `from_list`,
+// `matmul`, `cross_entropy`, `grad`, `backward`, `no_grad`, ...), layers
+// (`Linear`, `ReLU`, `Sigmoid`, `Tanh`, `GELU`, `Flatten`, `Sequential`),
+// optimizers (`SGD`, `Adam`) and a small training loop (`Dataset`, `Batch`,
+// `fit_classifier`, `evaluate`, `predict`, `accuracy`, `History`).
+//
+// Everything is plain Cantle on top of the interpreter's native tensor
+// kernels: every layer, loss and optimizer step is differentiable, and the
+// gradients come from `std.grad` (reverse-mode autodiff).
+pub use std.tensor.*
+
+// ---------------------------------------------------------------------------
+// Layers
+// ---------------------------------------------------------------------------
+
+/// A fully connected layer: `y = x @ w^T + b`.
+///
+/// `w` has shape [out_features, in_features] and `b` has shape
+/// [out_features], so `forward` accepts [batch, in_features] (or
+/// [in_features]) and returns [batch, out_features].
+pub struct Linear {
+    /// Weight matrix of shape [out_features, in_features].
+    pub w: Tensor,
+    /// Bias vector of shape [out_features].
+    pub b: Tensor,
+    /// Size of the input features.
+    pub in_features: Int,
+    /// Size of the output features.
+    pub out_features: Int,
+}
+
+impl Linear {
+    /// Creates a layer with He-normal weights (`stddev = sqrt(2 / in_features)`)
+    /// and a zero bias, using the current tensor RNG state (`manual_seed`).
+    pub fn new(in_features: Int, out_features: Int) -> Linear {
+        assert(in_features > 0, "Linear::new: in_features must be positive")
+        assert(out_features > 0, "Linear::new: out_features must be positive")
+        let scale = std.math.sqrt(2.0 / in_features.to_float())
+        // Scale first, then detach: only leaf tensors collect gradients, and
+        // `randn(...) * scale` would be the result of a multiplication.
+        let w = (randn([out_features, in_features]) * scale).detach().requires_grad(true)
+        let b = zeros([out_features], true)
+        return Linear { w: w, b: b, in_features: in_features, out_features: out_features }
+    }
+
+    /// `y = x @ w^T + b`; `x` is [batch, in] or [in], the result is
+    /// [batch, out] or [out].
+    pub fn forward(self, x: Tensor) -> Tensor {
+        return x.matmul(self.w.transpose()) + self.b
+    }
+
+    /// The trainable tensors of this layer: `[w, b]`.
+    pub fn parameters(self) -> List<Tensor> {
+        return [self.w, self.b]
+    }
+}
+
+/// Element-wise rectified linear unit: `max(x, 0)`.
+pub struct ReLU {
+    pub slope: Float,
+}
+
+impl ReLU {
+    /// A plain ReLU (`max(x, 0)`).
+    pub fn new() -> ReLU {
+        return ReLU { slope: 0.0 }
+    }
+
+    /// A leaky ReLU: `x` when positive, `slope * x` otherwise.
+    pub fn leaky(slope: Float) -> ReLU {
+        return ReLU { slope: slope }
+    }
+
+    /// Applies the activation element-wise.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        if self.slope == 0.0 {
+            return x.relu()
+        }
+        return maximum(x, x * self.slope)
+    }
+
+    /// Activations have no trainable tensors.
+    pub fn parameters(self) -> List<Tensor> {
+        return List::new()
+    }
+}
+
+/// Element-wise logistic sigmoid: `1 / (1 + exp(-x))`.
+pub struct Sigmoid {}
+
+impl Sigmoid {
+    /// Creates the activation.
+    pub fn new() -> Sigmoid {
+        return Sigmoid {}
+    }
+
+    /// Applies the activation element-wise.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        return x.sigmoid()
+    }
+
+    /// Activations have no trainable tensors.
+    pub fn parameters(self) -> List<Tensor> {
+        return List::new()
+    }
+}
+
+/// Element-wise hyperbolic tangent.
+pub struct Tanh {}
+
+impl Tanh {
+    /// Creates the activation.
+    pub fn new() -> Tanh {
+        return Tanh {}
+    }
+
+    /// Applies the activation element-wise.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        return x.tanh()
+    }
+
+    /// Activations have no trainable tensors.
+    pub fn parameters(self) -> List<Tensor> {
+        return List::new()
+    }
+}
+
+/// Element-wise Gaussian Error Linear Unit (the tanh approximation).
+pub struct GELU {}
+
+impl GELU {
+    /// Creates the activation.
+    pub fn new() -> GELU {
+        return GELU {}
+    }
+
+    /// Applies the activation element-wise.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        return x.gelu()
+    }
+
+    /// Activations have no trainable tensors.
+    pub fn parameters(self) -> List<Tensor> {
+        return List::new()
+    }
+}
+
+/// Flattens every dimension after the batch: [n, a, b, ...] becomes [n, a*b*...].
+///
+/// Useful in front of the first `Linear` layer of an image model.
+pub struct Flatten {}
+
+impl Flatten {
+    /// Creates the layer.
+    pub fn new() -> Flatten {
+        return Flatten {}
+    }
+
+    /// Keeps 0-d, 1-d and 2-d inputs as they are and flattens the rest.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        let s = x.shape()
+        if s.len() <= 2 {
+            return x
+        }
+        let n = s[0]
+        return x.reshape([n, x.numel() / n])
+    }
+
+    /// Flatten has no trainable tensors.
+    pub fn parameters(self) -> List<Tensor> {
+        return List::new()
+    }
+}
+
+/// A stack of layers applied in order.
+///
+/// Layers are stored as `Any`, so `Linear`, `ReLU`, `Sigmoid`, `Tanh`, `GELU`,
+/// `Flatten` and nested `Sequential` blocks can be mixed freely.
+pub struct Sequential {
+    /// The layers, in application order.
+    pub layers: List<Any>,
+}
+
+impl Sequential {
+    /// Creates an empty model.
+    pub fn new() -> Sequential {
+        return Sequential { layers: [] }
+    }
+
+    /// Appends a layer to the end of the stack.
+    pub fn add(inout self, layer: Any) {
+        self.layers.push(layer)
+    }
+
+    /// Number of layers in the stack.
+    pub fn num_layers(self) -> Int {
+        return self.layers.len()
+    }
+
+    /// Runs `x` through every layer in order.
+    pub fn forward(self, x: Tensor) -> Tensor {
+        var out = x
+        for layer in self.layers {
+            out = layer.forward(out)
+        }
+        return out
+    }
+
+    /// Every trainable tensor of every layer, in order.
+    pub fn parameters(self) -> List<Tensor> {
+        var out = List::new()
+        for layer in self.layers {
+            for p in layer.parameters() {
+                out.push(p)
+            }
+        }
+        return out
+    }
+}
+
+/// Checks that `p` can be optimized: gradients only reach leaf tensors that
+/// require grad, so anything else would silently never update.
+fn assert_parameter(owner: String, p: Tensor) {
+    assert(p.requires_grad(), "{owner}: every parameter must require grad; create it with requires_grad: true")
+    assert(p.is_leaf(), "{owner}: every parameter must be a leaf tensor, not the result of an operation; build it with detach() and then requires_grad(true)")
+}
+
+// ---------------------------------------------------------------------------
+// Optimizers
+// ---------------------------------------------------------------------------
+
+/// Stochastic gradient descent with optional momentum and weight decay.
+///
+/// The optimizer updates the tensors in `params` in place (through
+/// `assign`), so a `let` binding is enough: `opt.step()` does not need to
+/// replace the optimizer.
+pub struct SGD {
+    /// The tensors being optimized (leaf tensors with `requires_grad`).
+    pub params: List<Tensor>,
+    /// Learning rate.
+    pub lr: Float,
+    /// Momentum factor (0 disables momentum).
+    pub momentum: Float,
+    /// L2 penalty added to the gradient (0 disables weight decay).
+    pub weight_decay: Float,
+    /// Momentum buffers, one per parameter.
+    pub velocity: List<Tensor>,
+}
+
+impl SGD {
+    /// Creates an optimizer for `params` with learning rate `lr`.
+    pub fn new(params: List<Tensor>, lr: Float) -> SGD {
+        assert(lr > 0.0, "SGD::new: the learning rate must be positive")
+        var velocity = List::new()
+        for p in params {
+            assert_parameter("SGD::new", p)
+            velocity.push(zeros_like(p))
+        }
+        return SGD { params: params, lr: lr, momentum: 0.0, weight_decay: 0.0, velocity: velocity }
+    }
+
+    /// Returns a copy of the optimizer with momentum enabled.
+    pub fn with_momentum(self, momentum: Float) -> SGD {
+        assert(momentum >= 0.0 && momentum < 1.0, "SGD.with_momentum: momentum must be in [0, 1)")
+        return SGD { params: self.params, lr: self.lr, momentum: momentum, weight_decay: self.weight_decay, velocity: self.velocity }
+    }
+
+    /// Returns a copy of the optimizer with L2 weight decay enabled.
+    pub fn with_weight_decay(self, weight_decay: Float) -> SGD {
+        assert(weight_decay >= 0.0, "SGD.with_weight_decay: weight decay must not be negative")
+        return SGD { params: self.params, lr: self.lr, momentum: self.momentum, weight_decay: weight_decay, velocity: self.velocity }
+    }
+
+    /// Clears the gradients of every parameter.
+    pub fn zero_grad(self) {
+        for p in self.params {
+            p.zero_grad()
+        }
+    }
+
+    /// Applies one update: `p = p - lr * (g + wd * p)` (plus momentum).
+    ///
+    /// Parameters without a gradient are skipped, so unused layers are safe.
+    pub fn step(self) {
+        for i in 0..<self.params.len() {
+            let p = self.params[i]
+            match p.grad() {
+                Some(g) => {
+                    var update = g
+                    if self.weight_decay > 0.0 {
+                        update = update + p * self.weight_decay
+                    }
+                    if self.momentum > 0.0 {
+                        let v = self.velocity[i] * self.momentum + update
+                        self.velocity[i].assign(v)
+                        update = v
+                    }
+                    p.assign(p - update * self.lr)
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Adam with bias correction, optional decoupled weight decay and `eps`.
+///
+/// The step counter lives in a one-element tensor, so copies of the optimizer
+/// (Cantle structs are values) still share the same step number.
+pub struct Adam {
+    /// The tensors being optimized (leaf tensors with `requires_grad`).
+    pub params: List<Tensor>,
+    /// Learning rate.
+    pub lr: Float,
+    /// Decay of the first-moment estimate.
+    pub beta1: Float,
+    /// Decay of the second-moment estimate.
+    pub beta2: Float,
+    /// Small constant added to the denominator.
+    pub eps: Float,
+    /// L2 penalty added to the gradient (0 disables weight decay).
+    pub weight_decay: Float,
+    /// First-moment buffers, one per parameter.
+    pub m: List<Tensor>,
+    /// Second-moment buffers, one per parameter.
+    pub v: List<Tensor>,
+    /// Number of steps taken so far (a one-element tensor shared by copies).
+    pub step_count: Tensor,
+}
+
+impl Adam {
+    /// Creates an optimizer for `params` with learning rate `lr`
+    /// (`beta1 = 0.9`, `beta2 = 0.999`, `eps = 1e-8`).
+    pub fn new(params: List<Tensor>, lr: Float) -> Adam {
+        assert(lr > 0.0, "Adam::new: the learning rate must be positive")
+        var m = List::new()
+        var v = List::new()
+        for p in params {
+            assert_parameter("Adam::new", p)
+            m.push(zeros_like(p))
+            v.push(zeros_like(p))
+        }
+        return Adam {
+            params: params,
+            lr: lr,
+            beta1: 0.9,
+            beta2: 0.999,
+            eps: 0.00000001,
+            weight_decay: 0.0,
+            m: m,
+            v: v,
+            step_count: zeros([1]),
+        }
+    }
+
+    /// Returns a copy of the optimizer with new `beta1` / `beta2`.
+    pub fn with_betas(self, beta1: Float, beta2: Float) -> Adam {
+        assert(beta1 > 0.0 && beta1 < 1.0, "Adam.with_betas: beta1 must be in (0, 1)")
+        assert(beta2 > 0.0 && beta2 < 1.0, "Adam.with_betas: beta2 must be in (0, 1)")
+        return Adam {
+            params: self.params,
+            lr: self.lr,
+            beta1: beta1,
+            beta2: beta2,
+            eps: self.eps,
+            weight_decay: self.weight_decay,
+            m: self.m,
+            v: self.v,
+            step_count: self.step_count,
+        }
+    }
+
+    /// Returns a copy of the optimizer with L2 weight decay enabled.
+    pub fn with_weight_decay(self, weight_decay: Float) -> Adam {
+        assert(weight_decay >= 0.0, "Adam.with_weight_decay: weight decay must not be negative")
+        return Adam {
+            params: self.params,
+            lr: self.lr,
+            beta1: self.beta1,
+            beta2: self.beta2,
+            eps: self.eps,
+            weight_decay: weight_decay,
+            m: self.m,
+            v: self.v,
+            step_count: self.step_count,
+        }
+    }
+
+    /// Clears the gradients of every parameter.
+    pub fn zero_grad(self) {
+        for p in self.params {
+            p.zero_grad()
+        }
+    }
+
+    /// Number of updates applied so far.
+    pub fn steps(self) -> Int {
+        return self.step_count.item().to_int()
+    }
+
+    /// Applies one Adam update with bias correction.
+    ///
+    /// Parameters without a gradient are skipped, so unused layers are safe.
+    pub fn step(self) {
+        let t = self.step_count.item() + 1.0
+        self.step_count.set_at([0], t)
+        let bc1 = 1.0 - std.math.pow(self.beta1, t)
+        let bc2 = 1.0 - std.math.pow(self.beta2, t)
+        for i in 0..<self.params.len() {
+            let p = self.params[i]
+            match p.grad() {
+                Some(g) => {
+                    var grad = g
+                    if self.weight_decay > 0.0 {
+                        grad = grad + p * self.weight_decay
+                    }
+                    let m_new = self.m[i] * self.beta1 + grad * (1.0 - self.beta1)
+                    let v_new = self.v[i] * self.beta2 + grad * grad * (1.0 - self.beta2)
+                    self.m[i].assign(m_new)
+                    self.v[i].assign(v_new)
+                    let m_hat = m_new / bc1
+                    let v_hat = v_new / bc2
+                    let update = m_hat / (v_hat.sqrt() + self.eps)
+                    p.assign(p - update * self.lr)
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+
+/// A supervised dataset: a batch of inputs and one class index per row.
+pub struct Dataset {
+    /// Inputs of shape [n, features...].
+    pub inputs: Tensor,
+    /// Class index of every row, `n` values in `0..<classes`.
+    pub targets: List<Int>,
+}
+
+/// A slice of a [`Dataset`]: the inputs selected for one step.
+pub struct Batch {
+    /// Inputs of shape [batch, features...].
+    pub inputs: Tensor,
+    /// Class indices of the rows in this batch.
+    pub targets: List<Int>,
+}
+
+
+impl Dataset {
+    /// Wraps `inputs` ([n, features...]) and `targets` (n class indices).
+    pub fn new(inputs: Tensor, targets: List<Int>) -> Dataset {
+        assert(inputs.ndim() >= 1, "Dataset::new: inputs must have at least one dimension")
+        assert(inputs.shape()[0] == targets.len(), "Dataset::new: inputs has {inputs.shape()[0]} rows but there are {targets.len()} targets")
+        return Dataset { inputs: inputs, targets: targets }
+    }
+
+    /// Number of rows in the dataset.
+    pub fn len(self) -> Int {
+        return self.targets.len()
+    }
+
+    /// The inputs and targets of the rows named by `indices`.
+    pub fn batch(self, indices: List<Int>) -> Batch {
+        var targets = List::new()
+        for i in indices {
+            assert(i >= 0 && i < self.targets.len(), "Dataset.batch: index {i} is out of range for a dataset with {self.targets.len()} rows")
+            targets.push(self.targets[i])
+        }
+        return Batch { inputs: self.inputs.index_select(0, indices), targets: targets }
+    }
+
+    /// Splits the dataset into consecutive batches of `batch_size` rows (the
+    /// last batch may be smaller).
+    ///
+    /// With `shuffle` the row order is permuted first using `seed`, so the
+    /// same seed always gives the same batches.
+    pub fn batches(self, batch_size: Int, shuffle: Bool, seed: Int) -> List<Batch> {
+        assert(batch_size >= 1, "Dataset.batches: batch_size must be at least 1")
+        let n = self.len()
+        var order = List::new()
+        for i in 0..<n {
+            order.push(i)
+        }
+        if shuffle {
+            order = shuffled_indices(n, seed)
+        }
+        var out = List::new()
+        var start = 0
+        while start < n {
+            var end = start + batch_size
+            if end > n {
+                end = n
+            }
+            var idx = List::new()
+            for i in start..<end {
+                idx.push(order[i])
+            }
+            out.push(self.batch(idx))
+            start = end
+        }
+        return out
+    }
+
+    /// The rows whose target is `class_index`, as a new dataset.
+    pub fn filter_class(self, class_index: Int) -> Dataset {
+        var idx = List::new()
+        for i in 0..<self.targets.len() {
+            if self.targets[i] == class_index {
+                idx.push(i)
+            }
+        }
+        return Dataset { inputs: self.inputs.index_select(0, idx), targets: self.batch(idx).targets }
+    }
+
+    /// Splits the rows into a training part and a test part.
+    ///
+    /// `test_fraction` of the rows (at least one when the dataset has two or
+    /// more rows) go to the test part, picked with `seed`. Both parts keep
+    /// the original row order.
+    pub fn split(self, test_fraction: Float, seed: Int) -> List<Dataset> {
+        assert(test_fraction > 0.0 && test_fraction < 1.0, "Dataset.split: test_fraction must be in (0, 1)")
+        let n = self.len()
+        let test_count = std.math.max(1, (n.to_float() * test_fraction).to_int())
+        assert(test_count < n, "Dataset.split: a dataset with {n} rows is too small for a test split")
+        let order = shuffled_indices(n, seed)
+        var train_idx = List::new()
+        var test_idx = List::new()
+        for k in 0..<n {
+            if k < test_count {
+                test_idx.push(order[k])
+            } else {
+                train_idx.push(order[k])
+            }
+        }
+        train_idx = sorted_indices(train_idx)
+        test_idx = sorted_indices(test_idx)
+        return [self.batch(train_idx).to_dataset(), self.batch(test_idx).to_dataset()]
+    }
+}
+
+impl Batch {
+    /// Number of rows in the batch.
+    pub fn len(self) -> Int {
+        return self.targets.len()
+    }
+
+    /// The batch as a standalone dataset.
+    pub fn to_dataset(self) -> Dataset {
+        return Dataset { inputs: self.inputs, targets: self.targets }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Training
+// ---------------------------------------------------------------------------
+
+/// Per-epoch metrics recorded by [`fit_classifier`].
+pub struct History {
+    /// Mean training loss of every epoch.
+    pub losses: List<Float>,
+    /// Accuracy on the whole dataset after every epoch (0.0 to 1.0).
+    pub accuracies: List<Float>,
+}
+
+impl History {
+    /// Number of epochs recorded.
+    pub fn len(self) -> Int {
+        return self.losses.len()
+    }
+
+    /// The training loss of the last epoch (0.0 when nothing was recorded).
+    pub fn final_loss(self) -> Float {
+        if self.losses.len() == 0 {
+            return 0.0
+        }
+        return self.losses[self.losses.len() - 1]
+    }
+
+    /// The accuracy of the last epoch (0.0 when nothing was recorded).
+    pub fn final_accuracy(self) -> Float {
+        if self.accuracies.len() == 0 {
+            return 0.0
+        }
+        return self.accuracies[self.accuracies.len() - 1]
+    }
+}
+
+/// A small deterministic PRNG (xorshift64) used for shuffling.
+fn next_state(state: Int) -> Int {
+    var s = state
+    if s == 0 {
+        s = 0x2545f4914f6cdd1d
+    }
+    s = s ^ (s << 13)
+    s = s ^ (s >> 7)
+    s = s ^ (s << 17)
+    return s & 0x7fffffffffffffff
+}
+
+/// A seeded permutation of `0..<n`.
+///
+/// The same `seed` always produces the same order, on every platform.
+pub fn shuffled_indices(n: Int, seed: Int) -> List<Int> {
+    assert(n >= 0, "shuffled_indices: n must not be negative")
+    var order = List::new()
+    for i in 0..<n {
+        order.push(i)
+    }
+    var state = next_state(seed)
+    var i = n - 1
+    while i > 0 {
+        state = next_state(state)
+        let j = state % (i + 1)
+        let tmp = order[i]
+        order[i] = order[j]
+        order[j] = tmp
+        i = i - 1
+    }
+    return order
+}
+
+/// A sorted copy of `xs`.
+fn sorted_indices(xs: List<Int>) -> List<Int> {
+    var out = List::new()
+    for x in xs {
+        out.push(x)
+    }
+    var i = 1
+    while i < out.len() {
+        let key = out[i]
+        var j = i - 1
+        while j >= 0 && out[j] > key {
+            out[j + 1] = out[j]
+            j = j - 1
+        }
+        out[j + 1] = key
+        i = i + 1
+    }
+    return out
+}
+
+/// Class index (argmax) of every row of `logits`.
+///
+/// `logits` is [n, classes] (or [classes] for a single row).
+pub fn predict_classes(logits: Tensor) -> List<Int> {
+    let s = logits.shape()
+    assert(s.len() == 1 || s.len() == 2, "predict_classes: logits must be 1-d or 2-d, found shape {logits.shape()}")
+    var out = List::new()
+    if s.len() == 1 {
+        out.push(logits.argmax())
+        return out
+    }
+    for i in 0..<s[0] {
+        out.push(logits.get(i).argmax())
+    }
+    return out
+}
+
+/// Fraction of rows whose highest logit matches the target (0.0 to 1.0).
+pub fn accuracy(logits: Tensor, targets: List<Int>) -> Float {
+    let preds = predict_classes(logits)
+    assert(preds.len() == targets.len(), "accuracy: logits has {preds.len()} rows but there are {targets.len()} targets")
+    if preds.len() == 0 {
+        return 0.0
+    }
+    var correct = 0
+    for i in 0..<preds.len() {
+        if preds[i] == targets[i] {
+            correct = correct + 1
+        }
+    }
+    return correct.to_float() / preds.len().to_float()
+}
+
+/// Class indices predicted for `inputs` by `model`, computed without
+/// recording gradients.
+pub fn predict(model: Any, inputs: Tensor) -> List<Int> {
+    let logits = no_grad(|| model.forward(inputs))
+    return predict_classes(logits)
+}
+
+/// Accuracy of `model` on `data`, computed without recording gradients.
+pub fn evaluate(model: Any, data: Dataset) -> Float {
+    let logits = no_grad(|| model.forward(data.inputs))
+    return accuracy(logits, data.targets)
+}
+
+/// Trains a classifier with cross entropy for `epochs` passes over `data`.
+///
+/// `model` is any value with `forward(Tensor) -> Tensor` (a `Sequential` or a
+/// struct of your own), `opt` any value with `zero_grad()` and `step()` (`SGD`
+/// or `Adam`). Each epoch shuffles the rows with `seed + epoch`, so runs are
+/// reproducible. Returns the per-epoch loss and accuracy in a [`History`].
+pub fn fit_classifier(model: Any, data: Dataset, opt: Any, epochs: Int, batch_size: Int, seed: Int) -> History {
+    assert(epochs >= 0, "fit_classifier: epochs must not be negative")
+    assert(batch_size >= 1, "fit_classifier: batch_size must be at least 1")
+    let n = data.len()
+    assert(n > 0, "fit_classifier: the dataset is empty")
+    var losses = List::new()
+    var accuracies = List::new()
+    for epoch in 0..<epochs {
+        let batches = data.batches(batch_size, true, seed + epoch)
+        var total = 0.0
+        for b in batches {
+            let logits = model.forward(b.inputs)
+            let loss = cross_entropy(logits, b.targets)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            total = total + loss.item() * b.len().to_float()
+        }
+        losses.push(total / n.to_float())
+        accuracies.push(evaluate(model, data))
+    }
+    return History { losses: losses, accuracies: accuracies }
+}
+
+/// Total number of values in `params`.
+pub fn num_parameters(params: List<Tensor>) -> Int {
+    var total = 0
+    for p in params {
+        total = total + p.numel()
+    }
+    return total
+}
+
+/// Total number of trainable values in `model` (`model.parameters()`).
+pub fn count_parameters(model: Any) -> Int {
+    return num_parameters(model.parameters())
+}

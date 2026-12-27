@@ -127,3 +127,31 @@ test "bytes and fork" {
     expect random.shuffle([1, 2, 3]).len() == 3, "free shuffle works"
     expect [1, 2, 3].contains(random.pick([1, 2, 3])), "free pick works"
 }
+test "floats cover the whole unit interval" {
+    var rng = random.Rng::from_seed(5)
+    var lo = 0
+    var hi = 0
+    var sum = 0.0
+    var i = 0
+    while i < 2000 {
+        let f = rng.float()
+        if f < 0.1 { lo = lo + 1 }
+        if f > 0.9 { hi = hi + 1 }
+        sum = sum + f
+        i = i + 1
+    }
+    expect lo > 40, "expected draws below 0.1, got {lo}"
+    expect hi > 40, "expected draws above 0.9, got {hi}"
+    let mean = sum / 2000.0
+    expect mean > 0.45 && mean < 0.55, "mean {mean} should be near 0.5"
+}
+test "raw values use the top bits" {
+    var rng = random.Rng::from_seed(5)
+    var big = 0
+    var i = 0
+    while i < 200 {
+        if rng.next_raw() > 0x4000000000000000 { big = big + 1 }
+        i = i + 1
+    }
+    expect big > 40, "expected values above 2^62, got {big}"
+}

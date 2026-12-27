@@ -1,0 +1,7 @@
+[package]
+name = "settings"
+version = "1.0.0"
+entry = "src/main.cnt"
+description = "A settings screen written in Cantle with std.ui"
+license = "MIT"
+authors = ["Cantle contributors"]

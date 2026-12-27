@@ -1,0 +1,174 @@
+// Behaviour tests for the space shooter example game.
+use game.*
+use shooter.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+fn idle() -> Input {
+    var i = Input::new()
+    i.update(0)
+    return i
+}
+
+fn enemy_at(x: Float, y: Float, kind: Int) -> ShotEnemy {
+    return ShotEnemy {
+        x: x,
+        y: y,
+        base_y: y,
+        vx: 0.0,
+        hp: 1,
+        kind: kind,
+        phase: 0.0,
+        fire_ms: 100000,
+        alive: true,
+    }
+}
+
+test "shooter starts with a ship, stars and no enemies" {
+    let s = shot_new(7)
+    assert_eq(s.alive, true)
+    assert_eq(s.lives, 3)
+    assert_eq(s.ship_y, 12.0)
+    assert_eq(s.wave, 1)
+    assert_eq(s.enemies.len(), 0)
+    assert_eq(s.stars.len(), 46)
+    assert(s.stars[0].y >= 1.0 && s.stars[0].y <= 22.0, "stars should be inside the field")
+}
+
+test "holding space fires bullets and counts shots" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    shot_step(s, tap("space"), 16)
+    assert_eq(s.shots, 1)
+    assert_eq(s.bullets.len(), 1)
+    assert_eq(s.fire_cd, 150)
+    shot_step(s, idle(), 16)
+    shot_step(s, tap("space"), 16)
+    assert_eq(s.shots, 1)
+    shot_step(s, idle(), 140)
+    shot_step(s, tap("space"), 16)
+    assert_eq(s.shots, 2)
+}
+
+test "a bullet destroys an enemy and scores" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    s.enemies.push(enemy_at(s.ship_x + 3.0, s.ship_y, 0))
+    shot_step(s, tap("space"), 16)
+    var n = 0
+    while n < 12 && s.kills == 0 {
+        shot_step(s, idle(), 16)
+        n = n + 1
+    }
+    assert_eq(s.kills, 1)
+    assert_eq(s.score, 10)
+    assert_eq(s.hits, 1)
+    assert_eq(s.bullets.len(), 0)
+}
+
+test "tougher enemies are worth more points" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    s.enemies.push(enemy_at(s.ship_x + 2.0, s.ship_y, 1))
+    shot_step(s, tap("space"), 16)
+    var n = 0
+    while n < 12 && s.kills == 0 {
+        shot_step(s, idle(), 16)
+        n = n + 1
+    }
+    assert_eq(s.kills, 1)
+    assert_eq(s.score, 20)
+    assert_eq(s.wave, 1)
+}
+
+test "eight kills start the second wave" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    s.kills = 7
+    s.enemies.push(enemy_at(s.ship_x + 3.0, s.ship_y, 0))
+    shot_step(s, tap("space"), 16)
+    var n = 0
+    while n < 12 && s.kills < 8 {
+        shot_step(s, idle(), 16)
+        n = n + 1
+    }
+    assert_eq(s.kills, 8)
+    assert_eq(s.wave, 2)
+}
+
+test "enemy contact costs a life and grants brief invulnerability" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    s.invuln = 0
+    s.enemies.push(enemy_at(s.ship_x, s.ship_y, 0))
+    shot_step(s, idle(), 16)
+    assert_eq(s.lives, 2)
+    assert_eq(s.invuln, 1400)
+    assert_eq(s.alive, true)
+}
+
+test "losing the last life ends the game and R restarts" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    s.lives = 1
+    s.score = 55
+    s.invuln = 0
+    s.enemies.push(enemy_at(s.ship_x, s.ship_y, 0))
+    shot_step(s, idle(), 16)
+    assert_eq(s.lives, 0)
+    assert_eq(s.alive, false)
+    shot_step(s, tap("r"), 16)
+    assert_eq(s.alive, true)
+    assert_eq(s.lives, 3)
+    assert_eq(s.score, 0)
+    assert_eq(s.best, 55)
+    assert_eq(s.enemies.len(), 0)
+}
+
+test "the ship moves up and down inside the field" {
+    var s = shot_new(7)
+    s.spawn_acc = -1000000
+    shot_step(s, tap("up"), 100)
+    assert(s.ship_y < 12.0, "up should move the ship up")
+    shot_step(s, tap("down"), 5000)
+    assert_eq(s.ship_y, 22.0)
+    shot_step(s, tap("up"), 10000)
+    assert_eq(s.ship_y, 2.0)
+}
+
+test "enemies spawn over time" {
+    var s = shot_new(7)
+    var n = 0
+    while n < 80 && s.enemies.len() == 0 {
+        shot_step(s, idle(), 16)
+        n = n + 1
+    }
+    assert(s.enemies.len() > 0, "the wave should send enemies in")
+}
+
+test "pause freezes the game and quit returns false" {
+    var s = shot_new(7)
+    shot_step(s, tap("p"), 16)
+    assert_eq(s.paused, true)
+    let x = s.stars[0].x
+    shot_step(s, idle(), 300)
+    assert_eq(s.stars[0].x, x)
+    assert_eq(shot_step(s, tap("q"), 16), false)
+}
+
+test "shooter draws to cell and web canvases" {
+    let s = shot_new(7)
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    shot_draw(s, c)
+    assert(c.dirty_count() > 0, "cell canvas should paint the ship and stars")
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    shot_draw(s, w)
+    assert(w.encode().contains("T "), "web canvas should record text commands")
+}

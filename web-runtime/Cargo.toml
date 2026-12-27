@@ -1,0 +1,28 @@
+[package]
+name = "cantle-web-runtime"
+description = "Cantle web runtime: runs a bundled Cantle program in the browser through the interpreter compiled to WebAssembly. Built into the single-file HTML pages produced by `cantle build --target web`."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cantle-diag = { path = "../compiler/crates/cantle-diag" }
+cantle-interp = { path = "../compiler/crates/cantle-interp" }
+
+[dev-dependencies]
+cantle-parser = { path = "../compiler/crates/cantle-parser" }
+
+# Release profile for both targets. The wasm build adds `panic = "abort"` and
+# `strip` through the environment (see build.sh): a `cargo test --release`
+# harness needs unwinding, so they cannot live in this table.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[workspace]
+members = ["."]

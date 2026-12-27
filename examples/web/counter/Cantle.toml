@@ -1,0 +1,7 @@
+[package]
+name = "counter"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Counter and temperature converter built from three Cantle modules"
+license = "MIT"
+authors = ["Cantle contributors"]

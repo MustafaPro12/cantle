@@ -208,6 +208,9 @@ impl Place {
     }
 
     pub fn write(&self, value: Value) -> Result<(), RtError> {
+        if let Some(result) = self.write_in_place(value.clone()) {
+            return result;
+        }
         match self {
             Place::Slot {
                 slot,
@@ -378,6 +381,128 @@ impl Place {
             }
         }
     }
+
+    /// Writes `value` into a nested place by mutating the container chain in
+    /// place through its root slot. `read` followed by `write` bumps the
+    /// container's `Rc` refcount, so `Rc::make_mut` would deep-clone it on
+    /// every nested write; going through the root slot keeps `xs[i] = v`
+    /// O(1) instead of O(len(xs)). Returns `None` when the place is not a
+    /// plain slot-rooted chain of fields and indices, so the caller falls
+    /// back to the generic path (which also reports its diagnostics).
+    fn write_in_place(&self, value: Value) -> Option<Result<(), RtError>> {
+        let mut steps: Vec<ChainStep> = Vec::new();
+        let mut cur = self;
+        let slot = loop {
+            match cur {
+                Place::Field { base, field, .. } => {
+                    steps.push(ChainStep::Field(field));
+                    cur = base;
+                }
+                Place::Index { base, index, .. } => {
+                    steps.push(ChainStep::Index(*index));
+                    cur = base;
+                }
+                Place::TupleIndex { base, index, .. } => {
+                    steps.push(ChainStep::TupleIndex(*index));
+                    cur = base;
+                }
+                Place::Slot {
+                    slot,
+                    mutable,
+                    name,
+                    span,
+                } => {
+                    if steps.is_empty() {
+                        return None;
+                    }
+                    if !*mutable {
+                        return Some(Err(RtError::error(
+                            format!("cannot assign to immutable binding `{}`", name),
+                            *span,
+                        )));
+                    }
+                    break slot;
+                }
+                _ => return None,
+            }
+        };
+        let mut root = slot.borrow_mut();
+        // Validate the whole chain before touching it, so a step that needs
+        // the generic path falls back with its original error or panic.
+        {
+            let mut probe: &Value = &root;
+            for step in steps.iter().rev() {
+                probe = match step {
+                    ChainStep::Field(field) => match probe {
+                        Value::Struct(s) => &s.fields.iter().find(|(n, _)| &**n == &***field)?.1,
+                        Value::Enum(e) => match &e.payload {
+                            EnumPayload::Struct(fields) => {
+                                &fields.iter().find(|(n, _)| &**n == &***field)?.1
+                            }
+                            _ => return None,
+                        },
+                        _ => return None,
+                    },
+                    ChainStep::Index(index) => match probe {
+                        Value::List(items) => items.get(*index)?,
+                        Value::Tuple(items) => items.get(*index)?,
+                        _ => return None,
+                    },
+                    ChainStep::TupleIndex(index) => match probe {
+                        Value::Tuple(items) => items.get(*index)?,
+                        _ => return None,
+                    },
+                };
+            }
+        }
+        let mut target: &mut Value = &mut root;
+        for step in steps.iter().rev() {
+            let next: &mut Value = match step {
+                ChainStep::Field(field) => match target {
+                    Value::Struct(rc) => {
+                        let s = Rc::make_mut(rc);
+                        &mut s
+                            .fields
+                            .iter_mut()
+                            .find(|(n, _)| &**n == &***field)
+                            .unwrap()
+                            .1
+                    }
+                    Value::Enum(rc) => {
+                        let e = Rc::make_mut(rc);
+                        match &mut e.payload {
+                            EnumPayload::Struct(fields) => &mut fields
+                                .iter_mut()
+                                .find(|(n, _)| &**n == &***field)
+                                .unwrap()
+                                .1,
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => unreachable!(),
+                },
+                ChainStep::Index(index) => match target {
+                    Value::List(items) => &mut Rc::make_mut(items)[*index],
+                    Value::Tuple(items) => &mut Rc::make_mut(items)[*index],
+                    _ => unreachable!(),
+                },
+                ChainStep::TupleIndex(index) => match target {
+                    Value::Tuple(items) => &mut Rc::make_mut(items)[*index],
+                    _ => unreachable!(),
+                },
+            };
+            target = next;
+        }
+        *target = value;
+        Some(Ok(()))
+    }
+}
+
+/// One step of a slot-rooted place chain, used by `Place::write_in_place`.
+enum ChainStep<'a> {
+    Field(&'a Rc<str>),
+    Index(usize),
+    TupleIndex(usize),
 }
 
 fn set_struct_field(
@@ -1097,6 +1222,9 @@ impl Interpreter {
     // ------------------------------------------------------------------
 
     pub(crate) fn eval_expr(&mut self, node: &Node) -> EvalResult {
+        // Web builds run with a wall-clock budget so a runaway loop becomes a
+        // runtime error instead of a frozen page (see `crate::web`).
+        crate::web::check_budget(node.span)?;
         let src = self.source.clone();
         match node.kind {
             NodeKind::LitInt | NodeKind::LitFloat | NodeKind::LitStr | NodeKind::LitRawStr
@@ -1512,6 +1640,12 @@ impl Interpreter {
                     .ok_or_else(|| Signal::error("unary operand expected", Some(node.span)))?;
                 let val = self.eval_expr(operand)?;
                 match op.as_str() {
+                    "-" if crate::tensor::as_tensor_opt(&val).is_some() => {
+                        match crate::tensor::try_neg(&val, node.span)? {
+                            Some(neg) => Ok(neg),
+                            None => Ok(val),
+                        }
+                    }
                     "-" => match val {
                         Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| {
                             Signal::panic("attempt to negate with overflow", Some(node.span))
@@ -1844,6 +1978,62 @@ impl Interpreter {
         }
     }
 
+    /// Resolves `ns.member` where `ns` is a namespace value imported in
+    /// single-file mode (for example `use std.ui` makes `ui` a namespace of
+    /// functions such as `ui.app`). Returns `None` when `first` is not such a
+    /// namespace, so the regular path rules can run.
+    fn single_file_namespace_member(
+        &mut self,
+        first: &str,
+        rest: &[String],
+        span: Option<Span>,
+    ) -> Option<EvalResult> {
+        if self.host.is_some()
+            || self.prog.structs.contains_key(first)
+            || self.prog.enums.contains_key(first)
+        {
+            return None;
+        }
+        let uses = self.prog.uses.clone();
+        let matches = uses.iter().any(|u| {
+            !u.glob
+                && u.alias
+                    .clone()
+                    .unwrap_or_else(|| u.path.last().cloned().unwrap_or_default())
+                    == first
+        });
+        if !matches {
+            return None;
+        }
+        let Ok(Some(Value::Struct(sv))) = self.resolve_use_name(first, span) else {
+            return None;
+        };
+        if rest.len() == 1 {
+            if let Some((_, v)) = sv.fields.iter().find(|(n, _)| &**n == rest[0].as_str()) {
+                return Some(Ok(v.clone()));
+            }
+            let names: Vec<&str> = sv.fields.iter().map(|(n, _)| &**n).collect();
+            return Some(Err(Signal::error(
+                format!(
+                    "`{}` has no member `{}`; available: {}",
+                    sv.name,
+                    rest[0],
+                    names.join(", ")
+                ),
+                span,
+            )));
+        }
+        Some(Err(Signal::error(
+            format!(
+                "`{}` is a namespace of functions, not a module; `{}.{}` cannot be looked up",
+                sv.name,
+                first,
+                rest.join(".")
+            ),
+            span,
+        )))
+    }
+
     pub(crate) fn resolve_path_value(&mut self, segs: &[String], span: Option<Span>) -> EvalResult {
         if segs.is_empty() {
             return Err(Signal::error("empty path", span));
@@ -1873,6 +2063,13 @@ impl Interpreter {
                 format!("unknown standard library item `{}`", full),
                 span,
             ));
+        }
+        // Namespace values imported in single-file mode (`use std.ui`).
+        if segs.len() >= 2 {
+            let rest: Vec<String> = segs[1..].to_vec();
+            if let Some(r) = self.single_file_namespace_member(&first, &rest, span) {
+                return r;
+            }
         }
         // Names imported from other modules (`use json`, `use json.parse`,
         // `use ./helpers.clean`).
@@ -2174,6 +2371,33 @@ impl Interpreter {
                         span,
                     ));
                 }
+                // A namespace value such as `use std.ui` (`ui.app(...)`).
+                Imported::BuiltinConst(Value::Struct(sv)) => {
+                    if i + 1 == segs.len() {
+                        if let Some((_, v)) = sv.fields.iter().find(|(n, _)| &**n == seg.as_str()) {
+                            return Ok(Walked::Item(Imported::BuiltinConst(v.clone())));
+                        }
+                        let names: Vec<&str> = sv.fields.iter().map(|(n, _)| &**n).collect();
+                        return Err(Signal::error(
+                            format!(
+                                "`{}` has no member `{}`; available: {}",
+                                sv.name,
+                                seg,
+                                names.join(", ")
+                            ),
+                            span,
+                        ));
+                    }
+                    return Err(Signal::error(
+                        format!(
+                            "`{}` is a namespace of functions, not a module; `{}.{}` cannot be looked up",
+                            sv.name,
+                            segs[..=i].join("."),
+                            segs[i + 1..].join(".")
+                        ),
+                        span,
+                    ));
+                }
                 other => {
                     let what = match other {
                         Imported::Fn(..) => "a function",
@@ -2251,6 +2475,7 @@ impl Interpreter {
                 )),
             },
             Imported::Builtin(name) => Ok(Callee::Builtin(name)),
+            Imported::BuiltinConst(Value::Builtin(name)) => Ok(Callee::Builtin(name)),
             Imported::BuiltinConst(_) | Imported::Const(..) => Err(Signal::error(
                 format!("`{}` is a constant, not a function", display),
                 Some(span),
@@ -2635,6 +2860,20 @@ impl Interpreter {
                     Walked::Member(m, t, member) => {
                         self.imported_type_member_callee(m, &t, &member, span)
                     }
+                };
+            }
+        }
+        // Namespace values imported in single-file mode (`use std.ui` →
+        // `ui.app(...)`).
+        if segs.len() >= 2 {
+            let rest: Vec<String> = segs[1..].to_vec();
+            if let Some(r) = self.single_file_namespace_member(&first, &rest, Some(span)) {
+                return match r? {
+                    Value::Builtin(name) => Ok(Callee::Builtin(name)),
+                    other => Err(Signal::error(
+                        format!("value of type `{}` is not callable", other.type_name()),
+                        Some(span),
+                    )),
                 };
             }
         }
@@ -3397,6 +3636,14 @@ impl Interpreter {
         let result = self.eval_expr(&body);
         self.fn_depth -= 1;
         result
+    }
+    /// Calls any callable value from host code (used by UI callbacks).
+    ///
+    /// Errors are returned as [`Signal`]s; render them with
+    /// [`Interpreter::render_error`] after converting with
+    /// [`Signal::into_runtime_error`].
+    pub fn call_value(&mut self, callee: &Value, args: Vec<Value>) -> Result<Value, Signal> {
+        self.call_callable(callee.clone(), args, Span::new(0, 0))
     }
     /// Calls any callable value (closure, named function, builtin) with
     /// positional values.
@@ -4499,6 +4746,9 @@ impl Interpreter {
                 return Ok(Value::Bool(res));
             }
             _ => {}
+        }
+        if let Some(res) = crate::tensor::try_binop(op, &lhs, &rhs, span)? {
+            return Ok(res);
         }
         match (lhs, rhs) {
             (Value::Int(a), Value::Int(b)) => self.int_binop(op, a, b, span),

@@ -14,6 +14,7 @@ pub mod cell;
 pub mod crypto;
 pub mod error;
 pub mod format;
+pub mod grad;
 pub mod http;
 pub mod interp;
 pub mod methods;
@@ -23,7 +24,10 @@ pub mod net;
 pub mod pattern;
 pub mod program;
 pub mod sys;
+pub mod tensor;
+pub mod ui;
 pub mod value;
+pub mod web;
 
 pub use error::{ErrorKind, RtError, RunError, Signal};
 pub use format::{format_with_spec, parse_spec, FormatSpec};

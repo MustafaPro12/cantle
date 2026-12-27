@@ -1,0 +1,148 @@
+// Behaviour tests for the Snake example game.
+use game.*
+use snake.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+fn idle() -> Input {
+    var i = Input::new()
+    i.update(0)
+    return i
+}
+
+test "snake starts centred with three segments" {
+    let s = snake_new(1)
+    assert_eq(s.body.len(), 3)
+    assert_eq(s.alive, true)
+    assert_eq(s.dir, KEY_RIGHT)
+    assert_eq(s.score, 0)
+    assert_eq(s.body[0].x, 40)
+}
+
+test "snake moves one cell per tick interval" {
+    var s = snake_new(1)
+    s.food = IVec2::new(70, 20)
+    let x0 = s.body[0].x
+    let y0 = s.body[0].y
+    snake_step(s, idle(), 140)
+    assert_eq(s.body[0].x, x0 + 1)
+    assert_eq(s.body[0].y, y0)
+    assert_eq(s.body.len(), 3)
+    assert_eq(s.ticks, 1)
+}
+
+test "eating an apple grows the snake and scores" {
+    var s = snake_new(1)
+    s.food = IVec2::new(s.body[0].x + 1, s.body[0].y)
+    snake_step(s, idle(), 140)
+    assert_eq(s.score, 10)
+    assert_eq(s.body.len(), 4)
+    assert_eq(s.grow, 0)
+}
+
+test "reversing into the neck is ignored, turning works" {
+    var s = snake_new(1)
+    s.food = IVec2::new(70, 20)
+    snake_step(s, tap("left"), 10)
+    assert_eq(s.pending, KEY_RIGHT)
+    snake_step(s, tap("up"), 10)
+    assert_eq(s.pending, KEY_UP)
+    snake_step(s, idle(), 140)
+    assert_eq(s.body[0].y, 11)
+}
+
+test "hitting the wall ends the run" {
+    var s = snake_new(1)
+    s.food = IVec2::new(70, 20)
+    var n = 0
+    while s.alive && n < 60 {
+        snake_tick(s)
+        n = n + 1
+    }
+    assert_eq(s.alive, false)
+    assert_eq(s.body[0].x, 78)
+}
+
+test "biting its own body ends the run" {
+    var s = snake_new(1)
+    s.body = [
+        IVec2::new(10, 10),
+        IVec2::new(11, 10),
+        IVec2::new(11, 11),
+        IVec2::new(10, 11),
+        IVec2::new(9, 11),
+    ]
+    s.dir = KEY_DOWN
+    s.pending = KEY_DOWN
+    s.food = IVec2::new(70, 20)
+    snake_tick(s)
+    assert_eq(s.alive, false)
+}
+
+test "the tail cell is free to enter" {
+    var s = snake_new(1)
+    s.body = [
+        IVec2::new(10, 10),
+        IVec2::new(11, 10),
+        IVec2::new(11, 11),
+        IVec2::new(10, 11),
+    ]
+    s.dir = KEY_DOWN
+    s.pending = KEY_DOWN
+    s.food = IVec2::new(70, 20)
+    snake_tick(s)
+    assert_eq(s.alive, true)
+    assert_eq(s.body[0].x, 10)
+    assert_eq(s.body[0].y, 11)
+}
+
+test "pause freezes the snake and resumes" {
+    var s = snake_new(1)
+    s.food = IVec2::new(70, 20)
+    snake_step(s, tap("p"), 16)
+    assert_eq(s.paused, true)
+    let x = s.body[0].x
+    snake_step(s, idle(), 500)
+    assert_eq(s.body[0].x, x)
+    snake_step(s, tap("p"), 16)
+    assert_eq(s.paused, false)
+    snake_step(s, idle(), 140)
+    assert(s.body[0].x == x + 1, "snake should move again after unpausing")
+}
+
+test "restart after death keeps the best score" {
+    var s = snake_new(1)
+    s.score = 40
+    s.alive = false
+    snake_step(s, tap("r"), 16)
+    assert_eq(s.alive, true)
+    assert_eq(s.score, 0)
+    assert_eq(s.best, 40)
+    assert_eq(s.body.len(), 3)
+}
+
+test "quit ends the step loop" {
+    var s = snake_new(1)
+    assert_eq(snake_step(s, tap("q"), 16), false)
+}
+
+test "snake draws to cell and web canvases" {
+    let s = snake_new(1)
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    snake_backdrop(c)
+    c.freeze()
+    snake_draw(s, c)
+    assert(c.dirty_count() > 0, "cell canvas should mark the snake cells")
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    snake_backdrop(w)
+    w.freeze()
+    snake_draw(s, w)
+    assert(w.encode().contains("T "), "web canvas should record text commands")
+}

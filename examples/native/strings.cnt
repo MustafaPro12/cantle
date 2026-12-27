@@ -1,0 +1,85 @@
+// Strings in the native subset: literals, concatenation, equality, length,
+// indexing and a few small helpers built on top of them.
+//
+//     cantle build examples/native/strings.cnt -o /tmp/strings
+//     /tmp/strings
+//
+// Strings are immutable, NUL-terminated UTF-8 byte buffers. A literal lives in
+// `.rodata`; `a + b` allocates the result in a small static arena, so the
+// native runtime can concatenate strings without a general-purpose allocator.
+const SYS_WRITE: Int = 1
+const STDOUT: Int = 1
+var char_buf: Int = 0
+fn puts(s: String) {
+    __syscall3(SYS_WRITE, STDOUT, s, __strlen(s))
+}
+fn putc(c: Int) {
+    __write8(&char_buf, c)
+    __syscall3(SYS_WRITE, STDOUT, &char_buf, 1)
+}
+fn put_uint(x: Int) {
+    if x >= 10 {
+        put_uint(x / 10)
+    }
+    putc(48 + x % 10)
+}
+fn put_bool(b: Bool) {
+    if b {
+        puts("true")
+    } else {
+        puts("false")
+    }
+}
+// Concatenates `s` with itself `n` times.
+fn repeat(s: String, n: Int) -> String {
+    var out = ""
+    for i in 0..<n {
+        out = out + s
+    }
+    return out
+}
+// Counts the bytes equal to `c` in `s`.
+fn count_byte(s: String, c: Int) -> Int {
+    var n = 0
+    for i in 0..<__strlen(s) {
+        if s[i] == c {
+            n += 1
+        }
+    }
+    return n
+}
+fn main() -> Int {
+    let hello = "hello"
+    let world = "cantle"
+    let greeting = hello + ", " + world + "!"
+    puts(greeting)
+    puts("\n")
+    puts("length: ")
+    put_uint(__strlen(greeting))
+    puts("\n")
+    puts("greeting == \"hello, cantle!\": ")
+    put_bool(greeting == "hello, cantle!")
+    puts("\n")
+    puts("greeting != hello: ")
+    put_bool(greeting != hello)
+    puts("\n")
+    puts("first char: ")
+    putc(greeting[0])
+    puts(" (")
+    put_uint(greeting[0])
+    puts(")\n")
+    puts("last char: ")
+    putc(greeting[__strlen(greeting) - 1])
+    puts("\n")
+    puts("repeat: ")
+    puts(repeat("ab", 4))
+    puts("\n")
+    puts("count of 'l' in hello: ")
+    put_uint(count_byte(hello, 108))
+    puts("\n")
+    puts("escaped: \"quoted\"\tbackslash: \\\n")
+    if greeting == "hello, cantle!" && __strlen(hello + world) == 11 {
+        return 0
+    }
+    return 1
+}

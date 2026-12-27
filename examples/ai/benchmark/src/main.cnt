@@ -1,0 +1,81 @@
+// Micro-benchmarks for the native tensor kernels and one training step of a
+// small MLP. Every measurement runs the closure once to warm up, then times
+// `iters` calls with std.time.now_ns().
+use tensor.*
+use std.io.println
+
+fn bench(label: String, iters: Int, f: Any) {
+    f()
+    let start = std.time.now_ns()
+    for _ in 0..<iters {
+        f()
+    }
+    let total_ms = (std.time.now_ns() - start).to_float() / 1000000.0
+    let per = total_ms / iters.to_float()
+    println("{label} | {per} ms | {iters} calls")
+}
+
+fn main() {
+    manual_seed(1)
+
+    // ---- elementwise kernels ---------------------------------------------
+    let big = randn([1000, 1000])
+    let other = randn([1000, 1000])
+    bench("add 1000x1000 (1M f64)", 20, || big + other)
+    bench("mul 1000x1000 (1M f64)", 20, || big * other)
+    bench("exp 1000x1000 (1M f64)", 10, || big.exp())
+    bench("sum 1000x1000 -> scalar", 20, || big.sum())
+
+    // ---- matrix multiplication -------------------------------------------
+    let a512 = randn([512, 512])
+    let b512 = randn([512, 512])
+    let start512 = std.time.now_ns()
+    let _ = a512.matmul(b512)
+    let t512 = (std.time.now_ns() - start512).to_float() / 1000000.0
+    // 2 * n^3 floating point operations, reported for the first call; the
+    // bench below reports the steady-state time per call.
+    println("first 512x512 matmul (cold): {t512} ms, {2.0 * 512.0 * 512.0 * 512.0 / (t512 / 1000.0) / 1000000000.0} GFLOPS")
+    bench("matmul 512x512 (2*512^3 flops)", 5, || a512.matmul(b512))
+    let a256 = randn([256, 256])
+    let b256 = randn([256, 256])
+    bench("matmul 256x256 (2*256^3 flops)", 20, || a256.matmul(b256))
+    bench("matmul [128, 784] x [784, 128]", 50, || randn([128, 784]).matmul(randn([784, 128])))
+
+    // ---- losses and softmax ----------------------------------------------
+    let logits = randn([256, 10])
+    let targets = randint(0, 10, [256])
+    bench("softmax [256, 10]", 200, || logits.softmax(1))
+    bench("cross_entropy [256, 10]", 200, || cross_entropy(logits, targets))
+    bench("mse_loss [256, 10]", 200, || mse_loss(logits, logits * 0.5 + 1.0))
+
+    // ---- autograd ----------------------------------------------------------
+    let x = randn([512, 512], true)
+    bench("matmul 512x512 forward + backward", 5, || {
+        let y = x.matmul(b512)
+        let loss = y.sum()
+        let g = grad(loss, [x])
+        g[0].numel()
+    })
+
+    // ---- one training step of an MLP ---------------------------------------
+    // 128 samples, 784 -> 128 -> 10 with ReLU, Adam: forward, cross entropy,
+    // zero_grad, backward, step.
+    manual_seed(2)
+    var model = Sequential::new()
+    model.add(Linear::new(784, 128))
+    model.add(ReLU::new())
+    model.add(Linear::new(128, 10))
+    let opt = Adam::new(model.parameters(), 0.001)
+    let inputs = randn([128, 784])
+    let labels = randint(0, 10, [128])
+    println("MLP 128x784 -> 128 -> 10: {count_parameters(model)} parameters")
+    bench("MLP training step (batch 128, Adam)", 20, || {
+        let out = model.forward(inputs)
+        let loss = cross_entropy(out, labels)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        loss.item()
+    })
+    bench("MLP forward only (batch 128)", 50, || no_grad(|| model.forward(inputs)).sum().item())
+}

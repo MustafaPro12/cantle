@@ -1,8 +1,9 @@
 # Cantle 0.1 — conformance report
 
 This document records how closely the 0.1 compiler front end (`cantle-lexer` +
-`cantle-parser`) matches the examples in the language reference, and lists the
-deliberate deviations.
+`cantle-parser`, plus the gradual type checker `cantle-typeck` described at the
+end) matches the examples in the language reference, and lists the deliberate
+deviations.
 
 ## Summary
 
@@ -170,15 +171,58 @@ parse cleanly, and the grammar text can be updated accordingly in the future.
    explicitly (the Canvas closure example, block 005); the lexer tracks it with
    `{`/`}` depth.
 
+## The type checker in 0.1
+
+The conformance test above measures **syntax only**. Type checking is a separate
+crate, [`crates/cantle-typeck`](crates/cantle-typeck), run by `cantle check`
+after a successful parse. It is *gradual*: a type annotation that is written is
+enforced, an unannotated binding is inferred from its initializer where that is
+obvious and is `Any` otherwise, and `Any` is compatible with every type. Its
+diagnostics use the `T0xxx` range; the rule list is in
+[`README.md`](README.md#cantle-check-and-the-type-checker).
+
+The checker is measured against the repository corpus, not against the reference
+blocks: `crates/cantle-typeck/tests/corpus.rs` walks `examples/`, `packages/`,
+`compiler/` and `os/`, checks every `.cnt` file that parses with the 0.1 grammar,
+and requires **zero** type diagnostics.
+
+| Measure | Value |
+|---|---|
+| `.cnt` files found in the repository (grows as examples are added) | **77** |
+| Parsed by `cantle-parser` and checked | **75** |
+| Checked by `cantle-typeck` with diagnostics | **0** |
+| Not parsed (pre-existing grammar gaps, pinned in the test) | **2** (`examples/native/hello.cnt`, `os/src/kernel.cnt`) |
+
+```sh
+cargo test -p cantle-typeck --test corpus -- --nocapture
+# corpus: 77 files, 75 checked, 2 skipped by the parser, 0 type diagnostics
+```
+
+The two files that do not parse use forms the 0.1 grammar does not accept yet;
+they are skipped by the corpus test through an explicit allow-list so that a new
+file failing to parse is a test failure. Running the checker on the corpus found
+real bugs in `examples/ui/dashboard.cnt` (a `let mut` binding that the language
+does not have, and two mis-parenthesized expressions); they were fixed in the
+example.
+
+What the checker covers: annotated bindings, arguments, return types,
+assignments, struct literals, operators and conditions on known types, calls
+and argument counts, unknown variables/functions/types/fields/methods/variants,
+match exhaustiveness, `?` outside a `Result`/`Option` function and on non-`Result`
+values, `break`/`continue` outside a loop, `return` outside a function, duplicate
+definitions, unknown effect names and wrong type-argument counts, with generic
+functions and structs checked by simple unification.
+
 ## Not yet checked in 0.1
 
-The conformance test measures **syntax only**. The semantic rules of the
-reference (type checking, borrow/lifetime checking, effect checking, `@noalloc`,
-shape checking, `E01xx`–`E05xx` diagnostics) do not exist in 0.1; comments such as
-`// ERROR: ... (E03xx)` inside the blocks are therefore only comments and the
-parser never sees them. Those rules are the job of later components
-(`cantle-hir`, `cantle-types`, `cantle-borrow`, `cantle-effects`); see the
-roadmap in [`README.md`](README.md).
+The semantic rules of the reference that no 0.1 component checks are borrow and
+lifetime checking, mutability (`let`/`var`), full effect checking, `@noalloc`,
+shape checking and structural interface checking; the `E01xx`–`E05xx` runtime
+codes are produced by the interpreter when a program runs, not statically.
+Comments such as `// ERROR: ... (E03xx)` inside the reference blocks are
+therefore only comments and neither the parser nor the checker sees them. Those
+rules are the job of later components (`cantle-hir`, `cantle-borrow`,
+`cantle-effects`); see the roadmap in [`README.md`](README.md).
 
 ## Native builds are a separate front end
 `cantle build` (the `cantle-codegen` crate) does not go through `cantle-lexer`

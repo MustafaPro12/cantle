@@ -32,10 +32,12 @@ impl Rng {
     /// Advances the generator and returns the next 63-bit non-negative value.
     pub fn next_raw(inout self) -> Int {
         var x = self.state
-        x = x ^ ((x & 0x00007FFFFFFFFFFF) << 13)
+        // Each mask keeps the shifted operand inside the 63 non-negative bits,
+        // so bits 60..62 of the state are reachable and the period stays full.
+        x = x ^ ((x & 0x0003FFFFFFFFFFFF) << 13)
         x = x & MASK
         x = x ^ (x >> 7)
-        x = x ^ ((x & 0x0000003FFFFFFFFF) << 17)
+        x = x ^ ((x & 0x00003FFFFFFFFFFF) << 17)
         x = x & MASK
         self.state = x
         x
@@ -44,18 +46,20 @@ impl Rng {
     /// Uniform integer in `[0, max)`. Panics when `max <= 0`.
     pub fn int_below(inout self, max: Int) -> Int {
         if max <= 0 { panic("int_below needs a positive bound, got {max}") }
-        self.next_raw() % max
+        (self.next_raw() >> 17) % max
     }
 
     /// Uniform integer in `[low, high]` with both ends included.
     pub fn range(inout self, low: Int, high: Int) -> Int {
         if high < low { panic("range needs low <= high, got {low}..{high}") }
-        low + self.next_raw() % (high - low + 1)
+        low + (self.next_raw() >> 17) % (high - low + 1)
     }
 
     /// Uniform float in `[0.0, 1.0)`.
     pub fn float(inout self) -> Float {
-        (self.next_raw() >> 11).to_float() / 9007199254740992.0
+        // A 63-bit value shifted right by 11 leaves 52 bits, the mantissa of a
+        // Float, so the division spans the whole [0.0, 1.0) interval.
+        (self.next_raw() >> 11).to_float() / 4503599627370496.0
     }
 
     /// Uniform float in `[low, high)`.

@@ -1,0 +1,120 @@
+// Sign in — a form with validation, feedback and a success state.
+//
+//   cantle ui run examples/ui/login.cnt --screenshot login.png
+//   cantle ui run examples/ui/login.cnt --app
+//
+// Shows: text inputs (one masked), a checkbox, on_submit, a primary action
+// that validates its inputs, an alert, and a render closure that swaps the
+// form for a success panel.
+use std.ui
+
+fn valid_email(email: String) -> Bool {
+    email.contains("@") && email.contains(".") && email.len() >= 5
+}
+
+fn main() {
+    let app = ui.app(900.0, 620.0)
+    ui.window_title(app, "Sign in — Cantle UI")
+
+    let email = ui.signal(app, "")
+    let password = ui.signal(app, "")
+    let remember = ui.signal(app, true)
+    let error = ui.signal(app, "")
+    let signed_in = ui.signal(app, false)
+
+    var render = || {}
+    var sign_in = || {}
+    sign_in = || {
+        let mail = ui.get(app, email).trim().to_string()
+        let pass = ui.get(app, password)
+        if mail.len() == 0 {
+            ui.set(app, error, "Enter your email address.")
+        } else if !valid_email(mail) {
+            ui.set(app, error, "That does not look like an email address.")
+        } else if pass.len() < 8 {
+            ui.set(app, error, "The password needs at least 8 characters.")
+        } else {
+            ui.set(app, error, "")
+            ui.set(app, signed_in, true)
+        }
+        render()
+    }
+
+    render = || {
+        let mail = ui.get(app, email)
+        let failed = ui.get(app, error).len() > 0
+        var form = ui.card().width(400.0).padding(32.0).gap(12.0)
+        form.child(ui.overline("ACCOUNT").color("accent"))
+        form.child(ui.title("Welcome back"))
+        form.child(ui.text("Sign in to continue to the Cantle console.").color("text_muted"))
+        if ui.get(app, signed_in) {
+            form.child(ui.alert("You are signed in")
+                .tone("success")
+                .hint("Signed in as {mail}"))
+            form.child(ui.row().gap(10.0).align("center")
+                .child(ui.avatar("ME", 36.0))
+                .child(ui.column().gap(0.0)
+                    .child(ui.text(mail).medium())
+                    .child(ui.caption("Signed in just now").color("text_muted"))))
+            form.child(ui.button("Sign out")
+                .id("signout")
+                .variant("secondary")
+                .fill_width()
+                .on_click(app, || {
+                    ui.set(app, signed_in, false)
+                    render()
+                }))
+        } else {
+            if failed {
+                form.child(ui.alert("Could not sign in").tone("danger").hint(ui.get(app, error)))
+            }
+            form.child(ui.label("Email").weight("medium"))
+            form.child(ui.text_input(email, "you@example.com").id("email").error(failed))
+            form.child(ui.label("Password").weight("medium"))
+            form.child(ui.text_input(password, "At least 8 characters")
+                .id("password")
+                .mask(true)
+                .error(failed)
+                .on_submit(app, || { sign_in() }))
+            form.child(ui.row()
+                .fill_width()
+                .justify("space_between")
+                .align("center")
+                .child(ui.checkbox(remember, "Remember me").id("remember"))
+                .child(ui.text("Forgot password?").color("accent").font_size(13.0)))
+            form.child(ui.button("Sign in")
+                .id("signin")
+                .fill_width()
+                .with_icon("arrow-right")
+                .on_click(app, || { sign_in() }))
+        }
+        ui.update(app, ui.row()
+            .fill()
+            .child(ui.column()
+                .width(380.0)
+                .fill_height()
+                .justify("center")
+                .padding(40.0)
+                .gap(14.0)
+                .background("surface_alt")
+                .child(ui.icon("sparkles", 30.0).color("accent"))
+                .child(ui.display("Cantle UI"))
+                .child(ui.text("Interfaces written in Cantle, rendered by Cantle UI.").color("text_muted"))
+                .child(ui.row().gap(8.0).align("center")
+                    .child(ui.icon("check-circle", 16.0).color("success"))
+                    .child(ui.caption("Signals, callbacks and layout in one language.").color("text_muted")))
+                .child(ui.row().gap(8.0).align("center")
+                    .child(ui.icon("check-circle", 16.0).color("success"))
+                    .child(ui.caption("Runs headless or in a native window.").color("text_muted"))))
+            .child(ui.column()
+                .grow(1.0)
+                .fill_height()
+                .justify("center")
+                .align("center")
+                .padding(32.0)
+                .child(form)))
+    }
+
+    render()
+    ui.run(app)
+}

@@ -1,0 +1,109 @@
+// Todo — a list that changes while the window is open.
+//
+//   cantle ui run examples/ui/todo.cnt --screenshot todo.png
+//   cantle ui run examples/ui/todo.cnt --app
+//
+// Shows: a text input bound to a String signal, on_submit, and the render
+// closure idiom: a local `var render = || {}` is filled with a closure that
+// rebuilds the whole tree from a `List<String>`, and every callback calls it
+// after changing the list.
+use std.ui
+
+fn main() {
+    let app = ui.app(560.0, 500.0)
+    ui.window_title(app, "Todo — Cantle UI")
+
+    let draft = ui.signal(app, "")
+    let open = ui.signal(app, 3)
+    var items: List<String> = [
+        "Write the interface in Cantle",
+        "Render it with `cantle ui run --screenshot`",
+        "Open it in a window with `--app`"
+    ]
+
+    // Declared first so the closures below can capture their slots.
+    var render = || {}
+    var add = || {}
+
+    add = || {
+        let text = ui.get(app, draft).trim().to_string()
+        if text.len() > 0 {
+            items.push(text)
+            ui.set(app, draft, "")
+            ui.set(app, open, items.len())
+            render()
+        }
+    }
+
+    render = || {
+        var list = ui.column().gap(8.0)
+        if items.len() == 0 {
+            list.child(ui.column()
+                .fill_width()
+                .padding(28.0)
+                .gap(6.0)
+                .align("center")
+                .background("surface")
+                .radius(12.0)
+                .border(1.0, "border")
+                .child(ui.icon("check-circle", 28.0).color("success"))
+                .child(ui.text("Nothing left to do").medium())
+                .child(ui.caption("Add a task above to get started.").color("text_muted")))
+        }
+        for i in 0..<items.len() {
+            let index = i
+            list.child(ui.row()
+                .fill_width()
+                .gap(10.0)
+                .align("center")
+                .padding_xy(14.0, 10.0)
+                .background("surface")
+                .radius(10.0)
+                .border(1.0, "border")
+                .child(ui.icon("check-circle", 18.0).color("accent"))
+                .child(ui.text("{items[index]}").grow(1.0))
+                .child(ui.icon_button("trash", "Delete task")
+                    .id("delete-{index}")
+                    .on_click(app, || {
+                        items.remove(index)
+                        ui.set(app, open, items.len())
+                        render()
+                    })))
+        }
+        ui.update(app, ui.column()
+            .fill()
+            .padding(28.0)
+            .gap(16.0)
+            .child(ui.column()
+                .gap(2.0)
+                .child(ui.overline("TASKS").color("accent"))
+                .child(ui.title("Today"))
+                .child(ui.caption("Type a task and press Enter, or click Add.").color("text_muted")))
+            .child(ui.row()
+                .fill_width()
+                .gap(8.0)
+                .align("center")
+                .child(ui.text_input(draft, "What needs doing?")
+                    .id("draft")
+                    .grow(1.0)
+                    .on_submit(app, || { add() }))
+                .child(ui.button("Add")
+                    .id("add")
+                    .with_icon("plus")
+                    .on_click(app, || { add() })))
+            .child(list)
+            .child(ui.row()
+                .fill_width()
+                .justify("space_between")
+                .align("center")
+                .padding_xy(16.0, 12.0)
+                .background("surface")
+                .radius(10.0)
+                .border(1.0, "border")
+                .child(ui.bound(app, open, "\{v\} open tasks").color("text_muted"))
+                .child(ui.badge("Cantle UI").tone("accent"))))
+    }
+
+    render()
+    ui.run(app)
+}

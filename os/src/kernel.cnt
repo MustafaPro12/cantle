@@ -1,19 +1,37 @@
-// CantleOS — a small operating-system kernel written in Cantle.
+// CantleOS - a small operating-system kernel written in Cantle.
 //
 // Build:  cantle build --target i686-unknown-none os -o os/build/cantleos.bin
 // Boot:   qemu-system-x86_64 -kernel os/build/cantleos.bin -serial stdio -display none
 //
 // The kernel is compiled by the native backend (`cantle build`) into a 32-bit
 // Multiboot 1 image. It runs on bare metal: there is no operating system
-// underneath, only the intrinsics `__inb` / `__outb` (port I/O), `__read*` /
-// `__write*` (memory), `__memcpy` / `__memset` / `__memcmp` and `__halt`.
+// underneath, only the intrinsics (`__inb`/`__outb` for port I/O, `__read*`/
+// `__write*` for memory, `__lgdt`/`__lidt`/`__ltr` for the descriptor tables,
+// `__read_cr*`/`__write_cr*` for the control registers, `__pusha`/`__popa`/
+// `__isr_return` for interrupt stubs and `__cpuid` for CPU identification).
 //
-// What it does:
-//   * initialises the 16550 serial port (COM1) and the VGA text buffer
-//   * reads the Multiboot 1 boot information (magic value, usable RAM)
-//   * runs start-up self tests (arithmetic, division, memory, strings, recursion)
-//   * prints a banner, the self-test results and a short system summary
-//   * starts a line-based shell on the serial port (type `help`)
+// What the kernel does, in boot order:
+//   1. initialises COM1 (16550 UART) and the 80x25 VGA text buffer
+//   2. reads the Multiboot 1 boot information (magic, RAM size, memory map)
+//   3. identifies the CPU with CPUID (vendor, brand string, features)
+//   4. installs the GDT (kernel/user code and data, TSS) and reloads the
+//      segment registers
+//   5. installs the IDT (32 exception stubs, 16 PIC IRQs, int 0x80) and
+//      remaps the 8259 PIC to vectors 0x20-0x2F
+//   6. programs the 8253/8254 PIT for a 100 Hz timer interrupt
+//   7. brings up the PS/2 keyboard (scancode set 1, shift, enter, backspace)
+//   8. builds an identity map of the first 64 MiB with 4 KiB pages and turns
+//      paging on
+//   9. initialises a bitmap physical-frame allocator (4 KiB frames from 2 MiB
+//      up to the end of usable RAM) and a small `kalloc` on top of it
+//  10. creates the in-RAM filesystem (16 files x 1024 bytes)
+//  11. runs the kernel self tests, prints the command list and starts the
+//      line-based shell on the serial port and the PS/2 keyboard
+//
+// The shell reads from both the serial port and the keyboard ring buffer; the
+// keyboard is fed by the IRQ1 handler, the serial port is polled. While there
+// is nothing to read the shell executes `sti; hlt`, so the machine sleeps
+// between interrupts instead of spinning.
 
 const COM1: Int = 0x3F8
 const VGA_MEM: Int = 0xB8000
@@ -27,23 +45,114 @@ const QEMU_SHUTDOWN_PORT: Int = 0x604
 const QEMU_SHUTDOWN_VALUE: Int = 0x2000
 const BOCHS_SHUTDOWN_PORT: Int = 0xB004
 const VBOX_SHUTDOWN_PORT: Int = 0x4004
+const RESET_CONTROL_PORT: Int = 0xCF9
 
-// The kernel heap starts at 2 MiB: the image is linked at 1 MiB and is only a
-// few tens of KiB, so the region above 2 MiB is free in a machine with more
-// than 2 MiB of RAM. `heap_limit` is raised from the Multiboot memory map.
+// Memory layout. The image is linked at 1 MiB (see the linker script in the
+// toolchain); the first 2 MiB are reserved for the kernel image, its .bss and
+// the legacy low-memory area. Physical frames are handed out from 2 MiB.
+const KERNEL_BASE: Int = 0x100000
+const FRAME_SIZE: Int = 4096
 const HEAP_START: Int = 0x200000
-const HEAP_MAX_ALLOC: Int = 64 * 1024 * 1024
+// One bit per frame: 16384 bytes describe 131072 frames = 512 MiB.
+const FRAME_BITMAP_BYTES: Int = 16384
+const FRAME_SPACE_END: Int = 0x20000000
+// The page tables identity-map 16 * 4 MiB = 64 MiB.
+const PAGE_TABLES: Int = 16
+const PAGE_MAP_END: Int = 0x04000000
 
-// Kernel state lives in global variables (.data / .bss of the image).
-var heap_next: Int = HEAP_START
-var heap_limit: Int = HEAP_START + 1024 * 1024
+// 8259 PIC, 8253/8254 PIT, PS/2 keyboard controller.
+const PIC1_CMD: Int = 0x20
+const PIC1_DATA: Int = 0x21
+const PIC2_CMD: Int = 0xA0
+const PIC2_DATA: Int = 0xA1
+const PIT_CH0: Int = 0x40
+const PIT_CMD: Int = 0x43
+const PIT_FREQ: Int = 1193182
+const TIMER_HZ: Int = 100
+const KBD_DATA: Int = 0x60
+const KBD_STATUS: Int = 0x64
+
+// GDT selectors (byte offsets into the GDT, without the RPL bits).
+const SEL_KERNEL_CODE: Int = 0x08
+const SEL_KERNEL_DATA: Int = 0x10
+const SEL_USER_CODE: Int = 0x18
+const SEL_USER_DATA: Int = 0x20
+const SEL_TSS: Int = 0x28
+const GDT_ENTRIES: Int = 6
+
+// ---------------------------------------------------------------------------
+// kernel state (in .data / .bss of the image)
+// ---------------------------------------------------------------------------
+
 var vga_row: Int = 0
 var vga_col: Int = 0
 var vga_attr: Int = 0x07
-var ram_kb: Int = 0
 var boot_ok: Int = 0
+var ram_kb: Int = 0
+var mem_lower_kb: Int = 0
+var mmap_entries: Int = 0
+var mmap_usable_kb: Int = 0
+var boot_flags: Int = 0
 // A byte typed before the kernel started; -1 means none is held.
 var serial_pending: Int = -1
+
+var ticks: Int = 0
+var spurious_irqs: Int = 0
+
+var gdt_base: Int = 0
+var idt_base: Int = 0
+var tss_base: Int = 0
+var pic_mask: Int = 0
+
+var kbd_head: Int = 0
+var kbd_tail: Int = 0
+var kbd_keys: Int = 0
+var kbd_shift_down: Int = 0
+var kbd_extended: Int = 0
+
+var cpu_vendor: [u8; 16]
+var cpu_brand: [u8; 52]
+var cpu_regs: [u32; 4]
+var cpu_family: Int = 0
+var cpu_model: Int = 0
+var cpu_stepping: Int = 0
+var cpu_features: Int = 0
+
+var gdt: [u8; 64]
+var gdt_desc: [u8; 6]
+var idt: [u8; 2048]
+var idt_desc: [u8; 6]
+var tss: [u8; 104]
+var user_kstack: [u8; 16384]
+
+var page_dir_raw: [u32; 2048]
+var page_tables_raw: [u32; 17408]
+var page_dir_addr: Int = 0
+var page_tables_addr: Int = 0
+var paging_active: Int = 0
+
+var frame_bitmap: [u8; 16384]
+var frame_limit: Int = 0
+var frame_total: Int = 0
+var frame_used: Int = 0
+var frame_free: Int = 0
+var kalloc_count: Int = 0
+
+var kbd_buf: [u8; 128]
+var kbd_map: [u8; 128]
+var kbd_shift_map: [u8; 128]
+
+var fs_names: [u8; 512]
+var fs_sizes: [u32; 16]
+var fs_used: [u8; 16]
+var fs_data: [u8; 16384]
+
+var syscall_nr: Int = 0
+var syscall_arg0: Int = 0
+var syscall_arg1: Int = 0
+var syscall_count: Int = 0
+var user_stack: [u8; 4096]
+var user_ran: Int = 0
 
 // ---------------------------------------------------------------------------
 // serial port (COM1, 16550 UART)
@@ -80,16 +189,17 @@ fn serial_rx_ready() -> Int {
     return __inb(COM1 + 5) & 0x01
 }
 
-fn serial_getc() -> Int {
+// Returns the next byte received on COM1, or -1 when none is waiting.
+fn serial_try_getc() -> Int {
     if serial_pending >= 0 {
         let c = serial_pending
         serial_pending = -1
         return c
     }
-    while serial_rx_ready() == 0 {
-        __nop()
+    if serial_rx_ready() != 0 {
+        return __inb(COM1)
     }
-    return __inb(COM1)
+    return -1
 }
 
 fn serial_puts(s: String) {
@@ -213,84 +323,1832 @@ fn kput_int(x: Int) {
     kput_uint(x)
 }
 
+// Prints `x` as `0x` followed by eight hexadecimal digits.
+fn kput_hex(x: Int) {
+    kputs("0x")
+    var shift = 28
+    while shift >= 0 {
+        let d = (x >> shift) & 0xF
+        if d < 10 {
+            kputc(48 + d)
+        } else {
+            kputc(55 + d)
+        }
+        shift -= 4
+    }
+}
+
+// Prints `label` followed by a 32-bit hex value and a newline.
+fn kprint_hex_line(label: String, x: Int) {
+    kputs(label)
+    kput_hex(x)
+    knewline()
+}
+
 // ---------------------------------------------------------------------------
 // small string and line-buffer helpers
 // ---------------------------------------------------------------------------
+//
+// The shell line lives at SCRATCH as a NUL-terminated string. Words are
+// separated by single spaces; `word(i)` returns the address of the i-th word
+// inside that buffer (words are not NUL-terminated themselves, they end at a
+// space or at the end of the line).
 
-// Compares the NUL-terminated string at `a` with the string `b`.
-fn streq(a: Int, b: String) -> Int {
-    let n = __strlen(b)
-    var i = 0
-    while i <= n {
-        if __read8(a + i) != __read8(b + i) {
+fn word(idx: Int) -> Int {
+    var p = SCRATCH
+    var n = 0
+    while 1 == 1 {
+        while __read8(p) == 32 {
+            p += 1
+        }
+        if __read8(p) == 0 {
             return 0
         }
-        i += 1
+        if n == idx {
+            return p
+        }
+        while __read8(p) != 0 && __read8(p) != 32 {
+            p += 1
+        }
+        n += 1
     }
-    return 1
+    return 0
 }
 
-fn starts_with(a: Int, prefix: String) -> Int {
-    let n = __strlen(prefix)
-    var i = 0
-    while i < n {
-        if __read8(a + i) != __read8(prefix + i) {
+// Returns the address of the text after the first `count` words (leading
+// spaces removed), or 0 when the line has no more text.
+fn rest_after(count: Int) -> Int {
+    var p = SCRATCH
+    var n = 0
+    while n < count {
+        while __read8(p) == 32 {
+            p += 1
+        }
+        if __read8(p) == 0 {
             return 0
         }
-        i += 1
+        while __read8(p) != 0 && __read8(p) != 32 {
+            p += 1
+        }
+        n += 1
     }
-    return 1
-}
-
-fn line_append(c: Int, len: Int) {
-    if len >= LINE_MAX - 1 {
-        return
+    while __read8(p) == 32 {
+        p += 1
     }
-    __write8(SCRATCH + len, c)
-    __write8(SCRATCH + len + 1, 0)
-}
-
-fn line_pop(len: Int) {
-    __write8(SCRATCH + len - 1, 0)
-}
-
-// ---------------------------------------------------------------------------
-// bump allocator
-// ---------------------------------------------------------------------------
-
-// Hands out `size` bytes of uninitialised memory, 16-byte aligned, without ever
-// freeing it. Returns 0 when the request is invalid or the heap is exhausted.
-fn kalloc(size: Int) -> Int {
-    if size <= 0 || size > HEAP_MAX_ALLOC {
+    if __read8(p) == 0 {
         return 0
     }
-    let aligned = (size + 15) & ~15
-    let p = heap_next
-    if p + aligned > heap_limit {
-        return 0
-    }
-    heap_next = p + aligned
     return p
 }
 
-// Returns every allocation to the heap at once.
-fn kfree_all() {
-    heap_next = HEAP_START
+// Length of the word starting at `a` (stops at a space or the end of the line).
+fn word_len(a: Int) -> Int {
+    var n = 0
+    while __read8(a + n) != 0 && __read8(a + n) != 32 {
+        n += 1
+    }
+    return n
 }
 
-fn heap_used() -> Int {
-    return heap_next - HEAP_START
+// Compares the word at `a` with the literal `lit`; 1 when they are equal.
+fn word_is(a: Int, lit: String) -> Int {
+    if a == 0 {
+        return 0
+    }
+    let n = __strlen(lit)
+    var i = 0
+    while i < n {
+        if __read8(a + i) != __read8(lit + i) {
+            return 0
+        }
+        i += 1
+    }
+    let c = __read8(a + n)
+    if c == 0 || c == 32 {
+        return 1
+    }
+    return 0
+}
+
+// Prints the word starting at `a` (up to a space or the end of the line).
+fn kput_word(a: Int) {
+    var i = 0
+    while __read8(a + i) != 0 && __read8(a + i) != 32 {
+        kputc(__read8(a + i))
+        i += 1
+    }
+}
+
+fn hex_digit(c: Int) -> Int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// Parses the hex number at `s` (an optional `0x` prefix is accepted). Sets
+// `hex_err` to 1 when the text is empty, too long or contains a non-hex
+// character; the value itself may be any 32-bit bit pattern, so callers check
+// the flag rather than the sign of the result.
+var hex_err: Int = 0
+
+fn parse_hex(s: Int) -> Int {
+    hex_err = 0
+    if s == 0 {
+        hex_err = 1
+        return 0
+    }
+    var p = s
+    if __read8(p) == 48 && (__read8(p + 1) == 120 || __read8(p + 1) == 88) {
+        p += 2
+    }
+    if __read8(p) == 0 || __read8(p) == 32 {
+        hex_err = 1
+        return 0
+    }
+    var v = 0
+    var digits = 0
+    while 1 == 1 {
+        let c = __read8(p)
+        if c == 0 || c == 32 {
+            break
+        }
+        let d = hex_digit(c)
+        if d < 0 {
+            hex_err = 1
+            return 0
+        }
+        v = (v << 4) | d
+        digits += 1
+        if digits > 8 {
+            hex_err = 1
+            return 0
+        }
+        p += 1
+    }
+    return v
+}
+
+// ---------------------------------------------------------------------------
+// GDT: null, kernel code, kernel data, user code, user data, TSS
+// ---------------------------------------------------------------------------
+//
+// Every segment is flat: base 0, limit 4 GiB (limit 0xFFFFF with 4 KiB
+// granularity and 32-bit code/data). The TSS only exists so that a ring 3 ->
+// ring 0 interrupt can switch to the kernel stack (esp0/ss0); it has no I/O
+// permission bitmap.
+
+fn gdt_set(index: Int, base: Int, limit: Int, access: Int, flags: Int) {
+    let off = gdt_base + index * 8
+    __write16(off + 0, limit & 0xFFFF)
+    __write16(off + 2, base & 0xFFFF)
+    __write8(off + 4, (base >> 16) & 0xFF)
+    __write8(off + 5, access & 0xFF)
+    __write8(off + 6, ((limit >> 16) & 0x0F) | ((flags & 0x0F) << 4))
+    __write8(off + 7, (base >> 24) & 0xFF)
+}
+
+fn tss_init() {
+    tss_base = Int(&tss)
+    __memset(tss_base, 0, 104)
+    let kstack_top = (Int(&user_kstack) + 16384) & ~15
+    __write32(tss_base + 4, kstack_top) // esp0: kernel stack for ring 3 interrupts
+    __write16(tss_base + 8, SEL_KERNEL_DATA) // ss0
+    __write16(tss_base + 102, 104) // I/O map base: past the end, no bitmap
+}
+
+// Enables the SSE/SSE2 register file so that Float values can use xmm0-xmm7
+// and the compiler's scalar double helpers work on bare metal. After reset the
+// CPU starts with CR0.EM set (no FPU/SSE) and CR4.OSFXSR clear, so the first
+// SSE instruction would raise #UD without this.
+fn sse_init() {
+    var cr0 = __read_cr0()
+    cr0 = (cr0 & (~4)) | 2
+    __write_cr0(cr0)
+    var cr4 = __read_cr4()
+    cr4 = cr4 | 0x600
+    __write_cr4(cr4)
+}
+
+fn gdt_init() {
+    gdt_base = Int(&gdt)
+    tss_init()
+    gdt_set(0, 0, 0, 0, 0) // 0x00 null descriptor
+    gdt_set(1, 0, 0xFFFFF, 0x9A, 0xC) // 0x08 kernel code: present, ring 0, rx
+    gdt_set(2, 0, 0xFFFFF, 0x92, 0xC) // 0x10 kernel data: present, ring 0, rw
+    gdt_set(3, 0, 0xFFFFF, 0xFA, 0xC) // 0x18 user code: present, ring 3, rx
+    gdt_set(4, 0, 0xFFFFF, 0xF2, 0xC) // 0x20 user data: present, ring 3, rw
+    gdt_set(5, tss_base, 103, 0x89, 0x0) // 0x28 32-bit available TSS
+    let d = Int(&gdt_desc)
+    __write16(d, GDT_ENTRIES * 8 - 1)
+    __write32(d + 2, gdt_base)
+    __lgdt(d)
+    __load_data_segments(SEL_KERNEL_DATA)
+    __ltr(SEL_TSS)
+}
+
+// ---------------------------------------------------------------------------
+// IDT and exception handling
+// ---------------------------------------------------------------------------
+//
+// 256 interrupt gates. Vectors 0-31 go to `isr_N`, which call
+// `exception_dispatch`: it dumps the registers saved by `pusha` plus the
+// interrupt frame (eip, cs, eflags) and CR2/CR3 on the panic screen, writes
+// the same text to the serial port, and halts the machine. Vectors 0x20-0x2F
+// are the remapped PIC IRQs, vector 0x80 is the ring 3 syscall gate.
+
+fn idt_gate(vec: Int, handler: fn, dpl: Int) {
+    let addr = Int(handler)
+    let off = idt_base + vec * 8
+    __write16(off + 0, addr & 0xFFFF)
+    __write16(off + 2, SEL_KERNEL_CODE)
+    __write8(off + 4, 0)
+    __write8(off + 5, 0x8E | ((dpl & 3) << 5)) // present, 32-bit interrupt gate
+    __write16(off + 6, (addr >> 16) & 0xFFFF)
+}
+
+fn exception_name(vec: Int) -> String {
+    match vec {
+        0 => "divide error (#DE)",
+        1 => "debug (#DB)",
+        2 => "non-maskable interrupt",
+        3 => "breakpoint (#BP)",
+        4 => "overflow (#OF)",
+        5 => "bound range exceeded (#BR)",
+        6 => "invalid opcode (#UD)",
+        7 => "device not available (#NM)",
+        8 => "double fault (#DF)",
+        9 => "coprocessor segment overrun",
+        10 => "invalid TSS (#TS)",
+        11 => "segment not present (#NP)",
+        12 => "stack-segment fault (#SS)",
+        13 => "general protection fault (#GP)",
+        14 => "page fault (#PF)",
+        16 => "x87 floating-point exception (#MF)",
+        17 => "alignment check (#AC)",
+        18 => "machine check (#MC)",
+        19 => "SIMD floating-point exception (#XM)",
+        20 => "virtualisation exception (#VE)",
+        _ => "reserved vector",
+    }
+}
+
+// One stub per exception vector. Each stub is a tiny function whose address is
+// written into the IDT; the CPU enters it with eip/cs/eflags (and an error
+// code for some vectors) on the stack.
+fn isr_0() { exception_dispatch(0) }
+fn isr_1() { exception_dispatch(1) }
+fn isr_2() { exception_dispatch(2) }
+fn isr_3() { exception_dispatch(3) }
+fn isr_4() { exception_dispatch(4) }
+fn isr_5() { exception_dispatch(5) }
+fn isr_6() { exception_dispatch(6) }
+fn isr_7() { exception_dispatch(7) }
+fn isr_8() { exception_dispatch(8) }
+fn isr_9() { exception_dispatch(9) }
+fn isr_10() { exception_dispatch(10) }
+fn isr_11() { exception_dispatch(11) }
+fn isr_12() { exception_dispatch(12) }
+fn isr_13() { exception_dispatch(13) }
+fn isr_14() { exception_dispatch(14) }
+fn isr_15() { exception_dispatch(15) }
+fn isr_16() { exception_dispatch(16) }
+fn isr_17() { exception_dispatch(17) }
+fn isr_18() { exception_dispatch(18) }
+fn isr_19() { exception_dispatch(19) }
+fn isr_20() { exception_dispatch(20) }
+fn isr_21() { exception_dispatch(21) }
+fn isr_22() { exception_dispatch(22) }
+fn isr_23() { exception_dispatch(23) }
+fn isr_24() { exception_dispatch(24) }
+fn isr_25() { exception_dispatch(25) }
+fn isr_26() { exception_dispatch(26) }
+fn isr_27() { exception_dispatch(27) }
+fn isr_28() { exception_dispatch(28) }
+fn isr_29() { exception_dispatch(29) }
+fn isr_30() { exception_dispatch(30) }
+fn isr_31() { exception_dispatch(31) }
+
+// Shared exception handler. The stack at the entry of `exception_dispatch`:
+//
+//   sp + 0  edi   sp + 4  esi   sp + 8  ebp   sp + 12 esp   (saved by pusha)
+//   sp + 16 ebx   sp + 20 edx   sp + 24 ecx   sp + 28 eax
+//
+// `sp + 8` holds the frame pointer of `exception_dispatch`; its saved parent
+// frame pointer is the frame pointer of the `isr_N` stub, and at `stub + 4`
+// the CPU's interrupt frame begins: eip, cs, eflags.
+fn exception_dispatch(vec: Int) {
+    __pusha()
+    let sp = __esp()
+    __cli()
+    let my_ebp = __read32(sp + 8)
+    let stub_ebp = __read32(my_ebp)
+    let eip = __read32(stub_ebp + 4)
+    let cs = __read32(stub_ebp + 8)
+    let eflags = __read32(stub_ebp + 12)
+    let cr2 = __read_cr2()
+    let cr3 = __read_cr3()
+    let edi = __read32(sp + 0)
+    let esi = __read32(sp + 4)
+    let ebp_saved = __read32(sp + 8)
+    let esp_saved = __read32(sp + 12)
+    let ebx = __read32(sp + 16)
+    let edx = __read32(sp + 20)
+    let ecx = __read32(sp + 24)
+    let eax = __read32(sp + 28)
+    kprintln("")
+    kprintln("============================================================")
+    kprintln("  KERNEL PANIC: unhandled CPU exception")
+    kprintln("============================================================")
+    kputs("  vector:  ")
+    kput_int(vec)
+    kputs(" (")
+    kputs(exception_name(vec))
+    kprintln(")")
+    kprint_hex_line("  eip:     ", eip)
+    kprint_hex_line("  cs:      ", cs)
+    kprint_hex_line("  eflags:  ", eflags)
+    kprint_hex_line("  cr2:     ", cr2)
+    kprint_hex_line("  cr3:     ", cr3)
+    kprint_hex_line("  eax:     ", eax)
+    kprint_hex_line("  ebx:     ", ebx)
+    kprint_hex_line("  ecx:     ", ecx)
+    kprint_hex_line("  edx:     ", edx)
+    kprint_hex_line("  esi:     ", esi)
+    kprint_hex_line("  edi:     ", edi)
+    kprint_hex_line("  ebp:     ", ebp_saved)
+    kprint_hex_line("  esp:     ", esp_saved)
+    kputs("  system:  CantleOS 0.2, paging ")
+    if paging_active == 1 {
+        kprintln("enabled")
+    } else {
+        kprintln("disabled")
+    }
+    kprintln("  the machine is halted. reset it or power it off.")
+    while 1 == 1 {
+        __halt()
+    }
+}
+
+// Default gate for vectors without a handler (spurious IRQs, unused vectors).
+// It stays silent so a stray spurious interrupt cannot corrupt the prompt; it
+// just counts the event and acknowledges both PICs.
+fn isr_default() {
+    __pusha()
+    spurious_irqs += 1
+    __outb(PIC1_CMD, 0x20)
+    __outb(PIC2_CMD, 0x20)
+    __popa()
+    __isr_return()
+}
+
+fn idt_init() {
+    idt_base = Int(&idt)
+    var v = 0
+    while v < 256 {
+        idt_gate(v, &isr_default, 0)
+        v += 1
+    }
+    idt_gate(0, &isr_0, 0)
+    idt_gate(1, &isr_1, 0)
+    idt_gate(2, &isr_2, 0)
+    idt_gate(3, &isr_3, 0)
+    idt_gate(4, &isr_4, 0)
+    idt_gate(5, &isr_5, 0)
+    idt_gate(6, &isr_6, 0)
+    idt_gate(7, &isr_7, 0)
+    idt_gate(8, &isr_8, 0)
+    idt_gate(9, &isr_9, 0)
+    idt_gate(10, &isr_10, 0)
+    idt_gate(11, &isr_11, 0)
+    idt_gate(12, &isr_12, 0)
+    idt_gate(13, &isr_13, 0)
+    idt_gate(14, &isr_14, 0)
+    idt_gate(15, &isr_15, 0)
+    idt_gate(16, &isr_16, 0)
+    idt_gate(17, &isr_17, 0)
+    idt_gate(18, &isr_18, 0)
+    idt_gate(19, &isr_19, 0)
+    idt_gate(20, &isr_20, 0)
+    idt_gate(21, &isr_21, 0)
+    idt_gate(22, &isr_22, 0)
+    idt_gate(23, &isr_23, 0)
+    idt_gate(24, &isr_24, 0)
+    idt_gate(25, &isr_25, 0)
+    idt_gate(26, &isr_26, 0)
+    idt_gate(27, &isr_27, 0)
+    idt_gate(28, &isr_28, 0)
+    idt_gate(29, &isr_29, 0)
+    idt_gate(30, &isr_30, 0)
+    idt_gate(31, &isr_31, 0)
+    idt_gate(0x20, &irq_timer, 0)
+    idt_gate(0x21, &irq_keyboard, 0)
+    idt_gate(0x80, &isr_syscall, 3)
+    let d = Int(&idt_desc)
+    __write16(d, 256 * 8 - 1)
+    __write32(d + 2, idt_base)
+    __lidt(d)
+}
+
+// ---------------------------------------------------------------------------
+// 8259 programmable interrupt controller
+// ---------------------------------------------------------------------------
+//
+// The BIOS maps IRQ0-7 to vectors 0x08-0x0F, which collide with the CPU
+// exceptions. The PIC is remapped so that IRQ0-7 arrive on 0x20-0x27 and
+// IRQ8-15 on 0x28-0x2F. Only IRQ0 (timer) and IRQ1 (keyboard) are unmasked.
+
+fn pic_init() {
+    __outb(PIC1_CMD, 0x11) // ICW1: edge triggered, cascade, ICW4 needed
+    __outb(PIC2_CMD, 0x11)
+    __outb(PIC1_DATA, 0x20) // ICW2: master vector offset 0x20
+    __outb(PIC2_DATA, 0x28) // ICW2: slave vector offset 0x28
+    __outb(PIC1_DATA, 0x04) // ICW3: slave is attached to master IRQ2
+    __outb(PIC2_DATA, 0x02) // ICW3: slave cascade identity 2
+    __outb(PIC1_DATA, 0x01) // ICW4: 8086 mode
+    __outb(PIC2_DATA, 0x01)
+    __outb(PIC1_DATA, 0xFC) // mask everything except IRQ0 and IRQ1
+    __outb(PIC2_DATA, 0xFF) // mask every slave IRQ
+    pic_mask = __inb(PIC1_DATA)
+}
+
+fn pic_eoi(irq: Int) {
+    if irq >= 8 {
+        __outb(PIC2_CMD, 0x20)
+    }
+    __outb(PIC1_CMD, 0x20)
+}
+
+// ---------------------------------------------------------------------------
+// 8253/8254 programmable interval timer (channel 0, 100 Hz)
+// ---------------------------------------------------------------------------
+//
+// Mode 3 (square wave), binary counting, lobyte/hibyte. The divisor is
+// 1193182 / 100 = 11931, which gives a 100.0 Hz interrupt (10 ms per tick).
+
+fn pit_init() {
+    let divisor = PIT_FREQ / TIMER_HZ
+    __outb(PIT_CMD, 0x36)
+    __outb(PIT_CH0, divisor & 0xFF)
+    __outb(PIT_CH0, (divisor >> 8) & 0xFF)
+}
+
+// IRQ0: advance the tick counter and acknowledge the PIC. pusha/popa keep
+// every general-purpose register of the interrupted code intact.
+fn irq_timer() {
+    __pusha()
+    ticks += 1
+    __outb(PIC1_CMD, 0x20)
+    __popa()
+    __isr_return()
+}
+
+// ---------------------------------------------------------------------------
+// PS/2 keyboard (scancode set 1)
+// ---------------------------------------------------------------------------
+//
+// IRQ1 reads the scancode from port 0x60 and translates it: make codes with
+// bit 7 clear are key presses, codes with bit 7 set are releases. Shift
+// (0x2A left, 0x36 right) selects the shifted table; 0xE0 introduces an
+// extended key (arrows, keypad), whose second byte is ignored. Enter is
+// translated to 10 and backspace to 8, which the shell's line editor handles.
+// Translated characters go into a 128-byte ring buffer that the shell drains.
+
+fn kbd_fill_row(start: Int, lower: String) {
+    let n = __strlen(lower)
+    var i = 0
+    while i < n {
+        let c = __read8(lower + i)
+        kbd_map[start + i] = c.to_uint8()
+        kbd_shift_map[start + i] = (c - 32).to_uint8()
+        i += 1
+    }
+}
+
+fn kbd_map_init() {
+    __memset(Int(&kbd_map), 0, 128)
+    __memset(Int(&kbd_shift_map), 0, 128)
+    // digits: scancodes 0x02-0x0B are the keys 1 2 3 4 5 6 7 8 9 0
+    var i = 0
+    while i < 9 {
+        kbd_map[0x02 + i] = (49 + i).to_uint8()
+        i += 1
+    }
+    kbd_map[0x0B] = 48 // '0'
+    kbd_shift_map[0x02] = 33 // !
+    kbd_shift_map[0x03] = 64 // @
+    kbd_shift_map[0x04] = 35 // #
+    kbd_shift_map[0x05] = 36 // $
+    kbd_shift_map[0x06] = 37 // %
+    kbd_shift_map[0x07] = 94 // ^
+    kbd_shift_map[0x08] = 38 // &
+    kbd_shift_map[0x09] = 42 // *
+    kbd_shift_map[0x0A] = 40 // (
+    kbd_shift_map[0x0B] = 41 // )
+    // letters: the three rows in scancode order
+    kbd_fill_row(0x10, "qwertyuiop")
+    kbd_fill_row(0x1E, "asdfghjkl")
+    kbd_fill_row(0x2C, "zxcvbnm")
+    // punctuation
+    kbd_map[0x0C] = 45 // -
+    kbd_shift_map[0x0C] = 95 // _
+    kbd_map[0x0D] = 61 // =
+    kbd_shift_map[0x0D] = 43 // +
+    kbd_map[0x1A] = 91 // [
+    kbd_shift_map[0x1A] = 123 // {
+    kbd_map[0x1B] = 93 // ]
+    kbd_shift_map[0x1B] = 125 // }
+    kbd_map[0x27] = 59 // ;
+    kbd_shift_map[0x27] = 58 // :
+    kbd_map[0x28] = 39 // '
+    kbd_shift_map[0x28] = 34 // "
+    kbd_map[0x29] = 96 // `
+    kbd_shift_map[0x29] = 126 // ~
+    kbd_map[0x2B] = 92 // backslash
+    kbd_shift_map[0x2B] = 124 // |
+    kbd_map[0x33] = 44 // ,
+    kbd_shift_map[0x33] = 60 // <
+    kbd_map[0x34] = 46 // .
+    kbd_shift_map[0x34] = 62 // >
+    kbd_map[0x35] = 47 // /
+    kbd_shift_map[0x35] = 63 // ?
+    kbd_map[0x39] = 32 // space
+    kbd_shift_map[0x39] = 32
+}
+
+// Translates scancode `sc` with the given shift state; returns 0 for keys
+// that produce no character.
+fn kbd_lookup(sc: Int, shift: Int) -> Int {
+    if sc < 0 || sc >= 128 {
+        return 0
+    }
+    if shift == 1 {
+        return Int(kbd_shift_map[sc])
+    }
+    return Int(kbd_map[sc])
+}
+
+fn kbd_push(c: Int) {
+    let next = (kbd_head + 1) % 128
+    if next != kbd_tail {
+        kbd_buf[kbd_head] = c.to_uint8()
+        kbd_head = next
+    }
+}
+
+// Pops one character from the ring buffer, or -1 when it is empty. Interrupts
+// are masked for the few instructions that touch the shared indices.
+fn kbd_pop() -> Int {
+    let flags = __irq_save()
+    var c = -1
+    if kbd_tail != kbd_head {
+        c = Int(kbd_buf[kbd_tail])
+        kbd_tail = (kbd_tail + 1) % 128
+    }
+    __irq_restore(flags)
+    return c
+}
+
+fn kbd_handle(sc: Int) {
+    kbd_keys += 1
+    if sc == 0xE0 {
+        kbd_extended = 1
+        return
+    }
+    if kbd_extended == 1 {
+        kbd_extended = 0
+        return
+    }
+    if sc == 0x2A || sc == 0x36 {
+        kbd_shift_down = 1
+        return
+    }
+    if sc == 0xAA || sc == 0xB6 {
+        kbd_shift_down = 0
+        return
+    }
+    if sc >= 128 {
+        return // release of any other key
+    }
+    if sc == 0x1C {
+        kbd_push(10) // enter
+        return
+    }
+    if sc == 0x0E {
+        kbd_push(8) // backspace
+        return
+    }
+    if sc == 0x0F {
+        kbd_push(9) // tab
+        return
+    }
+    let c = kbd_lookup(sc, kbd_shift_down)
+    if c != 0 {
+        kbd_push(c)
+    }
+}
+
+fn irq_keyboard() {
+    __pusha()
+    let sc = __inb(KBD_DATA)
+    kbd_handle(sc)
+    __outb(PIC1_CMD, 0x20)
+    __popa()
+    __isr_return()
+}
+
+fn kbd_init() {
+    // Discard anything the firmware left in the controller's output buffer.
+    var guard = 0
+    while (__inb(KBD_STATUS) & 0x01) != 0 && guard < 16 {
+        __inb(KBD_DATA)
+        guard += 1
+    }
+    kbd_map_init()
+    kbd_head = 0
+    kbd_tail = 0
+    kbd_keys = 0
+    kbd_shift_down = 0
+    kbd_extended = 0
+    __outb(KBD_STATUS, 0xAE) // enable the keyboard interface
+}
+
+// ---------------------------------------------------------------------------
+// CPU identification (CPUID)
+// ---------------------------------------------------------------------------
+//
+// Leaf 0 returns the vendor string (ebx, edx, ecx) and the highest basic
+// leaf; leaf 1 returns the family/model/stepping in eax and the feature bits
+// in edx; leaves 0x80000002-0x80000004 hold the 48-byte brand string.
+
+fn cpu_read_leaf(leaf: Int) -> Int {
+    __cpuid(leaf, 0, Int(&cpu_regs))
+    return Int(cpu_regs[0])
+}
+
+fn cpu_detect() {
+    cpu_read_leaf(0)
+    let b = Int(cpu_regs[1])
+    let d = Int(cpu_regs[3])
+    let c = Int(cpu_regs[2])
+    let v = Int(&cpu_vendor)
+    __write8(v + 0, b & 0xFF)
+    __write8(v + 1, (b >> 8) & 0xFF)
+    __write8(v + 2, (b >> 16) & 0xFF)
+    __write8(v + 3, (b >> 24) & 0xFF)
+    __write8(v + 4, d & 0xFF)
+    __write8(v + 5, (d >> 8) & 0xFF)
+    __write8(v + 6, (d >> 16) & 0xFF)
+    __write8(v + 7, (d >> 24) & 0xFF)
+    __write8(v + 8, c & 0xFF)
+    __write8(v + 9, (c >> 8) & 0xFF)
+    __write8(v + 10, (c >> 16) & 0xFF)
+    __write8(v + 11, (c >> 24) & 0xFF)
+    __write8(v + 12, 0)
+    // Family, model and stepping come from leaf 1.
+    cpu_read_leaf(1)
+    let sig = Int(cpu_regs[0])
+    cpu_stepping = sig & 0xF
+    cpu_model = (sig >> 4) & 0xF
+    cpu_family = (sig >> 8) & 0xF
+    cpu_features = Int(cpu_regs[3])
+    // Brand string (only present when the extended leaves are supported).
+    let ext = cpu_read_leaf(0x80000000)
+    var has_brand = 0
+    if (ext & 0x80000000) != 0 {
+        if (ext & 0x7FFFFFFF) >= 4 {
+            has_brand = 1
+        }
+    }
+    let brand = Int(&cpu_brand)
+    __write8(brand, 0)
+    if has_brand == 1 {
+        var i = 0
+        while i < 3 {
+            __cpuid(0x80000002 + i, 0, Int(&cpu_regs))
+            var j = 0
+            while j < 4 {
+                let r = Int(cpu_regs[j])
+                let off = i * 16 + j * 4
+                __write8(brand + off + 0, r & 0xFF)
+                __write8(brand + off + 1, (r >> 8) & 0xFF)
+                __write8(brand + off + 2, (r >> 16) & 0xFF)
+                __write8(brand + off + 3, (r >> 24) & 0xFF)
+                j += 1
+            }
+            i += 1
+        }
+        __write8(brand + 48, 0)
+    }
+}
+
+// Prints the brand string without the leading and trailing spaces CPUID pads
+// it with.
+fn cpu_print_brand() {
+    let brand = Int(&cpu_brand)
+    var len = 0
+    while len < 48 && __read8(brand + len) != 0 {
+        len += 1
+    }
+    while len > 0 && __read8(brand + len - 1) == 32 {
+        len -= 1
+    }
+    var start = 0
+    while start < len && __read8(brand + start) == 32 {
+        start += 1
+    }
+    if start == len {
+        kputs("(none)")
+        return
+    }
+    var i = start
+    while i < len {
+        kputc(__read8(brand + i))
+        i += 1
+    }
+}
+
+// Prints the feature bits the kernel cares about.
+fn cpu_print_features() {
+    var first = 1
+    if (cpu_features & 0x00000001) != 0 {
+        kputs("fpu")
+        first = 0
+    }
+    if (cpu_features & 0x00000010) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("tsc")
+        first = 0
+    }
+    if (cpu_features & 0x00000020) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("msr")
+        first = 0
+    }
+    if (cpu_features & 0x00000040) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("pae")
+        first = 0
+    }
+    if (cpu_features & 0x00008000) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("cmov")
+        first = 0
+    }
+    if (cpu_features & 0x00800000) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("mmx")
+        first = 0
+    }
+    if (cpu_features & 0x02000000) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("sse")
+        first = 0
+    }
+    if (cpu_features & 0x04000000) != 0 {
+        if first == 0 { kputc(32) }
+        kputs("sse2")
+        first = 0
+    }
+    if first == 1 {
+        kputs("(none reported)")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multiboot 1 memory information
+// ---------------------------------------------------------------------------
+//
+// The boot information structure holds mem_lower (KiB below 1 MiB) at offset
+// 4, mem_upper (KiB above 1 MiB) at offset 8, and - when flag bit 6 is set -
+// the memory map: its length at offset 44 and its address at offset 48. Every
+// memory-map entry is 24 bytes: size (u32), base (u64), length (u64), type
+// (u32); type 1 means usable RAM.
+
+fn multiboot_parse(info: Int) {
+    boot_flags = __read32(info)
+    mem_lower_kb = __read32(info + 4)
+    ram_kb = __read32(info + 8)
+    if (boot_flags & 0x40) != 0 {
+        let len = __read32(info + 44)
+        let addr = __read32(info + 48)
+        var p = addr
+        let end = addr + len
+        while p + 24 <= end {
+            let size = __read32(p)
+            let lo = __read32(p + 4)
+            let hi = __read32(p + 8)
+            let len_lo = __read32(p + 12)
+            let len_hi = __read32(p + 16)
+            let kind = __read32(p + 20)
+            mmap_entries += 1
+            if kind == 1 && hi == 0 && len_hi == 0 {
+                mmap_usable_kb += len_lo / 1024
+            }
+            if size == 0 {
+                break
+            }
+            p += size + 4
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// paging: identity map of the first 64 MiB with 4 KiB pages
+// ---------------------------------------------------------------------------
+//
+// One page directory (1024 entries) and 16 page tables (1024 entries each).
+// Directory entry t points at table t and covers [t * 4 MiB, (t + 1) * 4 MiB);
+// table entry i maps the virtual address t * 4 MiB + i * 4 KiB to the same
+// physical address. Flags: present | writable | user (0x7). The user bit is
+// set on every page because the ring 3 demo runs inside this single address
+// space; there is no per-process isolation.
+//
+// The raw arrays are larger than the structures they hold by one page, so the
+// aligned addresses can be computed at run time without relying on the
+// linker's alignment for the arrays.
+
+fn paging_init() {
+    page_dir_addr = (Int(&page_dir_raw) + 4095) & ~4095
+    page_tables_addr = (Int(&page_tables_raw) + 4095) & ~4095
+    __memset(page_dir_addr, 0, 4096)
+    __memset(page_tables_addr, 0, PAGE_TABLES * 4096)
+    var t = 0
+    while t < PAGE_TABLES {
+        let pt = page_tables_addr + t * 4096
+        var i = 0
+        while i < 1024 {
+            let phys = t * 0x400000 + i * 4096
+            __write32(pt + i * 4, phys | 7)
+            i += 1
+        }
+        __write32(page_dir_addr + t * 4, pt | 7)
+        t += 1
+    }
+}
+
+fn paging_enable() {
+    __write_cr3(page_dir_addr)
+    let cr0 = __read_cr0()
+    __write_cr0(cr0 | 0x80000000)
+    paging_active = 1
+}
+
+fn paging_is_on() -> Int {
+    if (__read_cr0() & 0x80000000) != 0 {
+        return 1
+    }
+    return 0
+}
+
+// Translates a virtual address through the page directory in software, the
+// same way the MMU would: returns the physical address, or -1 when the page is
+// not mapped.
+fn paging_translate(va: Int) -> Int {
+    let dir = (va >> 22) & 0x3FF
+    let tbl = (va >> 12) & 0x3FF
+    let pde = __read32(page_dir_addr + dir * 4)
+    if (pde & 1) == 0 {
+        return -1
+    }
+    let pte = __read32((pde & ~4095) + tbl * 4)
+    if (pte & 1) == 0 {
+        return -1
+    }
+    return (pte & ~4095) | (va & 4095)
+}
+
+// ---------------------------------------------------------------------------
+// physical frame allocator (bitmap, 4 KiB frames)
+// ---------------------------------------------------------------------------
+//
+// One bit per 4 KiB frame, 1 = used, 0 = free. The bitmap covers 512 MiB of
+// physical address space (131072 frames); the frames the kernel manages start
+// at 2 MiB (the image, its .bss and the legacy low memory stay reserved) and
+// end at the top of usable RAM, capped at the 64 MiB the page tables map.
+// Every frame handed out is zeroed first.
+
+fn frame_bit_get(i: Int) -> Int {
+    return (Int(frame_bitmap[i >> 3]) >> (i & 7)) & 1
+}
+
+fn frame_bit_set(i: Int) {
+    let b = i >> 3
+    let v = Int(frame_bitmap[b]) | (1 << (i & 7))
+    frame_bitmap[b] = v.to_uint8()
+}
+
+fn frame_bit_clear(i: Int) {
+    let b = i >> 3
+    let v = Int(frame_bitmap[b]) & ~(1 << (i & 7))
+    frame_bitmap[b] = v.to_uint8()
+}
+
+fn frame_init() {
+    __memset(Int(&frame_bitmap), 0xFF, FRAME_BITMAP_BYTES)
+    frame_total = 0
+    frame_used = 0
+    frame_free = 0
+    frame_limit = HEAP_START
+    if boot_ok == 1 {
+        var end = (1024 + ram_kb) * 1024
+        if end > PAGE_MAP_END {
+            end = PAGE_MAP_END
+        }
+        if end > HEAP_START {
+            frame_limit = end
+        }
+    }
+    var f = HEAP_START / FRAME_SIZE
+    let last = frame_limit / FRAME_SIZE
+    while f < last {
+        frame_bit_clear(f)
+        frame_total += 1
+        frame_free += 1
+        f += 1
+    }
+}
+
+// Allocates one zeroed frame; returns its physical address or 0.
+fn frame_alloc() -> Int {
+    var i = HEAP_START / FRAME_SIZE
+    let last = frame_limit / FRAME_SIZE
+    while i < last {
+        if frame_bit_get(i) == 0 {
+            frame_bit_set(i)
+            frame_used += 1
+            frame_free -= 1
+            let addr = i * FRAME_SIZE
+            __memset(addr, 0, FRAME_SIZE)
+            return addr
+        }
+        i += 1
+    }
+    return 0
+}
+
+// Frees the frame at `addr`. Returns 1 on success and 0 when the address is
+// not an aligned, currently allocated frame.
+fn frame_release(addr: Int) -> Int {
+    if (addr & 4095) != 0 {
+        return 0
+    }
+    if addr < HEAP_START || addr >= frame_limit {
+        return 0
+    }
+    let i = addr / FRAME_SIZE
+    if frame_bit_get(i) == 0 {
+        return 0
+    }
+    frame_bit_clear(i)
+    frame_used -= 1
+    frame_free += 1
+    return 1
+}
+
+// Allocates `n` physically contiguous zeroed frames (first fit); returns the
+// address of the first frame or 0.
+fn frame_alloc_run(n: Int) -> Int {
+    if n <= 0 {
+        return 0
+    }
+    var i = HEAP_START / FRAME_SIZE
+    let last = frame_limit / FRAME_SIZE
+    while i + n <= last {
+        var ok = 1
+        var j = 0
+        while j < n {
+            if frame_bit_get(i + j) != 0 {
+                ok = 0
+                break
+            }
+            j += 1
+        }
+        if ok == 1 {
+            var k = 0
+            while k < n {
+                frame_bit_set(i + k)
+                k += 1
+            }
+            frame_used += n
+            frame_free -= n
+            let addr = i * FRAME_SIZE
+            __memset(addr, 0, n * FRAME_SIZE)
+            return addr
+        }
+        i += 1
+    }
+    return 0
+}
+
+// Frees `n` contiguous frames starting at `addr`. Returns 1 on success.
+fn frame_free_run(addr: Int, n: Int) -> Int {
+    if n <= 0 || (addr & 4095) != 0 {
+        return 0
+    }
+    if addr < HEAP_START || addr >= frame_limit {
+        return 0
+    }
+    let first = addr / FRAME_SIZE
+    let last = frame_limit / FRAME_SIZE
+    if first + n > last {
+        return 0
+    }
+    var j = 0
+    while j < n {
+        if frame_bit_get(first + j) == 0 {
+            return 0
+        }
+        j += 1
+    }
+    var k = 0
+    while k < n {
+        frame_bit_clear(first + k)
+        k += 1
+    }
+    frame_used -= n
+    frame_free += n
+    return 1
+}
+
+// `kalloc` hands out `size` bytes as a run of contiguous zeroed frames.
+fn kalloc(size: Int) -> Int {
+    if size <= 0 || size > 1024 * 1024 {
+        return 0
+    }
+    let pages = (size + FRAME_SIZE - 1) / FRAME_SIZE
+    let p = frame_alloc_run(pages)
+    if p == 0 {
+        return 0
+    }
+    kalloc_count += 1
+    return p
+}
+
+// Returns a `kalloc` block of `size` bytes (the same size that was requested).
+fn kfree(p: Int, size: Int) -> Int {
+    if size <= 0 {
+        return 0
+    }
+    let pages = (size + FRAME_SIZE - 1) / FRAME_SIZE
+    if frame_free_run(p, pages) == 0 {
+        return 0
+    }
+    kalloc_count -= 1
+    return 1
+}
+
+// Snapshot of the allocator state, returned by value.
+struct MemStats {
+    total: Int,
+    used: Int,
+    free: Int,
+    limit: Int,
+    allocs: Int,
+}
+
+fn mem_stats() -> MemStats {
+    return MemStats {
+        total: frame_total,
+        used: frame_used,
+        free: frame_free,
+        limit: frame_limit,
+        allocs: kalloc_count,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// in-RAM filesystem
+// ---------------------------------------------------------------------------
+//
+// A flat table of 16 slots. Each slot holds a name (up to 31 characters,
+// NUL-terminated in a 32-byte field), a size and up to 1024 bytes of data.
+// Nothing survives a reboot: the table lives in the kernel's .bss.
+//
+//   fs ls                 list the files
+//   fs create NAME        create an empty file
+//   fs write NAME TEXT    replace the contents with TEXT
+//   fs cat NAME           print the contents
+//   fs rm NAME            remove the file
+
+const FS_MAX: Int = 16
+const FS_NAME_LEN: Int = 32
+const FS_CAP: Int = 1024
+
+fn fs_name_slot(i: Int) -> Int {
+    return Int(&fs_names) + i * FS_NAME_LEN
+}
+
+fn fs_data_slot(i: Int) -> Int {
+    return Int(&fs_data) + i * FS_CAP
+}
+
+fn fs_count() -> Int {
+    var n = 0
+    var i = 0
+    while i < FS_MAX {
+        if Int(fs_used[i]) == 1 {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+// Finds the file whose name equals the word at `name`; returns the slot index
+// or -1.
+fn fs_find(name: Int) -> Int {
+    if name == 0 {
+        return -1
+    }
+    let n = word_len(name)
+    if n == 0 || n >= FS_NAME_LEN {
+        return -1
+    }
+    var i = 0
+    while i < FS_MAX {
+        if Int(fs_used[i]) == 1 {
+            let slot = fs_name_slot(i)
+            var same = 1
+            var j = 0
+            while j < n {
+                if __read8(slot + j) != __read8(name + j) {
+                    same = 0
+                    break
+                }
+                j += 1
+            }
+            if same == 1 && __read8(slot + n) == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Creates an empty file called `name`. Returns the slot index, -1 when the
+// name is invalid or the table is full, -2 when the file already exists.
+fn fs_create(name: Int) -> Int {
+    if name == 0 {
+        return -1
+    }
+    let n = word_len(name)
+    if n == 0 || n >= FS_NAME_LEN {
+        return -1
+    }
+    if fs_find(name) >= 0 {
+        return -2
+    }
+    var i = 0
+    while i < FS_MAX {
+        if Int(fs_used[i]) == 0 {
+            let slot = fs_name_slot(i)
+            var j = 0
+            while j < n {
+                __write8(slot + j, __read8(name + j))
+                j += 1
+            }
+            __write8(slot + n, 0)
+            fs_sizes[i] = 0
+            __write8(fs_data_slot(i), 0)
+            fs_used[i] = 1
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Replaces the contents of slot `idx` with the NUL-terminated text at `text`
+// (truncated to 1023 bytes). Returns the new size.
+fn fs_write(idx: Int, text: Int) -> Int {
+    if idx < 0 || idx >= FS_MAX {
+        return 0
+    }
+    let dst = fs_data_slot(idx)
+    var n = 0
+    if text != 0 {
+        while n < FS_CAP - 1 && __read8(text + n) != 0 {
+            __write8(dst + n, __read8(text + n))
+            n += 1
+        }
+    }
+    __write8(dst + n, 0)
+    fs_sizes[idx] = n.to_uint32()
+    return n
+}
+
+fn fs_size(idx: Int) -> Int {
+    if idx < 0 || idx >= FS_MAX {
+        return 0
+    }
+    return Int(fs_sizes[idx])
+}
+
+fn fs_data_addr(idx: Int) -> Int {
+    return fs_data_slot(idx)
+}
+
+fn fs_remove(idx: Int) -> Int {
+    if idx < 0 || idx >= FS_MAX || Int(fs_used[idx]) == 0 {
+        return 0
+    }
+    fs_used[idx] = 0
+    fs_sizes[idx] = 0
+    __write8(fs_data_slot(idx), 0)
+    return 1
+}
+
+fn fs_clear_all() {
+    __memset(Int(&fs_used), 0, FS_MAX)
+    __memset(Int(&fs_sizes), 0, FS_MAX * 4)
+    __memset(Int(&fs_names), 0, FS_MAX * FS_NAME_LEN)
+}
+
+fn fs_init() {
+    fs_clear_all()
+    __memset(Int(&fs_data), 0, FS_MAX * FS_CAP)
+}
+
+fn fs_usage() {
+    kprintln("fs: in-RAM filesystem, 16 slots x 1024 bytes")
+    kprintln("  fs ls                 list the files")
+    kprintln("  fs create NAME        create an empty file")
+    kprintln("  fs write NAME TEXT    replace the contents with TEXT")
+    kprintln("  fs cat NAME           print the contents")
+    kprintln("  fs rm NAME            remove the file")
+}
+
+fn fs_ls() {
+    let count = fs_count()
+    if count == 0 {
+        kprintln("fs: (empty)")
+        return
+    }
+    var bytes = 0
+    var i = 0
+    while i < FS_MAX {
+        if Int(fs_used[i]) == 1 {
+            let slot = fs_name_slot(i)
+            kputs("  ")
+            var j = 0
+            while __read8(slot + j) != 0 && j < FS_NAME_LEN {
+                kputc(__read8(slot + j))
+                j += 1
+            }
+            kputs("  ")
+            kput_int(fs_size(i))
+            kprintln(" bytes")
+            bytes += fs_size(i)
+        }
+        i += 1
+    }
+    kputs("fs: ")
+    kput_int(count)
+    kputs(" of 16 files, ")
+    kput_int(bytes)
+    kprintln(" of 16384 bytes used")
+}
+
+fn fs_cat(idx: Int) {
+    let n = fs_size(idx)
+    let data = fs_data_slot(idx)
+    var i = 0
+    while i < n {
+        kputc(__read8(data + i))
+        i += 1
+    }
+    knewline()
+}
+
+fn cmd_fs() {
+    let sub = word(1)
+    if sub == 0 {
+        fs_usage()
+        return
+    }
+    if word_is(sub, "ls") == 1 {
+        fs_ls()
+        return
+    }
+    if word_is(sub, "create") == 1 {
+        let name = word(2)
+        if name == 0 {
+            kprintln("fs: usage: fs create NAME")
+            return
+        }
+        let r = fs_create(name)
+        if r == -2 {
+            kputs("fs: file already exists: ")
+            kput_word(name)
+            knewline()
+        } else if r < 0 {
+            kputs("fs: cannot create ")
+            kput_word(name)
+            kprintln(" (no free slot or bad name)")
+        } else {
+            kputs("fs: created ")
+            kput_word(name)
+            knewline()
+        }
+        return
+    }
+    if word_is(sub, "write") == 1 {
+        let name = word(2)
+        if name == 0 {
+            kprintln("fs: usage: fs write NAME TEXT")
+            return
+        }
+        let idx = fs_find(name)
+        if idx < 0 {
+            kputs("fs: no such file: ")
+            kput_word(name)
+            knewline()
+            return
+        }
+        let text = rest_after(3)
+        let n = fs_write(idx, text)
+        kputs("fs: wrote ")
+        kput_int(n)
+        kputs(" bytes to ")
+        kput_word(name)
+        knewline()
+        return
+    }
+    if word_is(sub, "cat") == 1 {
+        let name = word(2)
+        if name == 0 {
+            kprintln("fs: usage: fs cat NAME")
+            return
+        }
+        let idx = fs_find(name)
+        if idx < 0 {
+            kputs("fs: no such file: ")
+            kput_word(name)
+            knewline()
+            return
+        }
+        fs_cat(idx)
+        return
+    }
+    if word_is(sub, "rm") == 1 {
+        let name = word(2)
+        if name == 0 {
+            kprintln("fs: usage: fs rm NAME")
+            return
+        }
+        let idx = fs_find(name)
+        if idx < 0 {
+            kputs("fs: no such file: ")
+            kput_word(name)
+            knewline()
+            return
+        }
+        fs_remove(idx)
+        kputs("fs: removed ")
+        kput_word(name)
+        knewline()
+        return
+    }
+    kputs("fs: unknown subcommand: ")
+    kput_word(sub)
+    kprintln(" (try fs ls, fs create, fs write, fs cat, fs rm)")
+}
+
+// ---------------------------------------------------------------------------
+// ring 3 demo: int 0x80 syscalls
+// ---------------------------------------------------------------------------
+//
+// `usermode` builds an interrupt frame on the stack and executes `iret`, which
+// drops the CPU to ring 3 (cs = 0x1B, ss = 0x23, eflags = 0x202). The user
+// program cannot execute privileged instructions (port I/O, cli, hlt) and
+// talks to the kernel only through `int 0x80`, an interrupt gate with DPL 3.
+// Arguments are passed in two globals because the demo has no libc:
+//
+//   syscall_nr = 1  write   syscall_str -> printed by the kernel
+//   syscall_nr = 2  exit    the handler rewrites the interrupt frame so that
+//                           `iret` lands back in ring 0 at user_exit_trampoline
+//
+// Entering ring 3 from ring 0 needs a TSS so the CPU knows which kernel stack
+// to use for the interrupt (see tss_init); this is why the TSS exists.
+
+var syscall_str: String = ""
+
+fn syscall_dispatch() {
+    __pusha()
+    let sp = __esp()
+    let my_ebp = __read32(sp + 8)
+    let stub_ebp = __read32(my_ebp)
+    let user_eip = __read32(stub_ebp + 4)
+    let user_cs = __read32(stub_ebp + 8)
+    let user_esp = __read32(stub_ebp + 16)
+    syscall_count += 1
+    if syscall_nr == 1 {
+        kputs("usermode: ring 3 syscall write: ")
+        let s = syscall_str
+        kputs(s)
+        knewline()
+    } else if syscall_nr == 2 {
+        kputs("usermode: ring 3 syscall exit at eip ")
+        kput_hex(user_eip)
+        kputs(", cs ")
+        kput_hex(user_cs)
+        kputs(", user esp ")
+        kput_hex(user_esp)
+        knewline()
+        // Return to ring 0: same-privilege iret pops eip, cs and eflags only.
+        __write32(stub_ebp + 4, Int(&user_exit_trampoline))
+        __write32(stub_ebp + 8, SEL_KERNEL_CODE)
+    } else {
+        kputs("usermode: unknown syscall ")
+        kput_int(syscall_nr)
+        knewline()
+    }
+    __popa()
+}
+
+fn isr_syscall() {
+    syscall_dispatch()
+    __isr_return()
+}
+
+fn user_exit_trampoline() {
+    kprintln("")
+    kprintln("usermode: back in ring 0, returning to the shell")
+    shell()
+    while 1 == 1 {
+        __hlt()
+    }
+}
+
+// The ring 3 program. It is compiled like any other function; at run time the
+// CPU executes it with CPL 3.
+fn user_program() -> Int {
+    let msg = "hello from ring 3"
+    syscall_nr = 1
+    syscall_str = msg
+    __int(0x80)
+    syscall_nr = 2
+    __int(0x80)
+    return 0
+}
+
+// Builds an iret frame at the current stack pointer and executes `iret`: eip,
+// cs, eflags, esp, ss are popped in that order and the CPU continues at
+// `entry` with CPL 3 on the stack at `stack_top`.
+//
+// The frame is assembled in a global array first and then copied to the stack
+// in one go: writing it field by field through __esp() would overwrite the
+// compiler's own local slots, which live at the same stack pointer.
+var iret_frame: [u32; 5]
+fn enter_user(entry: Int, stack_top: Int) {
+    iret_frame[0] = entry
+    iret_frame[1] = SEL_USER_CODE | 3
+    iret_frame[2] = 0x202
+    iret_frame[3] = stack_top
+    iret_frame[4] = SEL_USER_DATA | 3
+    let sp = __esp()
+    __memcpy(sp, Int(&iret_frame), 20)
+    __iret()
+}
+
+fn cmd_usermode() {
+    kputs("usermode: dropping to ring 3 (cs=0x1b, ss=0x23, eflags=0x202), entry ")
+    kput_hex(Int(&user_program))
+    knewline()
+    user_ran += 1
+    let top = (Int(&user_stack) + 4096) & ~15
+    enter_user(Int(&user_program), top)
+    kprintln("usermode: iret returned to ring 0 unexpectedly")
 }
 
 // ---------------------------------------------------------------------------
 // self tests
 // ---------------------------------------------------------------------------
 
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+struct Rect {
+    origin: Point,
+    width: Int,
+    height: Int,
+}
+
+enum Shape {
+    Circle(Int),
+    Square(Int),
+}
+
+const SELFTEST_CONST: Int = 7
+static SELFTEST_STATIC: Int = 1234
+var selftest_counter: Int = 5
+var bump_calls: Int = 0
+
+fn bump() -> Int {
+    bump_calls += 1
+    return bump_calls
+}
+
 fn fib(n: Int) -> Int {
     if n < 2 {
         return n
     }
     return fib(n - 1) + fib(n - 2)
+}
+
+fn float_test() -> Int {
+    let a = 1.5 + 2.25
+    if a != 3.75 {
+        return 0
+    }
+    if 10.0 / 4.0 != 2.5 {
+        return 0
+    }
+    if 3.0 * 2.5 - 1.25 != 6.25 {
+        return 0
+    }
+    if Int(2.9) != 2 {
+        return 0
+    }
+    if Int(-2.9) != -2 {
+        return 0
+    }
+    if Float(3) != 3.0 {
+        return 0
+    }
+    if 2.5 >= 3.5 {
+        return 0
+    }
+    return 1
+}
+
+fn cast_test() -> Int {
+    let n1 = 300
+    let a: u8 = n1
+    if Int(a) != 44 {
+        return 0
+    }
+    let n2 = 200
+    let b: i8 = n2
+    if Int(b) != -56 {
+        return 0
+    }
+    let n3 = 70000
+    let c: u16 = n3
+    if Int(c) != 4464 {
+        return 0
+    }
+    let n4 = 40000
+    let d: i16 = n4
+    if Int(d) != -25536 {
+        return 0
+    }
+    let n5 = -1
+    let e: u8 = n5
+    if Int(e) != 255 {
+        return 0
+    }
+    let k = 255
+    if k.to_int() != 255 {
+        return 0
+    }
+    if k.to_float() != 255.0 {
+        return 0
+    }
+    if Int(Float(9) / 2.0) != 4 {
+        return 0
+    }
+    let one = 1
+    let zero = 0
+    if one.to_bool() != true {
+        return 0
+    }
+    if zero.to_bool() != false {
+        return 0
+    }
+    return 1
+}
+
+fn string_test() -> Int {
+    let s = "cantle"
+    if s.len() != 6 {
+        return 0
+    }
+    if __strlen(s) != 6 {
+        return 0
+    }
+    if s[0] != 99 {
+        return 0
+    }
+    if s[5] != 101 {
+        return 0
+    }
+    if s != "cantle" {
+        return 0
+    }
+    if s == "cantel" {
+        return 0
+    }
+    if s == "cantleos" {
+        return 0
+    }
+    return 1
+}
+
+fn array_test() -> Int {
+    var a: [Int; 4] = [1, 2, 3, 4]
+    var sum = 0
+    for i in 0..<4 {
+        sum += a[i]
+    }
+    if sum != 10 {
+        return 0
+    }
+    if a.len() != 4 {
+        return 0
+    }
+    var m: [[Int; 2]; 2] = [[1, 2], [3, 4]]
+    if m[1][0] != 3 {
+        return 0
+    }
+    var zeros: [u8; 8] = [0; 8]
+    zeros[7] = 9
+    if Int(zeros[7]) != 9 {
+        return 0
+    }
+    let p = &a
+    if p[2] != 3 {
+        return 0
+    }
+    return 1
+}
+
+fn point_sum(p: Point) -> Int {
+    return p.x + p.y
+}
+
+fn shift_point(p: *Point, dx: Int, dy: Int) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+
+fn make_point(x: Int, y: Int) -> Point {
+    return Point { x: x, y: y }
+}
+
+fn struct_test() -> Int {
+    var p = Point { x: 3, y: 4 }
+    if p.x * p.x + p.y * p.y != 25 {
+        return 0
+    }
+    shift_point(&p, 1, 2)
+    if point_sum(p) != 10 {
+        return 0
+    }
+    let q = make_point(3, 4)
+    if q.x != 3 || q.y != 4 {
+        return 0
+    }
+    var r = Rect { origin: Point { x: 1, y: 2 }, width: 6, height: 7 }
+    r.origin.x = 5
+    let rp = &r
+    rp.width = 10
+    if r.origin.x != 5 {
+        return 0
+    }
+    if r.width != 10 {
+        return 0
+    }
+    if r.height != 7 {
+        return 0
+    }
+    return 1
+}
+
+fn shape_area(s: Shape) -> Int {
+    match s {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Square(a) => a * a,
+    }
+}
+
+fn number_word(n: Int) -> String {
+    match n {
+        0 => "zero",
+        1 => "one",
+        _ => "many",
+    }
+}
+
+fn enum_test() -> Int {
+    if shape_area(Shape::Circle(2)) != 12 {
+        return 0
+    }
+    if shape_area(Shape::Square(5)) != 25 {
+        return 0
+    }
+    if number_word(0) != "zero" {
+        return 0
+    }
+    if number_word(1) != "one" {
+        return 0
+    }
+    if number_word(7) != "many" {
+        return 0
+    }
+    return 1
+}
+
+fn control_test() -> Int {
+    var sum = 0
+    for i in 1..=10 {
+        sum += i
+    }
+    if sum != 55 {
+        return 0
+    }
+    var odd = 0
+    for i in 0..<10 {
+        if i % 2 == 0 {
+            continue
+        }
+        odd += i
+    }
+    if odd != 25 {
+        return 0
+    }
+    var n = 0
+    loop {
+        n += 1
+        if n == 4 {
+            break
+        }
+    }
+    if n != 4 {
+        return 0
+    }
+    var k = 0
+    while k < 100 {
+        k += 7
+        if k > 20 {
+            break
+        }
+    }
+    if k != 21 {
+        return 0
+    }
+    // Short-circuit evaluation: the right-hand side of && and || must only run
+    // when the left-hand side does not decide the result.
+    bump_calls = 0
+    if false && bump() == 1 {
+        return 0
+    }
+    if true || bump() == 1 {
+    } else {
+        return 0
+    }
+    if bump_calls != 0 {
+        return 0
+    }
+    if true && bump() == 1 {
+    } else {
+        return 0
+    }
+    if bump_calls != 1 {
+        return 0
+    }
+    return 1
+}
+
+fn global_test() -> Int {
+    if SELFTEST_CONST != 7 {
+        return 0
+    }
+    if SELFTEST_STATIC != 1234 {
+        return 0
+    }
+    if selftest_counter != 5 {
+        return 0
+    }
+    selftest_counter += 1
+    if selftest_counter != 6 {
+        return 0
+    }
+    selftest_counter -= 1
+    if selftest_counter != 5 {
+        return 0
+    }
+    return 1
 }
 
 fn mem_test() -> Int {
@@ -307,6 +2165,7 @@ fn mem_test() -> Int {
     if __read16(addr + 2) != 0xBEEF {
         return 0
     }
+    __write32(addr, 0)
     return 1
 }
 
@@ -328,74 +2187,365 @@ fn mem_copy_test() -> Int {
     return 1
 }
 
-fn alloc_test() -> Int {
-    kfree_all()
-    let a = kalloc(10)
-    let b = kalloc(16)
-    if a == 0 || b == 0 {
+fn gdt_test() -> Int {
+    var d: [u8; 6] = [0; 6]
+    __sgdt(Int(&d))
+    // SGDT stores a 2-byte limit followed by the 4-byte base.
+    let limit = Int(d[0]) | (Int(d[1]) << 8)
+    let base = Int(d[2]) | (Int(d[3]) << 8) | (Int(d[4]) << 16) | (Int(d[5]) << 24)
+    if base != gdt_base {
         return 0
     }
-    if a != HEAP_START {
+    if limit != GDT_ENTRIES * 8 - 1 {
         return 0
     }
-    if b - a != 16 {
+    // The CPU sets the accessed bit (bit 0) of a descriptor when it is loaded,
+    // so the access bytes are compared with that bit masked out.
+    if (__read8(gdt_base + SEL_KERNEL_CODE + 5) & 0xFE) != 0x9A {
         return 0
     }
-    if (a & 15) != 0 || (b & 15) != 0 {
+    if (__read8(gdt_base + SEL_KERNEL_DATA + 5) & 0xFE) != 0x92 {
         return 0
     }
-    __write32(a, 0xC0FFEE)
-    __write32(b, 0xBEEF)
-    if __read32(a) != 0xC0FFEE || __read32(b) != 0xBEEF {
+    if (__read8(gdt_base + SEL_USER_CODE + 5) & 0xFE) != 0xFA {
         return 0
     }
-    if kalloc(-1) != 0 || kalloc(0) != 0 {
+    if (__read8(gdt_base + SEL_USER_DATA + 5) & 0xFE) != 0xF2 {
         return 0
     }
-    if kalloc(1 << 30) != 0 {
-        return 0
-    }
-    if heap_used() != 32 {
-        return 0
-    }
-    kfree_all()
-    if heap_used() != 0 || kalloc(8) != HEAP_START {
-        return 0
-    }
-    kfree_all()
     return 1
 }
 
-fn check(name: String, ok: Int) -> Int {
+fn tss_test() -> Int {
+    // LTR marks the TSS descriptor busy (bit 1) and may set the accessed bit.
+    if (__read8(gdt_base + SEL_TSS + 5) & 0xFC) != 0x88 {
+        return 0
+    }
+    if __read16(gdt_base + SEL_TSS) != 103 {
+        return 0
+    }
+    if tss_base == 0 {
+        return 0
+    }
+    if __read32(tss_base + 4) == 0 {
+        return 0
+    }
+    if __read16(tss_base + 8) != SEL_KERNEL_DATA {
+        return 0
+    }
+    if __read16(tss_base + 102) != 104 {
+        return 0
+    }
+    return 1
+}
+
+fn idt_test() -> Int {
+    var d: [u8; 6] = [0; 6]
+    __sidt(Int(&d))
+    // SIDT stores a 2-byte limit followed by the 4-byte base.
+    let limit = Int(d[0]) | (Int(d[1]) << 8)
+    let base = Int(d[2]) | (Int(d[3]) << 8) | (Int(d[4]) << 16) | (Int(d[5]) << 24)
+    if base != idt_base {
+        return 0
+    }
+    if limit != 256 * 8 - 1 {
+        return 0
+    }
+    let off = idt_base + 0x20 * 8
+    if __read16(off + 2) != SEL_KERNEL_CODE {
+        return 0
+    }
+    if __read8(off + 5) != 0x8E {
+        return 0
+    }
+    if (__read16(off) | (__read16(off + 6) << 16)) != Int(&irq_timer) {
+        return 0
+    }
+    let pf = idt_base + 14 * 8
+    if (__read16(pf) | (__read16(pf + 6) << 16)) != Int(&isr_14) {
+        return 0
+    }
+    if __read8(pf + 5) != 0x8E {
+        return 0
+    }
+    let sc = idt_base + 0x80 * 8
+    if __read8(sc + 5) != 0xEE {
+        return 0
+    }
+    return 1
+}
+
+fn wait_ticks(n: Int) -> Int {
+    let start = ticks
+    var guard = 0
+    while ticks - start < n && guard < 5000000 {
+        __hlt()
+        guard += 1
+    }
+    if ticks - start >= n {
+        return 1
+    }
+    return 0
+}
+
+fn paging_test() -> Int {
+    if (__read32(page_dir_addr) & ~4095) != page_tables_addr {
+        return 0
+    }
+    // The MMU sets the accessed (bit 5) and dirty (bit 6) bits of page table
+    // entries it walks, so only the address and the low permission bits are
+    // compared here.
+    if (__read32(page_tables_addr) & 7) != 7 {
+        return 0
+    }
+    if (__read32(page_tables_addr + 15 * 4096 + 1023 * 4) & ~4095) != 0x03FFF000 {
+        return 0
+    }
+    if paging_translate(0x00100000) != 0x00100000 {
+        return 0
+    }
+    if paging_translate(0x00123456) != 0x00123456 {
+        return 0
+    }
+    if paging_translate(0x03FFFABC) != 0x03FFFABC {
+        return 0
+    }
+    if paging_translate(0x04000000) != -1 {
+        return 0
+    }
+    return 1
+}
+
+fn frame_test() -> Int {
+    let used0 = frame_used
+    let free0 = frame_free
+    let a = frame_alloc()
+    let b = frame_alloc()
+    if a != HEAP_START {
+        return 0
+    }
+    if b != HEAP_START + FRAME_SIZE {
+        return 0
+    }
+    if (a & 4095) != 0 || (b & 4095) != 0 {
+        return 0
+    }
+    __write32(a, 0xDEADBEEF)
+    if __read32(a) != 0xDEADBEEF {
+        return 0
+    }
+    if frame_used != used0 + 2 {
+        return 0
+    }
+    if frame_free != free0 - 2 {
+        return 0
+    }
+    if frame_release(a) != 1 {
+        return 0
+    }
+    if frame_release(a) != 0 {
+        return 0 // double free is rejected
+    }
+    if frame_release(a + 1) != 0 {
+        return 0 // unaligned address is rejected
+    }
+    if frame_release(0x100000) != 0 {
+        return 0 // reserved memory below 2 MiB is rejected
+    }
+    if frame_release(b) != 1 {
+        return 0
+    }
+    if frame_used != used0 || frame_free != free0 {
+        return 0
+    }
+    let c = frame_alloc()
+    if c != a {
+        return 0 // the lowest free frame is reused first
+    }
+    if __read32(c) != 0 {
+        return 0 // frames are zeroed when handed out
+    }
+    if frame_release(c) != 1 {
+        return 0
+    }
+    if frame_used != used0 {
+        return 0
+    }
+    return 1
+}
+
+fn kalloc_test() -> Int {
+    let used0 = frame_used
+    let allocs0 = kalloc_count
+    if kalloc(0) != 0 {
+        return 0
+    }
+    if kalloc(-5) != 0 {
+        return 0
+    }
+    if kalloc(2 * 1024 * 1024) != 0 {
+        return 0
+    }
+    let p = kalloc(5000)
+    if p != HEAP_START {
+        return 0
+    }
+    if frame_used != used0 + 2 {
+        return 0
+    }
+    if kalloc_count != allocs0 + 1 {
+        return 0
+    }
+    __write32(p, 0x11111111)
+    __write32(p + 4096, 0x22222222)
+    __write32(p + 4999, 0x33333333)
+    if __read32(p) != 0x11111111 {
+        return 0
+    }
+    if __read32(p + 4096) != 0x22222222 {
+        return 0
+    }
+    if kfree(p, 5000) != 1 {
+        return 0
+    }
+    if kfree(p, 5000) != 0 {
+        return 0
+    }
+    if frame_used != used0 || kalloc_count != allocs0 {
+        return 0
+    }
+    let s = mem_stats()
+    if s.used != used0 || s.allocs != allocs0 || s.total != frame_total {
+        return 0
+    }
+    return 1
+}
+
+fn keyboard_test() -> Int {
+    if kbd_lookup(0x1E, 0) != 97 {
+        return 0
+    }
+    if kbd_lookup(0x1E, 1) != 65 {
+        return 0
+    }
+    if kbd_lookup(0x10, 0) != 113 {
+        return 0
+    }
+    if kbd_lookup(0x10, 1) != 81 {
+        return 0
+    }
+    if kbd_lookup(0x39, 0) != 32 {
+        return 0
+    }
+    if kbd_lookup(0x02, 0) != 49 {
+        return 0
+    }
+    if kbd_lookup(0x02, 1) != 33 {
+        return 0
+    }
+    if kbd_lookup(0x0B, 0) != 48 {
+        return 0
+    }
+    if kbd_lookup(0x35, 1) != 63 {
+        return 0
+    }
+    if kbd_lookup(0x1C, 0) != 0 {
+        return 0
+    }
+    if kbd_lookup(0xE0, 0) != 0 {
+        return 0
+    }
+    return 1
+}
+
+fn fs_test() -> Int {
+    // ".stest" and "hi!" as byte arrays so the test needs no line buffer.
+    var nm: [u8; 8] = [46, 115, 116, 101, 115, 116, 0, 0]
+    var tx: [u8; 8] = [104, 105, 33, 0, 0, 0, 0, 0]
+    let np = Int(&nm)
+    let tp = Int(&tx)
+    var old = fs_find(np)
+    if old >= 0 {
+        fs_remove(old)
+    }
+    if fs_create(np) < 0 {
+        return 0
+    }
+    if fs_find(np) < 0 {
+        return 0
+    }
+    if fs_create(np) != -2 {
+        return 0
+    }
+    let idx = fs_find(np)
+    if fs_write(idx, tp) != 3 {
+        return 0
+    }
+    if fs_size(idx) != 3 {
+        return 0
+    }
+    let d = fs_data_addr(idx)
+    if __read8(d) != 104 || __read8(d + 1) != 105 || __read8(d + 2) != 33 {
+        return 0
+    }
+    if __read8(d + 3) != 0 {
+        return 0
+    }
+    if fs_remove(idx) != 1 {
+        return 0
+    }
+    if fs_find(np) != -1 {
+        return 0
+    }
+    return 1
+}
+
+fn check(name: String, ok: Bool) -> Int {
     kputs("  [")
-    if ok == 1 {
+    if ok {
         kputs("ok")
     } else {
         kputs("FAIL")
     }
     kputs("] ")
     kprintln(name)
-    if ok == 1 {
+    if ok {
         return 1
     }
     return 0
 }
 
 fn selftest() -> Int {
+    __sti()
     var passed = 0
-    passed += check("arithmetic: 6 * 7 == 42", 6 * 7 == 42)
-    passed += check("division: -7 / 2 == -3 and -7 % 2 == -1", (-7 / 2 == -3) && (-7 % 2 == -1))
-    passed += check("division by zero yields 0", (5 / 0 == 0) && (5 % 0 == 0))
-    passed += check("bitwise: (0xF0 | 0x0F) == 0xFF", (0xF0 | 0x0F) == 0xFF)
-    passed += check("shift: 1 << 10 == 1024", (1 << 10) == 1024)
+    passed += check("arithmetic: 6 * 7 == 42, 100 - 58 == 42", (6 * 7 == 42) && (100 - 58 == 42))
+    passed += check("division: -7 / 2 == -3, -7 % 2 == -1, 5 / 0 == 0", (-7 / 2 == -3) && (-7 % 2 == -1) && (5 / 0 == 0))
+    passed += check("bitwise: or, and, shifts and not", ((0xF0 | 0x0F) == 0xFF) && ((0xFF & 0x0F) == 0x0F) && ((1 << 10) == 1024) && ((256 >> 4) == 16) && ((~0 & 0xFF) == 0xFF))
+    passed += check("floats: arithmetic, comparison and casts", float_test() == 1)
+    passed += check("casts: integer widths truncate and extend", cast_test() == 1)
+    passed += check("strings: length, equality and indexing", string_test() == 1)
+    passed += check("arrays: literals, indexing, .len() and pointers", array_test() == 1)
+    passed += check("structs: by value, by pointer and nested", struct_test() == 1)
+    passed += check("enums and match: payloads, tags and wildcards", enum_test() == 1)
+    passed += check("control flow: for ranges, break, continue, loop, && and ||", control_test() == 1)
+    passed += check("recursion: fib(15) == 610", fib(15) == 610)
+    passed += check("globals: const, static and var live in the image", global_test() == 1)
     passed += check("memory: 8, 16 and 32-bit reads and writes", mem_test() == 1)
     passed += check("memory: memcpy, memset and memcmp", mem_copy_test() == 1)
-    passed += check("strings: __strlen(\"cantle\") == 6", __strlen("cantle") == 6)
-    passed += check("recursion: fib(15) == 610", fib(15) == 610)
-    passed += check("allocator: kalloc returns aligned, non-overlapping blocks", alloc_test() == 1)
+    passed += check("gdt: loaded, 6 entries, kernel and user descriptors", gdt_test() == 1)
+    passed += check("tss: present in the GDT, esp0 and ss0 set", tss_test() == 1)
+    passed += check("idt: loaded, 256 gates, IRQ0 gate points at irq_timer", idt_test() == 1)
+    passed += check("pic: remapped to 0x20/0x28, mask 0xFC", (__inb(PIC1_DATA) == 0xFC) && (__inb(PIC2_DATA) == 0xFF))
+    passed += check("pit: 100 Hz timer interrupts advance the tick counter", wait_ticks(3) == 1)
+    passed += check("paging: CR0.PG set and CR3 points at the page directory", (paging_is_on() == 1) && (__read_cr3() == page_dir_addr))
+    passed += check("paging: identity map covers 0..64 MiB with 4 KiB pages", paging_test() == 1)
+    passed += check("allocator: frames allocate, zero, free and are reused", frame_test() == 1)
+    passed += check("allocator: kalloc returns contiguous zeroed pages", kalloc_test() == 1)
+    passed += check("keyboard: scancode set 1 translation with shift", keyboard_test() == 1)
+    passed += check("filesystem: create, write, read and remove", fs_test() == 1)
     kputs("  ")
     kput_int(passed)
-    kprintln(" of 10 self tests passed")
+    kprintln(" of 25 self tests passed")
     return passed
 }
 
@@ -403,35 +2553,150 @@ fn selftest() -> Int {
 // shell commands
 // ---------------------------------------------------------------------------
 
+fn kput_cstr(addr: Int) {
+    var i = 0
+    while __read8(addr + i) != 0 {
+        kputc(__read8(addr + i))
+        i += 1
+    }
+}
+
 fn cmd_help() {
     kprintln("commands:")
-    kprintln("  help       show this list")
-    kprintln("  info       boot information and memory size")
-    kprintln("  selftest   run the kernel self tests")
-    kprintln("  fib        first 12 Fibonacci numbers")
-    kprintln("  primes     prime numbers below 100")
-    kprintln("  echo TEXT  print TEXT back")
-    kprintln("  clear      clear the screen")
-    kprintln("  shutdown   power the machine off")
+    kprintln("  help              show this list")
+    kprintln("  info              CPU, memory, interrupts, paging and timer summary")
+    kprintln("  uptime            time since boot (seconds and ticks)")
+    kprintln("  ticks             timer interrupt ticks (PIT channel 0, 100 Hz)")
+    kprintln("  echo TEXT         print TEXT back")
+    kprintln("  fib               first 12 Fibonacci numbers")
+    kprintln("  primes            prime numbers below 100")
+    kprintln("  mem               physical frame allocator statistics")
+    kprintln("  peek ADDR         read a 32-bit word from a hex address")
+    kprintln("  poke ADDR VAL     write a 32-bit word to a hex address")
+    kprintln("  fs ...            in-RAM filesystem: ls, create, write, cat, rm")
+    kprintln("  selftest          run the kernel self tests")
+    kprintln("  fault             raise a CPU exception to show the panic screen")
+    kprintln("  usermode          drop to ring 3, print through int 0x80, return")
+    kprintln("  reboot            reset the machine")
+    kprintln("  shutdown          power the machine off")
+    kprintln("  clear             clear the screen")
 }
 
 fn cmd_info() {
-    kprintln("CantleOS 0.1 - native Cantle kernel (target i686-unknown-none)")
-    kputs("boot loader: ")
+    kprintln("CantleOS 0.2 - native Cantle kernel (target i686-unknown-none)")
+    kputs("boot: ")
     if boot_ok == 1 {
-        kprintln("Multiboot 1 (magic 0x2BADB002 verified)")
+        kprintln("Multiboot 1 verified (magic 0x2BADB002)")
     } else {
-        kprintln("none detected")
+        kprintln("no Multiboot information (not loaded by a Multiboot boot loader)")
     }
-    kputs("usable RAM above 1 MiB: ")
+    kputs("memory: usable RAM above 1 MiB: ")
+    kput_int(ram_kb)
+    kputs(" KiB (")
     kput_int(ram_kb / 1024)
-    kprintln(" MiB")
-    kputs("screen: 80x25 VGA text buffer at 0xB8000, serial: COM1 at 0x3F8")
+    kputs(" MiB), below 1 MiB: ")
+    kput_int(mem_lower_kb)
+    kprintln(" KiB")
+    if mmap_entries > 0 {
+        kputs("memory map: ")
+        kput_int(mmap_entries)
+        kputs(" Multiboot entries, ")
+        kput_int(mmap_usable_kb)
+        kprintln(" KiB usable")
+    } else {
+        kprintln("memory map: not provided by the boot loader")
+    }
+    kputs("cpu: vendor ")
+    kput_cstr(Int(&cpu_vendor))
+    kputs(", brand ")
+    cpu_print_brand()
     knewline()
-    kprintln("memory layout: kernel at 1 MiB, stack 32 KiB in .bss, line buffer at 1280 (0x500)")
-    kputs("kernel heap: bump allocator at 2 MiB, ")
-    kput_int((heap_limit - HEAP_START) / 1024)
-    kprintln(" KiB, never freed (kfree_all resets it)")
+    kputs("cpu: family ")
+    kput_int(cpu_family)
+    kputs(" model ")
+    kput_int(cpu_model)
+    kputs(" stepping ")
+    kput_int(cpu_stepping)
+    kputs(", features: ")
+    cpu_print_features()
+    knewline()
+    kputs("gdt: base ")
+    kput_hex(gdt_base)
+    kputs(", limit ")
+    kput_int(GDT_ENTRIES * 8 - 1)
+    kprintln(" (null, kernel code/data, user code/data, TSS)")
+    kputs("idt: base ")
+    kput_hex(idt_base)
+    kprintln(", limit 2047, 256 gates; PIC remapped to 0x20/0x28")
+    kputs("timer: PIT channel 0 at ")
+    kput_int(TIMER_HZ)
+    kputs(" Hz, ticks ")
+    kput_int(ticks)
+    kputs(", uptime ")
+    kput_int(ticks / 100)
+    kputc(46)
+    let frac = ticks % 100
+    if frac < 10 {
+        kputc(48)
+    }
+    kput_int(frac)
+    kprintln(" s")
+    kputs("keyboard: PS/2 scancode set 1, ")
+    kput_int(kbd_keys)
+    kputs(" scancodes seen, ")
+    kput_int((kbd_head - kbd_tail + 128) % 128)
+    kprintln(" characters buffered")
+    kputs("paging: ")
+    if paging_active == 1 {
+        kputs("enabled (CR0.PG=1), CR3 ")
+        kput_hex(__read_cr3())
+        kputs(", identity map of 0x00000000-")
+        kput_hex(PAGE_MAP_END)
+        kprintln(" (64 MiB, 16 page tables, 4 KiB pages)")
+    } else {
+        kprintln("disabled")
+    }
+    kputs("frames: ")
+    kput_int(frame_total)
+    kputs(" total, ")
+    kput_int(frame_used)
+    kputs(" used, ")
+    kput_int(frame_free)
+    kputs(" free (4 KiB each, bitmap 16384 bytes, range 0x00200000-")
+    kput_hex(frame_limit)
+    kprintln(")")
+    kputs("heap: kalloc on top of the frame allocator, ")
+    kput_int(kalloc_count)
+    kprintln(" blocks allocated")
+    kputs("fs: ")
+    kput_int(fs_count())
+    kprintln(" of 16 files used (1024 bytes per file)")
+    kputs("syscalls: ")
+    kput_int(syscall_count)
+    kputs(" int 0x80 calls, usermode entries: ")
+    kput_int(user_ran)
+    knewline()
+}
+
+fn cmd_uptime() {
+    let t = ticks
+    kputs("uptime: ")
+    kput_int(t / 100)
+    kputc(46)
+    let frac = t % 100
+    if frac < 10 {
+        kputc(48)
+    }
+    kput_int(frac)
+    kputs(" s (")
+    kput_int(t)
+    kprintln(" ticks at 100 Hz)")
+}
+
+fn cmd_ticks() {
+    kputs("ticks: ")
+    kput_int(ticks)
+    kprintln(" (PIT channel 0, 100 Hz, 10 ms per tick)")
 }
 
 fn cmd_fib() {
@@ -477,6 +2742,96 @@ fn cmd_primes() {
     knewline()
 }
 
+fn cmd_mem() {
+    let s = mem_stats()
+    kprintln("mem: physical frame allocator (bitmap, 4 KiB frames)")
+    kputs("  frames: total ")
+    kput_int(s.total)
+    kputs(", used ")
+    kput_int(s.used)
+    kputs(", free ")
+    kput_int(s.free)
+    knewline()
+    kputs("  range: 0x00200000-")
+    kput_hex(s.limit)
+    kputs(" (")
+    kput_int((s.limit - HEAP_START) / 1024)
+    kprintln(" KiB, 1 bit per frame in a 16384-byte bitmap)")
+    kputs("  kalloc: ")
+    kput_int(s.allocs)
+    kprintln(" live blocks (contiguous zeroed frames)")
+    let p = kalloc(3000)
+    let q = kalloc(9000)
+    kputs("  demo: kalloc(3000) -> ")
+    kput_hex(p)
+    kputs(", kalloc(9000) -> ")
+    kput_hex(q)
+    knewline()
+    kfree(p, 3000)
+    kfree(q, 9000)
+    kputs("  demo: freed, used frames back to ")
+    kput_int(frame_used)
+    knewline()
+}
+
+fn cmd_peek() {
+    let a = parse_hex(word(1))
+    if hex_err != 0 {
+        kprintln("peek: usage: peek ADDR (hex), for example: peek 0xB8000")
+        return
+    }
+    kputs("peek ")
+    kput_hex(a)
+    kputs(" = ")
+    kput_hex(__read32(a))
+    kputs(" (low byte ")
+    kput_hex(__read8(a))
+    kprintln(")")
+}
+
+fn cmd_poke() {
+    let a = parse_hex(word(1))
+    if hex_err != 0 {
+        kprintln("poke: usage: poke ADDR VALUE (hex), for example: poke 0x700 0xCAFEBABE")
+        return
+    }
+    let v = parse_hex(word(2))
+    if hex_err != 0 {
+        kprintln("poke: usage: poke ADDR VALUE (hex), for example: poke 0x700 0xCAFEBABE")
+        return
+    }
+    __write32(a, v)
+    kputs("poke ")
+    kput_hex(a)
+    kputs(" <- ")
+    kput_hex(v)
+    knewline()
+}
+
+fn cmd_echo() {
+    let text = rest_after(1)
+    if text != 0 {
+        kput_cstr(text)
+    }
+    knewline()
+}
+
+fn cmd_fault() {
+    kprintln("fault: executing ud2 to raise an invalid opcode exception...")
+    __ud2()
+    kprintln("fault: the exception returned (this should not happen)")
+}
+
+fn cmd_reboot() {
+    kprintln("rebooting...")
+    __outb(RESET_CONTROL_PORT, 0x06) // QEMU / PIIX4 reset control register
+    __outb(KBD_STATUS, 0xFE) // 8042 pulse reset line
+    __outw(QEMU_SHUTDOWN_PORT, QEMU_SHUTDOWN_VALUE)
+    while 1 == 1 {
+        __halt()
+    }
+}
+
 fn shutdown() {
     kprintln("shutting down...")
     __outw(QEMU_SHUTDOWN_PORT, QEMU_SHUTDOWN_VALUE) // QEMU PIIX4 ACPI power off
@@ -491,62 +2846,106 @@ fn run_command(len: Int) {
     if len == 0 {
         return
     }
-    if streq(SCRATCH, "help") == 1 {
+    let w0 = word(0)
+    if word_is(w0, "help") == 1 {
         cmd_help()
         return
     }
-    if streq(SCRATCH, "info") == 1 {
+    if word_is(w0, "info") == 1 {
         cmd_info()
         return
     }
-    if streq(SCRATCH, "selftest") == 1 {
-        selftest()
+    if word_is(w0, "uptime") == 1 {
+        cmd_uptime()
         return
     }
-    if streq(SCRATCH, "fib") == 1 {
+    if word_is(w0, "ticks") == 1 {
+        cmd_ticks()
+        return
+    }
+    if word_is(w0, "fib") == 1 {
         cmd_fib()
         return
     }
-    if streq(SCRATCH, "primes") == 1 {
+    if word_is(w0, "primes") == 1 {
         cmd_primes()
         return
     }
-    if streq(SCRATCH, "clear") == 1 {
+    if word_is(w0, "mem") == 1 {
+        cmd_mem()
+        return
+    }
+    if word_is(w0, "peek") == 1 {
+        cmd_peek()
+        return
+    }
+    if word_is(w0, "poke") == 1 {
+        cmd_poke()
+        return
+    }
+    if word_is(w0, "fs") == 1 {
+        cmd_fs()
+        return
+    }
+    if word_is(w0, "selftest") == 1 {
+        selftest()
+        return
+    }
+    if word_is(w0, "fault") == 1 {
+        cmd_fault()
+        return
+    }
+    if word_is(w0, "usermode") == 1 {
+        cmd_usermode()
+        return
+    }
+    if word_is(w0, "reboot") == 1 {
+        cmd_reboot()
+        return
+    }
+    if word_is(w0, "shutdown") == 1 || word_is(w0, "exit") == 1 || word_is(w0, "q") == 1 {
+        shutdown()
+        return
+    }
+    if word_is(w0, "clear") == 1 {
         vga_clear()
         return
     }
-    if streq(SCRATCH, "shutdown") == 1 {
-        shutdown()
-    }
-    if streq(SCRATCH, "exit") == 1 {
-        shutdown()
-    }
-    if streq(SCRATCH, "q") == 1 {
-        shutdown()
-    }
-    if starts_with(SCRATCH, "echo ") == 1 {
-        var i = 5
-        while __read8(SCRATCH + i) != 0 {
-            kputc(__read8(SCRATCH + i))
-            i += 1
-        }
-        knewline()
+    if word_is(w0, "echo") == 1 {
+        cmd_echo()
         return
     }
     kputs("unknown command: ")
-    kprintln(SCRATCH)
+    kput_cstr(SCRATCH)
+    kprintln("")
     kprintln("type `help` for the list of commands")
 }
 
 // ---------------------------------------------------------------------------
-// shell: reads a line from the serial port and runs it
+// shell: reads a line from the PS/2 keyboard ring buffer or the serial port
+// and runs it. When neither has a character waiting the CPU executes
+// `sti; hlt`, which sleeps until the next interrupt (the 100 Hz timer wakes it
+// at least every 10 ms, the keyboard IRQ immediately).
 // ---------------------------------------------------------------------------
+
+fn input_getc() -> Int {
+    let k = kbd_pop()
+    if k >= 0 {
+        return k
+    }
+    return serial_try_getc()
+}
 
 fn shell() {
     kputs("cantle> ")
     var len = 0
     while 1 == 1 {
-        let c = serial_getc()
+        let c = input_getc()
+        if c < 0 {
+            __sti()
+            __hlt()
+            continue
+        }
         if c == 13 || c == 10 {
             knewline()
             run_command(len)
@@ -556,14 +2955,15 @@ fn shell() {
         } else if c == 8 || c == 127 {
             if len > 0 {
                 len -= 1
-                line_pop(len)
+                __write8(SCRATCH + len, 0)
                 kputc(8)
                 kputc(32)
                 kputc(8)
             }
         } else if c >= 32 && c < 127 {
             if len < LINE_MAX - 1 {
-                line_append(c, len)
+                __write8(SCRATCH + len, c)
+                __write8(SCRATCH + len + 1, 0)
                 len += 1
                 kputc(c)
             }
@@ -583,19 +2983,14 @@ fn main(magic: Int, info: Int) -> Int {
     serial_init()
     vga_clear()
     kprintln("")
-    kprintln("  ===================================================")
-    kprintln("   CantleOS 0.1 - a small operating system kernel")
+    kprintln("  ============================================================")
+    kprintln("   CantleOS 0.2 - a small operating system kernel")
     kprintln("   written in Cantle and compiled to native x86 code")
-    kprintln("  ===================================================")
+    kprintln("  ============================================================")
     kprintln("")
     if magic == MULTIBOOT_MAGIC {
         boot_ok = 1
-        ram_kb = __read32(info + 8)
-        // Usable RAM runs from 1 MiB to 1 MiB + ram_kb KiB; the heap may use
-        // everything from 2 MiB up to that end.
-        if ram_kb > 1024 {
-            heap_limit = HEAP_START + (ram_kb - 1024) * 1024
-        }
+        multiboot_parse(info)
     }
     kputs("boot: ")
     if boot_ok == 1 {
@@ -605,6 +3000,64 @@ fn main(magic: Int, info: Int) -> Int {
     } else {
         kprintln("no Multiboot information (not loaded by a Multiboot boot loader)")
     }
+    cpu_detect()
+    kputs("cpu: vendor ")
+    kput_cstr(Int(&cpu_vendor))
+    kputs(", brand ")
+    cpu_print_brand()
+    knewline()
+    kputs("cpu: family ")
+    kput_int(cpu_family)
+    kputs(" model ")
+    kput_int(cpu_model)
+    kputs(" stepping ")
+    kput_int(cpu_stepping)
+    kputs(", features: ")
+    cpu_print_features()
+    knewline()
+    sse_init()
+    kprintln("sse: enabled (CR0.EM cleared, CR4.OSFXSR and CR4.OSXMMEXCPT set)")
+    gdt_init()
+    kputs("gdt: base ")
+    kput_hex(gdt_base)
+    kputs(", limit ")
+    kput_int(GDT_ENTRIES * 8 - 1)
+    kprintln(" loaded (null, kernel code/data, user code/data, TSS)")
+    idt_init()
+    kputs("idt: base ")
+    kput_hex(idt_base)
+    kprintln(" loaded (256 gates: 32 exceptions, 16 IRQs, int 0x80)")
+    pic_init()
+    kputs("pic: remapped to 0x20/0x28, mask ")
+    kput_hex(pic_mask)
+    knewline()
+    pit_init()
+    kputs("pit: channel 0 at ")
+    kput_int(TIMER_HZ)
+    kputs(" Hz (divisor ")
+    kput_int(PIT_FREQ / TIMER_HZ)
+    kprintln(")")
+    kbd_init()
+    kprintln("keyboard: PS/2 controller enabled, scancode set 1, shift/enter/backspace mapped")
+    paging_init()
+    paging_enable()
+    kputs("paging: enabled (CR0.PG=1, CR3 ")
+    kput_hex(__read_cr3())
+    kputs("), identity map of 0x00000000-")
+    kput_hex(PAGE_MAP_END)
+    kprintln(" (64 MiB, 4 KiB pages)")
+    frame_init()
+    kputs("frames: ")
+    kput_int(frame_total)
+    kputs(" frames of 4 KiB managed (")
+    kput_int(frame_total * 4)
+    kputs(" KiB from 0x00200000 to ")
+    kput_hex(frame_limit)
+    kprintln(")")
+    fs_init()
+    kprintln("fs: 16 slots x 1024 bytes in RAM")
+    __sti()
+    kprintln("interrupts: enabled")
     kprintln("")
     kprintln("self tests:")
     selftest()
@@ -613,3 +3066,4 @@ fn main(magic: Int, info: Int) -> Int {
     shell()
     return 0
 }
+

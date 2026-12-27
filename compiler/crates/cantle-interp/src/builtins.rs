@@ -123,6 +123,10 @@ pub fn builtin_fn_names() -> Vec<&'static str> {
     names.extend_from_slice(crate::sys::ENV_FNS);
     names.extend_from_slice(crate::sys::PROCESS_FNS);
     names.extend_from_slice(crate::cell::FNS);
+    names.extend_from_slice(crate::ui::FNS);
+    names.extend_from_slice(crate::web::FNS);
+    names.extend_from_slice(crate::tensor::FNS);
+    names.extend_from_slice(crate::tensor::GRAD_FNS);
     names
 }
 
@@ -155,6 +159,10 @@ pub fn prelude_builtin(name: &str) -> Option<&'static str> {
 
 /// Standard library constants such as `std.math.PI`.
 pub fn builtin_const(full: &str) -> Option<Value> {
+    // `std.ui` is a namespace of functions (`use std.ui` → `ui.app(...)`).
+    if full == "std.ui" {
+        return Some(crate::ui::namespace());
+    }
     match full {
         "std.math.PI" => Some(Value::Float(std::f64::consts::PI)),
         "std.math.TAU" => Some(Value::Float(std::f64::consts::TAU)),
@@ -338,6 +346,9 @@ impl Interpreter {
         if name.starts_with("std.http.") {
             return crate::http::call(self, name, &args, span);
         }
+        if name.starts_with("std.ui.") {
+            return crate::ui::call(self, name, &args, span);
+        }
         if name.starts_with("std.sys.") {
             return crate::sys::call(name, &args, span);
         }
@@ -358,6 +369,12 @@ impl Interpreter {
         }
         if name.starts_with("std.cell.") {
             return crate::cell::call(name, &args, span);
+        }
+        if name.starts_with("std.dom.") || name.starts_with("std.web.") {
+            return crate::web::call(name, &args, span);
+        }
+        if name.starts_with("std.tensor.") || name.starts_with("std.grad.") {
+            return crate::tensor::call(self, name, &args, span);
         }
         match name {
             "std.io.print" | "std.io.println" | "std.io.eprintln" => {

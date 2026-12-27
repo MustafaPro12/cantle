@@ -1,0 +1,7 @@
+[package]
+name = "hello"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Hello world for the browser: one self-contained HTML page built by `cantle build --target web`"
+license = "MIT"
+authors = ["Cantle contributors"]

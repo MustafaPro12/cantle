@@ -1,0 +1,98 @@
+// Behaviour tests for the game launcher menu.
+use game.*
+use menu.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+test "the menu lists six games with controls and demos" {
+    let entries = menu_entries()
+    assert_eq(entries.len(), 6)
+    assert_eq(entries[0].name, "SNAKE")
+    var i = 0
+    while i < entries.len() {
+        assert(entries[i].desc.char_count() > 0, "every game needs a description")
+        assert(entries[i].keys.char_count() > 0, "every game needs a controls hint")
+        assert(entries[i].demo.char_count() > 0, "every game needs a demo script")
+        i = i + 1
+    }
+}
+
+test "menu_new starts on the first entry with no choice" {
+    let m = menu_new()
+    assert_eq(m.selected, 0)
+    assert_eq(m.choice, -1)
+    assert_eq(m.frame, 0)
+}
+
+test "down and up move the selection and wrap around" {
+    var m = menu_new()
+    assert_eq(menu_step(m, tap("down"), 16), true)
+    assert_eq(m.selected, 1)
+    assert_eq(menu_step(m, tap("up"), 16), true)
+    assert_eq(m.selected, 0)
+    assert_eq(menu_step(m, tap("up"), 16), true)
+    assert_eq(m.selected, 5)
+    assert_eq(menu_step(m, tap("s"), 16), true)
+    assert_eq(m.selected, 0)
+}
+
+test "enter picks the highlighted game" {
+    var m = menu_new()
+    menu_step(m, tap("down"), 16)
+    menu_step(m, tap("down"), 16)
+    assert_eq(menu_step(m, tap("enter"), 16), false)
+    assert_eq(m.choice, 2)
+    assert_eq(menu_entries()[2].name, "PONG")
+}
+
+test "space also picks the highlighted game" {
+    var m = menu_new()
+    menu_step(m, tap("down"), 16)
+    assert_eq(menu_step(m, tap("space"), 16), false)
+    assert_eq(m.choice, 1)
+}
+
+test "number keys jump straight to a game" {
+    let keys = ["1", "2", "3", "4", "5", "6"]
+    var i = 0
+    while i < 6 {
+        var m = menu_new()
+        assert_eq(menu_step(m, tap(keys[i]), 16), false)
+        assert_eq(m.choice, i)
+        assert_eq(m.selected, i)
+        i = i + 1
+    }
+}
+
+test "q and escape quit with choice six" {
+    var m = menu_new()
+    assert_eq(menu_step(m, tap("q"), 16), false)
+    assert_eq(m.choice, 6)
+    m = menu_new()
+    assert_eq(menu_step(m, tap("esc"), 16), false)
+    assert_eq(m.choice, 6)
+}
+
+test "the menu draws its title and all game names" {
+    let m = menu_new()
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    menu_paint_static(c)
+    c.freeze()
+    menu_draw(m, c)
+    assert(c.dirty_count() > 0, "cell canvas should paint the highlighted row")
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    menu_paint_static(w)
+    w.freeze()
+    menu_draw(m, w)
+    let out = w.encode()
+    assert(out.contains("C A N T L E   G A M E   P A K"), "the web canvas should carry the title")
+    assert(out.contains("SNAKE"), "the first game should be listed")
+    assert(out.contains("STAR PATROL"), "the last game should be listed")
+}

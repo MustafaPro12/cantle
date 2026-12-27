@@ -1,0 +1,192 @@
+// Behaviour tests for the platformer example game.
+use game.*
+use platformer.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+fn idle() -> Input {
+    var i = Input::new()
+    i.update(0)
+    return i
+}
+
+fn settle(inout s: PlatState) {
+    var n = 0
+    while n < 90 {
+        plat_step(s, idle(), 16)
+        n = n + 1
+    }
+}
+
+fn find_cell(s: PlatState, tag: String) -> IVec2 {
+    var y = 0
+    while y < s.map.rows {
+        var x = 0
+        while x < s.map.cols {
+            if s.map.tag_at(x, y).contains(tag) {
+                return IVec2::new(x, y)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return IVec2::new(-1, -1)
+}
+
+test "platformer starts on the ground with a level loaded" {
+    var s = plat_new(1)
+    assert_eq(s.level, 0)
+    assert_eq(s.lives, 3)
+    assert_eq(s.won, false)
+    assert_eq(s.over, false)
+    assert(s.map.cols == 80, "the map should be 80 columns wide")
+    assert(s.total_coins > 0, "the level should contain coins")
+    assert(s.enemies.len() > 0, "the level should contain enemies")
+    settle(s)
+    assert_eq(s.on_floor, true)
+}
+
+test "right moves the player right and left moves it back" {
+    var s = plat_new(1)
+    settle(s)
+    let x0 = s.body.x
+    var n = 0
+    while n < 20 {
+        plat_step(s, tap("right"), 16)
+        n = n + 1
+    }
+    assert(s.body.x > x0 + 0.5, "the player should move right")
+    assert_eq(s.facing, 1)
+    let x1 = s.body.x
+    n = 0
+    while n < 20 {
+        plat_step(s, tap("left"), 16)
+        n = n + 1
+    }
+    assert(s.body.x < x1 - 0.5, "the player should move left")
+    assert_eq(s.facing, -1)
+}
+
+test "jumping leaves the floor and lands again" {
+    var s = plat_new(1)
+    settle(s)
+    let y0 = s.body.y
+    plat_step(s, tap("space"), 16)
+    assert(s.body.vy < 0.0, "jumping should give upward speed")
+    var n = 0
+    var top = y0
+    while n < 10 {
+        plat_step(s, tap("space"), 16)
+        if s.body.y < top { top = s.body.y }
+        n = n + 1
+    }
+    assert(top < y0 - 1.0, "the jump should lift the player more than one cell")
+    n = 0
+    while n < 120 {
+        plat_step(s, idle(), 16)
+        n = n + 1
+    }
+    assert_eq(s.on_floor, true)
+}
+
+test "falling out of the level costs a life and respawns" {
+    var s = plat_new(1)
+    settle(s)
+    s.body.x = 20.0
+    s.body.y = 40.0
+    s.body.vy = 0.0
+    plat_step(s, idle(), 16)
+    assert_eq(s.lives, 2)
+    assert_eq(s.body.y, s.spawn_y)
+    assert_eq(s.body.x, s.spawn_x)
+    assert_eq(s.over, false)
+}
+
+test "losing the last life ends the game and R restarts" {
+    var s = plat_new(1)
+    s.lives = 1
+    s.body.y = 40.0
+    plat_step(s, idle(), 16)
+    assert_eq(s.over, true)
+    plat_step(s, tap("r"), 16)
+    assert_eq(s.over, false)
+    assert_eq(s.lives, 3)
+    assert_eq(s.level, 0)
+}
+
+test "touching a coin collects it and scores" {
+    var s = plat_new(1)
+    settle(s)
+    let cell = find_cell(s, "coin")
+    assert(cell.x >= 0, "the level should contain a coin cell")
+    s.body.x = cell.x.to_float() + 0.1
+    s.body.y = cell.y.to_float() + 0.1
+    s.body.vx = 0.0
+    s.body.vy = 0.0
+    plat_step(s, idle(), 1)
+    assert_eq(s.coins, 1)
+    assert_eq(s.score, 10)
+    assert(s.erase.len() > 0, "the collected coin should be queued for erasing")
+}
+
+test "reaching the star clears the level and then wins the game" {
+    var s = plat_new(1)
+    settle(s)
+    let goal = find_cell(s, "goal")
+    assert(goal.x >= 0, "the level should contain a goal cell")
+    s.body.x = goal.x.to_float() + 0.1
+    s.body.y = goal.y.to_float() + 0.1
+    s.body.vx = 0.0
+    s.body.vy = 0.0
+    plat_step(s, idle(), 1)
+    assert_eq(s.level, 1)
+    assert_eq(s.won, false)
+    settle(s)
+    let goal2 = find_cell(s, "goal")
+    s.body.x = goal2.x.to_float() + 0.1
+    s.body.y = goal2.y.to_float() + 0.1
+    s.body.vx = 0.0
+    s.body.vy = 0.0
+    plat_step(s, idle(), 1)
+    assert_eq(s.won, true)
+    plat_step(s, tap("enter"), 1)
+    assert_eq(s.won, false)
+    assert_eq(s.level, 0)
+}
+
+test "pause freezes the player and quit returns false" {
+    var s = plat_new(1)
+    settle(s)
+    plat_step(s, tap("p"), 16)
+    assert_eq(s.paused, true)
+    let x = s.body.x
+    var n = 0
+    while n < 20 {
+        plat_step(s, tap("right"), 16)
+        n = n + 1
+    }
+    assert_eq(s.body.x, x)
+    assert_eq(plat_step(s, tap("q"), 16), false)
+}
+
+test "platformer draws to cell and web canvases" {
+    var s = plat_new(1)
+    settle(s)
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    plat_backdrop(s, c)
+    c.freeze()
+    plat_draw(s, c)
+    assert(c.dirty_count() > 0, "cell canvas should paint the player and HUD")
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    plat_backdrop(s, w)
+    w.freeze()
+    plat_draw(s, w)
+    assert(w.encode().contains("T "), "web canvas should record text commands")
+}

@@ -1,0 +1,198 @@
+// Tests for the `std.ui` module, written in Cantle and run with:
+//   cantle test examples/ui/tests.cnt
+//
+// They need no window and no renderer: `ui.click`, `ui.select`, `ui.set_text`
+// and `ui.submit` simulate the user, and `ui.outline` shows what the tree
+// contains. Each `test` block gets a fresh interpreter.
+use std.ui
+use std.test.assert_eq
+
+test "signals hold typed values" {
+    let app = ui.app(320.0, 200.0)
+    let count = ui.signal(app, 0)
+    let ratio = ui.signal(app, 0.5)
+    let name = ui.signal(app, "Cantle")
+    let on = ui.signal(app, false)
+    assert_eq(ui.get(app, count), 0)
+    ui.add(app, count, 5)
+    ui.add(app, count, -2)
+    assert_eq(ui.get(app, count), 3)
+    ui.add(app, ratio, 0.25)
+    assert(ui.get(app, ratio) > 0.74 && ui.get(app, ratio) < 0.76, "float signals add")
+    ui.set(app, name, "UI")
+    assert_eq(ui.get(app, name), "UI")
+    ui.toggle(app, on)
+    assert_eq(ui.get(app, on), true)
+}
+
+test "clicks run on_click callbacks that change captured state" {
+    let app = ui.app(320.0, 200.0)
+    let count = ui.signal(app, 0)
+    var hits = 0
+    ui.mount(app, ui.column()
+        .padding(16.0)
+        .gap(8.0)
+        .child(ui.bound(app, count, "Count: \{v\}"))
+        .child(ui.button("Add")
+            .id("add")
+            .on_click(app, || {
+                hits = hits + 1
+                ui.add(app, count, 1)
+            }))
+        .child(ui.button("Reset")
+            .id("reset")
+            .variant("ghost")
+            .on_click(app, || { ui.set(app, count, 0) })))
+    ui.click(app, "add")
+    ui.click(app, "add")
+    assert_eq(hits, 2)
+    assert_eq(ui.get(app, count), 2)
+    assert(ui.outline(app).contains("Count: 2"), "bound text follows the signal")
+    ui.click(app, "reset")
+    assert_eq(ui.get(app, count), 0)
+    assert(ui.outline(app).contains("Count: 0"), "reset shows zero")
+}
+
+test "outline lists widgets, ids and text" {
+    let app = ui.app(400.0, 300.0)
+    ui.window_title(app, "Outline")
+    let name = ui.signal(app, "Ada")
+    ui.mount(app, ui.card()
+        .id("panel")
+        .padding(16.0)
+        .gap(8.0)
+        .child(ui.title("Profile"))
+        .child(ui.text_input(name, "Your name").id("name"))
+        .child(ui.checkbox(ui.signal(app, true), "Remember me").id("remember")))
+    let text = ui.outline(app)
+    assert(text.contains("app "), "outline starts with the app")
+    assert(text.contains("card #panel"), "outline shows the card id")
+    assert(text.contains("Profile"), "outline shows text content")
+    assert(text.contains("text_input = \"Ada\" #name"), "outline shows input values and ids")
+    assert(text.contains("checkbox = true #remember"), "outline shows checkbox values")
+}
+
+test "dropdown, tabs and segmented write the index into their signal" {
+    let app = ui.app(400.0, 300.0)
+    let language = ui.signal(app, 0)
+    let tab = ui.signal(app, 0)
+    let size = ui.signal(app, 1)
+    var picked = -1
+    ui.mount(app, ui.column()
+        .padding(16.0)
+        .gap(8.0)
+        .child(ui.dropdown(language, ["English", "Deutsch", "Türkçe"])
+            .id("language")
+            .on_select(app, |i| { picked = i }))
+        .child(ui.tabs(tab, ["One", "Two", "Three"]).id("tabs"))
+        .child(ui.segmented(size, ["S", "M", "L"]).id("size")))
+    ui.select(app, "language", 2)
+    assert_eq(ui.get(app, language), 2)
+    assert_eq(picked, 2)
+    ui.select(app, "tabs", 1)
+    assert_eq(ui.get(app, tab), 1)
+    ui.select(app, "size", 0)
+    assert_eq(ui.get(app, size), 0)
+    assert(ui.outline(app).contains("dropdown = 2 #language"), "dropdown value is shown")
+}
+
+test "text input, change and submit callbacks" {
+    let app = ui.app(400.0, 300.0)
+    let draft = ui.signal(app, "")
+    var changes = 0
+    var submitted = 0
+    ui.mount(app, ui.column()
+        .padding(16.0)
+        .gap(8.0)
+        .child(ui.text_input(draft, "Type here")
+            .id("draft")
+            .on_change(app, || { changes = changes + 1 })
+            .on_submit(app, || { submitted = submitted + 1 })))
+    ui.set_text(app, "draft", "hello")
+    assert_eq(ui.get(app, draft), "hello")
+    assert_eq(changes, 1)
+    assert_eq(submitted, 0)
+    ui.submit(app, "draft")
+    assert_eq(submitted, 1)
+    assert(ui.outline(app).contains("text_input = \"hello\" #draft"), "input shows the typed text")
+}
+
+test "switch, slider, checkbox and text area keep their signals" {
+    let app = ui.app(400.0, 300.0)
+    let dark = ui.signal(app, false)
+    let volume = ui.signal(app, 0.4)
+    let agree = ui.signal(app, false)
+    let notes = ui.signal(app, "line one")
+    ui.mount(app, ui.column()
+        .padding(16.0)
+        .gap(8.0)
+        .child(ui.switch(dark, "Dark theme").id("dark"))
+        .child(ui.slider(volume, 0.0, 1.0, 0.1).id("volume"))
+        .child(ui.checkbox(agree, "I agree").id("agree"))
+        .child(ui.text_area(notes, 3).id("notes")))
+    ui.set(app, dark, true)
+    ui.set(app, volume, 0.8)
+    ui.set(app, agree, true)
+    ui.set_text(app, "notes", "line one\nline two")
+    assert_eq(ui.get(app, dark), true)
+    assert_eq(ui.get(app, agree), true)
+    assert(ui.get(app, volume) > 0.79 && ui.get(app, volume) < 0.81, "slider value")
+    let text = ui.outline(app)
+    assert(text.contains("switch = true #dark"), "switch value")
+    assert(text.contains("checkbox = true #agree"), "checkbox value")
+    assert(text.contains("text_area = \"line one\\nline two\" #notes"), "text area value")
+}
+
+test "a render closure rebuilds the tree from a list" {
+    let app = ui.app(420.0, 360.0)
+    let draft = ui.signal(app, "")
+    var items: List<String> = ["first"]
+    var render = || {}
+    var add = || {}
+    add = || {
+        let text = ui.get(app, draft).trim().to_string()
+        if text.len() > 0 {
+            items.push(text)
+            ui.set(app, draft, "")
+            render()
+        }
+    }
+    render = || {
+        var list = ui.column().gap(4.0)
+        for i in 0..<items.len() {
+            let index = i
+            list.child(ui.row().gap(8.0)
+                .child(ui.text(items[index]).grow(1.0))
+                .child(ui.icon_button("trash", "Delete").id("delete-{index}").on_click(app, || {
+                    items.remove(index)
+                    render()
+                })))
+        }
+        ui.update(app, ui.column().padding(16.0).gap(8.0)
+            .child(ui.text_input(draft, "New task").id("draft").on_submit(app, || { add() }))
+            .child(ui.button("Add").id("add").on_click(app, || { add() }))
+            .child(list))
+    }
+    render()
+    ui.set_text(app, "draft", "second")
+    ui.click(app, "add")
+    assert_eq(items.len(), 2)
+    assert_eq(ui.get(app, draft), "")
+    assert(ui.outline(app).contains("second"), "the new item is in the tree")
+    ui.click(app, "delete-0")
+    assert_eq(items.len(), 1)
+    assert(ui.outline(app).contains("second"), "the remaining item stays")
+    assert(!ui.outline(app).contains("first"), "the deleted item is gone")
+}
+
+test "themes and sizes are recorded on the app" {
+    let app = ui.app(320.0, 240.0)
+    ui.theme(app, "dark")
+    ui.size(app, 640.0, 480.0)
+    ui.mount(app, ui.column().child(ui.text("Theme preview")))
+    let head = ui.outline(app)
+    assert(head.contains("640x480"), "size override is shown")
+    assert(head.contains("theme dark"), "theme override is shown")
+    ui.theme(app, "from_seed:#7c3aed")
+    assert(ui.outline(app).contains("theme from_seed:#7c3aed"), "generated theme is recorded")
+}

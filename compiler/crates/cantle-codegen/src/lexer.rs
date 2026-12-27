@@ -2,8 +2,8 @@
 //!
 //! The native backend compiles a statically typed subset of Cantle straight to
 //! x86 machine code, without the interpreter. This lexer covers the tokens that
-//! subset needs: identifiers, integers, strings, characters, punctuation, and
-//! `//` / `/* */` comments.
+//! subset needs: identifiers, integers, floats, strings, characters,
+//! punctuation, and `//` / `/* */` comments.
 
 use crate::{Error, Pos};
 
@@ -12,11 +12,13 @@ use crate::{Error, Pos};
 pub enum Tok {
     /// An identifier or keyword (`fn`, `let`, `if`, ... are matched by name).
     Ident(String),
-    /// An integer literal (`42`, `0x1F`, `0b1010`, `1_000`).
+    /// An integer literal (`42`, `0x1F`, `0b1010`, `1_000`, `'a'`).
     Int(i64),
+    /// A floating-point literal (`3.14`, `1e9`, `2.5e-3`).
+    Float(f64),
     /// A string literal, already decoded to bytes (UTF-8, no trailing NUL).
     Str(Vec<u8>),
-    /// A punctuator or operator (`+`, `==`, `->`, ...).
+    /// A punctuator or operator (`+`, `==`, `->`, `=>`, `..<`, ...).
     Punct(&'static str),
     /// End of input.
     Eof,
@@ -29,11 +31,11 @@ pub struct Token {
     pub pos: Pos,
 }
 
-/// A two-character or three-character operator, longest match first.
+/// Multi-character operators, longest match first.
 const PUNCTS: &[&str] = &[
-    "<<=", ">>=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "->", "+=", "-=", "*=", "/=",
-    "%=", "&=", "|=", "^=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "!", "<", ">", "=", "(",
-    ")", "{", "}", ",", ";", ":", ".",
+    "<<=", ">>=", "..<", "..=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", "->", "=>", "..",
+    "::", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "+", "-", "*", "/", "%", "&", "|", "^",
+    "~", "!", "<", ">", "=", "(", ")", "{", "}", "[", "]", ",", ";", ":", ".",
 ];
 
 /// Tokenizes `src`, returning the tokens followed by [`Tok::Eof`].
@@ -51,7 +53,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
         if c.is_ascii_alphabetic() || c == '_' {
             out.push(Token { tok: Tok::Ident(lx.ident()), pos });
         } else if c.is_ascii_digit() {
-            out.push(Token { tok: Tok::Int(lx.number(pos)?), pos });
+            out.push(Token { tok: lx.number(pos)?, pos });
         } else if c == '"' {
             out.push(Token { tok: Tok::Str(lx.string(pos)?), pos });
         } else if c == '\'' {
@@ -145,7 +147,11 @@ impl<'a> Lexer<'a> {
         s
     }
 
-    fn number(&mut self, pos: Pos) -> Result<i64, Error> {
+    /// Scans a number: an integer in base 10, 16, 2 or 8, or a decimal float
+    /// with an optional fraction (`3.14`) and exponent (`1e9`, `2.5e-3`).
+    /// A `.` only starts a fraction when a digit follows it, so `1..<10` and
+    /// `3.to_int()` lex as an integer followed by punctuation.
+    fn number(&mut self, pos: Pos) -> Result<Tok, Error> {
         let mut digits = String::new();
         let mut radix = 10u32;
         if self.peek() == Some('0') {
@@ -175,6 +181,11 @@ impl<'a> Lexer<'a> {
                 digits.push(c);
                 self.bump();
             } else if c.is_ascii_alphanumeric() {
+                // An `e`/`E` after decimal digits starts an exponent (`1e9`);
+                // anything else is a mistake such as `0b2` or `12abc`.
+                if radix == 10 && (c == 'e' || c == 'E') && self.exponent_follows() {
+                    break;
+                }
                 return Err(Error::new(
                     format!("invalid digit `{}` in a base-{} integer literal", c, radix),
                     self.pos(),
@@ -186,13 +197,71 @@ impl<'a> Lexer<'a> {
         if digits.is_empty() {
             return Err(Error::new("integer literal has no digits", pos));
         }
+        if radix == 10 {
+            let mut text = digits.clone();
+            let mut is_float = false;
+            if self.peek() == Some('.') && matches!(self.peek_at(1), Some(d) if d.is_ascii_digit()) {
+                is_float = true;
+                self.bump();
+                text.push('.');
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        text.push(c);
+                        self.bump();
+                    } else if c == '_' {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if (self.peek() == Some('e') || self.peek() == Some('E')) && self.exponent_follows() {
+                is_float = true;
+                self.bump();
+                text.push('e');
+                if matches!(self.peek(), Some('+') | Some('-')) {
+                    text.push(self.bump().unwrap());
+                }
+                let mut n = 0;
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() {
+                        text.push(c);
+                        n += 1;
+                        self.bump();
+                    } else if c == '_' {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    return Err(Error::new("floating-point exponent has no digits", self.pos()));
+                }
+            }
+            if is_float {
+                return match text.parse::<f64>() {
+                    Ok(v) if v.is_finite() => Ok(Tok::Float(v)),
+                    Ok(_) => Err(Error::new(format!("floating-point literal {} is out of range", text), pos)),
+                    Err(_) => Err(Error::new(format!("invalid floating-point literal {}", text), pos)),
+                };
+            }
+        }
         match u64::from_str_radix(&digits, radix) {
             Ok(v) if radix == 10 && v > i64::MAX as u64 => {
                 Err(Error::new(format!("integer literal {} is too large for a 64-bit signed Int", digits), pos))
             }
-            Ok(v) => Ok(v as i64),
+            Ok(v) => Ok(Tok::Int(v as i64)),
             Err(_) => Err(Error::new(format!("integer literal {} is too large for a 64-bit Int", digits), pos)),
         }
+    }
+
+    /// True when the `e`/`E` under the cursor begins a well-formed exponent.
+    fn exponent_follows(&self) -> bool {
+        let mut n = 1;
+        if matches!(self.peek_at(n), Some('+') | Some('-')) {
+            n += 1;
+        }
+        matches!(self.peek_at(n), Some(d) if d.is_ascii_digit())
     }
 
     /// Decodes one escape sequence after the backslash has been consumed.

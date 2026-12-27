@@ -1,0 +1,67 @@
+// Temperature converter widget.
+//
+// Two inputs that stay in sync: typing in either one updates the other. The
+// `input` event carries the field's value in `event.value`, and the handler
+// parses it with `parse_float`, which returns an `Option` instead of throwing
+// on bad input.
+use std.dom.*
+
+// Fills `root` with the converter and wires both fields.
+pub fn mount(root: Int) {
+    set_html(root, r###"<div class="temp-grid">
+  <label class="field">
+    <span class="field-label">Celsius</span>
+    <span class="field-input"><input id="temp-c" type="number" inputmode="decimal" step="any" value="20" autocomplete="off"><span class="unit">°C</span></span>
+  </label>
+  <label class="field">
+    <span class="field-label">Fahrenheit</span>
+    <span class="field-input"><input id="temp-f" type="number" inputmode="decimal" step="any" value="68" autocomplete="off"><span class="unit">°F</span></span>
+  </label>
+</div>
+<p class="note" id="temp-hint">Type in either field. 20 °C is 68 °F.</p>
+<p class="formula">°F = °C × 9 / 5 + 32</p>"###)
+
+    let celsius = query_selector_in(root, "#temp-c")
+    let fahrenheit = query_selector_in(root, "#temp-f")
+    let hint = query_selector_in(root, "#temp-hint")
+
+    on_event(celsius, "input", |event| {
+        let raw = event.value.trim()
+        if raw.is_empty() {
+            set_value(fahrenheit, "")
+            set_text(hint, "Enter a temperature in either field.")
+        } else {
+            match raw.parse_float() {
+                Some(c) => {
+                    let f = c * 9.0 / 5.0 + 32.0
+                    set_value(fahrenheit, "{f:.1}")
+                    set_text(hint, "{c:.1} °C is {f:.1} °F.")
+                }
+                None => {
+                    set_value(fahrenheit, "")
+                    set_text(hint, "That is not a number.")
+                }
+            }
+        }
+    })
+
+    on_event(fahrenheit, "input", |event| {
+        let raw = event.value.trim()
+        if raw.is_empty() {
+            set_value(celsius, "")
+            set_text(hint, "Enter a temperature in either field.")
+        } else {
+            match raw.parse_float() {
+                Some(f) => {
+                    let c = (f - 32.0) * 5.0 / 9.0
+                    set_value(celsius, "{c:.1}")
+                    set_text(hint, "{f:.1} °F is {c:.1} °C.")
+                }
+                None => {
+                    set_value(celsius, "")
+                    set_text(hint, "That is not a number.")
+                }
+            }
+        }
+    })
+}

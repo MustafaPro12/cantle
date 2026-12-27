@@ -1,0 +1,365 @@
+use std.test.assert_eq
+use tensor.*
+
+fn near(a: Float, b: Float, tol: Float) -> Bool {
+    return std.math.abs(a - b) <= tol
+}
+
+fn separable() -> Dataset {
+    // Two clusters: class 0 around (-1, -1), class 1 around (1, 1).
+    manual_seed(11)
+    let a = randn([12, 2]) * 0.25 + from_list([-1.0, -1.0])
+    let b = randn([12, 2]) * 0.25 + from_list([1.0, 1.0])
+    let inputs = cat([a, b], 0)
+    var targets = List::new()
+    for i in 0..<12 {
+        targets.push(0)
+    }
+    for i in 0..<12 {
+        targets.push(1)
+    }
+    return Dataset::new(inputs, targets)
+}
+
+fn small_mlp(hidden: Int) -> Sequential {
+    var model = Sequential::new()
+    model.add(Linear::new(2, hidden))
+    model.add(ReLU::new())
+    model.add(Linear::new(hidden, 2))
+    return model
+}
+
+test "the package re-exports std.tensor and std.grad" {
+    let a = from_list([[1.0, 2.0], [3.0, 4.0]])
+    let b = from_list([[5.0, 6.0], [7.0, 8.0]])
+    assert_eq(a.matmul(b), from_list([[19.0, 22.0], [43.0, 50.0]]))
+    assert_eq(a + b, from_list([[6.0, 8.0], [10.0, 12.0]]))
+    let x = ones([3], true)
+    let loss = (x * 2.0).sum()
+    assert_eq(grad(loss, [x])[0], from_list([2.0, 2.0, 2.0]))
+    let r = no_grad(|| (x * 3.0).sum())
+    assert_eq(r.requires_grad(), false)
+    assert_eq(r.item(), 9.0)
+}
+
+test "Linear forward shapes, values and parameters" {
+    manual_seed(1)
+    let layer = Linear::new(3, 2)
+    assert_eq(layer.w.shape(), [2, 3])
+    assert_eq(layer.b.shape(), [2])
+    assert_eq(layer.w.requires_grad(), true)
+    assert_eq(layer.b.requires_grad(), true)
+    assert_eq(layer.parameters().len(), 2)
+    let x = from_list([[1.0, 2.0, 3.0], [0.0, 1.0, 0.0]])
+    let y = layer.forward(x)
+    assert_eq(y.shape(), [2, 2])
+    // forward is exactly x @ w^T + b
+    assert(allclose(y, x.matmul(layer.w.transpose()) + layer.b))
+    // a single 1-d input gives a 1-d output
+    let one = layer.forward(from_list([1.0, 2.0, 3.0]))
+    assert_eq(one.shape(), [2])
+    assert(allclose(one, y.get(0)))
+}
+
+test "activations and Flatten" {
+    let xs = from_list([-2.0, -0.5, 0.0, 0.5, 2.0])
+    assert_eq(ReLU::new().forward(xs), from_list([0.0, 0.0, 0.0, 0.5, 2.0]))
+    assert_eq(ReLU::leaky(0.5).forward(xs), from_list([-1.0, -0.25, 0.0, 0.5, 2.0]))
+    assert(allclose(Sigmoid::new().forward(xs), from_list([0.11920292202211755, 0.3775406687981454, 0.5, 0.6224593312018546, 0.8807970779778823])))
+    assert(allclose(Tanh::new().forward(xs), xs.tanh()))
+    assert(allclose(GELU::new().forward(xs), xs.gelu()))
+    assert_eq(Sigmoid::new().parameters().len(), 0)
+    assert_eq(ReLU::new().parameters().len(), 0)
+    assert_eq(Tanh::new().parameters().len(), 0)
+    assert_eq(GELU::new().parameters().len(), 0)
+    let img = randn([4, 3, 5, 5])
+    let flat = Flatten::new()
+    assert_eq(flat.forward(img).shape(), [4, 75])
+    assert_eq(flat.forward(img).numel(), 300)
+    assert_eq(flat.forward(from_list([[1.0, 2.0]])).shape(), [1, 2])
+    assert_eq(flat.parameters().len(), 0)
+}
+
+test "Sequential stacks layers and collects parameters" {
+    manual_seed(2)
+    var model = Sequential::new()
+    assert_eq(model.num_layers(), 0)
+    model.add(Linear::new(4, 6))
+    model.add(ReLU::new())
+    model.add(Linear::new(6, 3))
+    model.add(Sigmoid::new())
+    assert_eq(model.num_layers(), 4)
+    assert_eq(model.parameters().len(), 4)
+    assert_eq(count_parameters(model), 4 * 6 + 6 + 6 * 3 + 3)
+    assert_eq(num_parameters(model.parameters()), 51)
+    let y = model.forward(randn([5, 4]))
+    assert_eq(y.shape(), [5, 3])
+    assert_eq(y.requires_grad(), true)
+}
+
+test "Sequential supports nested blocks" {
+    manual_seed(3)
+    var inner = Sequential::new()
+    inner.add(Linear::new(2, 2))
+    inner.add(Tanh::new())
+    var outer = Sequential::new()
+    outer.add(inner)
+    outer.add(Linear::new(2, 1))
+    assert_eq(outer.num_layers(), 2)
+    assert_eq(outer.parameters().len(), 4)
+    let y = outer.forward(from_list([[1.0, 2.0]]))
+    assert_eq(y.shape(), [1, 1])
+    assert_eq(y.requires_grad(), true)
+}
+
+test "SGD updates weights with the gradient" {
+    let w = from_list([1.0, 2.0], true)
+    let opt = SGD::new([w], 0.5)
+    // loss = sum(w * w) -> grad = 2w
+    let loss = (w * w).sum()
+    opt.zero_grad()
+    loss.backward()
+    assert_eq(w.grad(), Some(from_list([2.0, 4.0])))
+    opt.step()
+    assert(allclose(w, from_list([0.0, 0.0])))
+    assert_eq(w.grad(), Some(from_list([2.0, 4.0])))
+    opt.zero_grad()
+    assert_eq(w.grad(), None)
+}
+
+test "SGD momentum and weight decay" {
+    let w = from_list([1.0], true)
+    let opt = SGD::new([w], 0.1).with_momentum(0.9).with_weight_decay(0.1)
+    // grad of 0.5*w^2 is w = 1; with decay g = 1 + 0.1*1 = 1.1; v = 0.9*0 + 1.1 = 1.1
+    // w = 1 - 0.1 * 1.1 = 0.89
+    let loss = (w * w).sum() * 0.5
+    loss.backward()
+    opt.step()
+    assert(near(w.item(), 0.89, 1e-12), "momentum step: {w.item()}")
+    // second step: g = 0.89 + 0.1*0.89 = 0.979; v = 0.9*1.1 + 0.979 = 1.969
+    // w = 0.89 - 0.1*1.969 = 0.6931
+    opt.zero_grad()
+    let loss2 = (w * w).sum() * 0.5
+    loss2.backward()
+    opt.step()
+    assert(near(w.item(), 0.6931, 1e-12), "second momentum step: {w.item()}")
+}
+
+test "SGD skips parameters without gradients" {
+    let used = from_list([2.0], true)
+    let unused = from_list([5.0], true)
+    let opt = SGD::new([used, unused], 0.1)
+    let loss = (used * 3.0).sum()
+    loss.backward()
+    opt.step()
+    assert(near(used.item(), 1.7, 1e-12), "used: {used.item()}")
+    assert_eq(unused.item(), 5.0)
+}
+
+test "Adam takes a bias-corrected step" {
+    let w = from_list([1.0], true)
+    let opt = Adam::new([w], 0.1)
+    assert_eq(opt.steps(), 0)
+    let loss = (w * 4.0).sum()
+    loss.backward()
+    opt.step()
+    // First step: m_hat = 4, v_hat = 16, update = 0.1 * 4 / (4 + eps) ~= 0.1
+    assert(near(w.item(), 0.9, 1e-7), "first Adam step: {w.item()}")
+    assert_eq(opt.steps(), 1)
+    // Copies share the step counter.
+    let copy = opt
+    assert_eq(copy.steps(), 1)
+    opt.zero_grad()
+    let loss2 = (w * 4.0).sum()
+    loss2.backward()
+    opt.step()
+    assert_eq(copy.steps(), 2)
+    assert_eq(opt.steps(), 2)
+    assert(w.item() < 0.9, "second step moves further: {w.item()}")
+    assert(w.item() > 0.7, "and not too far: {w.item()}")
+}
+
+test "Adam with betas and weight decay" {
+    let w = from_list([1.0], true)
+    let opt = Adam::new([w], 0.01).with_betas(0.8, 0.99).with_weight_decay(0.01)
+    assert_eq(opt.beta1, 0.8)
+    assert_eq(opt.beta2, 0.99)
+    assert_eq(opt.weight_decay, 0.01)
+    let loss = w.sum()
+    loss.backward()
+    opt.step()
+    assert(w.item() < 1.0, "weight decay shrinks the weight: {w.item()}")
+}
+
+test "Dataset batches, filtering and splitting" {
+    let inputs = from_list([[0.0], [1.0], [2.0], [3.0], [4.0]])
+    let data = Dataset::new(inputs, [0, 1, 0, 1, 1])
+    assert_eq(data.len(), 5)
+    let b = data.batch([4, 0])
+    assert_eq(b.len(), 2)
+    assert_eq(b.targets, [1, 0])
+    assert_eq(b.inputs, from_list([[4.0], [0.0]]))
+    assert_eq(b.to_dataset().len(), 2)
+
+    let full = data.batches(2, false, 0)
+    assert_eq(full.len(), 3)
+    assert_eq(full[0].targets, [0, 1])
+    assert_eq(full[1].targets, [0, 1])
+    assert_eq(full[2].targets, [1])
+
+    // Shuffled batches cover every row exactly once, and the seed decides the order.
+    let shuffled = data.batches(2, true, 9)
+    let again = data.batches(2, true, 9)
+    assert_eq(shuffled.len(), 3)
+    var rows = 0
+    var target_sum = 0
+    for batch in shuffled {
+        rows = rows + batch.len()
+        for t in batch.targets {
+            target_sum = target_sum + t
+        }
+    }
+    assert_eq(rows, 5)
+    assert_eq(target_sum, 3)
+    assert_eq(shuffled[0].targets, again[0].targets)
+    assert_eq(shuffled[1].targets, again[1].targets)
+    assert_eq(shuffled[2].targets, again[2].targets)
+
+    let ones_class = data.filter_class(1)
+    assert_eq(ones_class.len(), 3)
+    assert_eq(ones_class.targets, [1, 1, 1])
+    assert_eq(ones_class.inputs, from_list([[1.0], [3.0], [4.0]]))
+
+    let parts = data.split(0.4, 5)
+    assert_eq(parts.len(), 2)
+    assert_eq(parts[0].len(), 3)
+    assert_eq(parts[1].len(), 2)
+    // the split is deterministic
+    let parts2 = data.split(0.4, 5)
+    assert_eq(parts[1].inputs, parts2[1].inputs)
+    assert_eq(parts[1].targets, parts2[1].targets)
+    // a batch larger than the dataset is one batch
+    assert_eq(data.batches(10, false, 0).len(), 1)
+}
+
+test "shuffled_indices is a seeded permutation" {
+    let a = shuffled_indices(10, 123)
+    let b = shuffled_indices(10, 123)
+    assert_eq(a, b)
+    assert_eq(a.len(), 10)
+    var seen = List::filled(false, 10)
+    for x in a {
+        assert(x >= 0 && x < 10, "index in range: {x}")
+        assert_eq(seen[x], false)
+        seen[x] = true
+    }
+    let c = shuffled_indices(10, 124)
+    assert(c != a, "a different seed gives a different order")
+    assert_eq(shuffled_indices(0, 1).len(), 0)
+    assert_eq(shuffled_indices(1, 1), [0])
+    let big = shuffled_indices(200, 7)
+    assert_eq(big.len(), 200)
+    var total = 0
+    for x in big {
+        total = total + x
+    }
+    assert_eq(total, 199 * 200 / 2)
+}
+
+test "predict, accuracy and evaluate" {
+    let logits = from_list([[2.0, 0.5, 0.1], [0.1, 0.2, 3.0], [1.0, 2.0, 0.0], [0.3, 0.1, 0.2]])
+    assert_eq(predict_classes(logits), [0, 2, 1, 0])
+    assert_eq(accuracy(logits, [0, 2, 1, 1]), 0.75)
+    assert_eq(accuracy(logits, [0, 2, 1, 0]), 1.0)
+    assert_eq(accuracy(logits, [1, 1, 0, 1]), 0.0)
+    // a single 1-d row of logits
+    assert_eq(predict_classes(from_list([0.1, 0.9, 0.2])), [1])
+    // no rows is 0.0 instead of a division by zero
+    assert_eq(accuracy(zeros([0, 3]), []), 0.0)
+}
+
+test "fit_classifier learns a separable problem with Adam" {
+    let data = separable()
+    manual_seed(5)
+    let model = small_mlp(8)
+    let opt = Adam::new(model.parameters(), 0.05)
+    let before = evaluate(model, data)
+    let history = fit_classifier(model, data, opt, 30, 8, 1)
+    assert_eq(history.len(), 30)
+    assert_eq(history.losses.len(), 30)
+    assert_eq(history.accuracies.len(), 30)
+    assert(history.final_loss() < history.losses[0], "loss goes down: {history.losses[0]} -> {history.final_loss()}")
+    assert(history.final_accuracy() >= 0.9, "accuracy: {history.final_accuracy()}")
+    assert(evaluate(model, data) >= 0.9, "evaluate agrees")
+    assert(history.final_accuracy() >= before, "not worse than the untrained model")
+    assert_eq(opt.steps(), 30 * 3)
+    assert_eq(history.final_loss(), history.losses[29])
+    assert_eq(history.final_accuracy(), history.accuracies[29])
+    let preds = predict(model, data.inputs)
+    assert_eq(preds.len(), data.len())
+    assert(accuracy(model.forward(data.inputs), data.targets) >= 0.9, "forward agrees with predict")
+}
+
+test "fit_classifier is reproducible and works with SGD" {
+    let data = separable()
+    manual_seed(21)
+    let model_a = small_mlp(12)
+    let hist_a = fit_classifier(model_a, data, SGD::new(model_a.parameters(), 0.1), 25, 6, 4)
+    manual_seed(21)
+    let model_b = small_mlp(12)
+    let hist_b = fit_classifier(model_b, data, SGD::new(model_b.parameters(), 0.1), 25, 6, 4)
+    assert_eq(hist_a.losses, hist_b.losses)
+    assert_eq(hist_a.accuracies, hist_b.accuracies)
+    assert(hist_a.final_accuracy() >= 0.9, "SGD accuracy: {hist_a.final_accuracy()}")
+    assert(hist_a.final_loss() < hist_a.losses[0], "SGD loss goes down: {hist_a.losses[0]} -> {hist_a.final_loss()}")
+    assert_eq(hist_a.len(), 25)
+}
+
+test "fit_classifier with zero epochs records nothing" {
+    let data = separable()
+    manual_seed(1)
+    let model = small_mlp(4)
+    let history = fit_classifier(model, data, Adam::new(model.parameters(), 0.01), 0, 4, 0)
+    assert_eq(history.len(), 0)
+    assert_eq(history.final_loss(), 0.0)
+    assert_eq(history.final_accuracy(), 0.0)
+    assert_eq(predict(model, data.inputs).len(), data.len())
+}
+
+test "History accessors handle an empty history" {
+    let h = History { losses: [], accuracies: [] }
+    assert_eq(h.len(), 0)
+    assert_eq(h.final_loss(), 0.0)
+    assert_eq(h.final_accuracy(), 0.0)
+}
+
+test "Linear weights are trainable leaf tensors" {
+    manual_seed(4)
+    let layer = Linear::new(3, 2)
+    // Scaling the random weights must not turn them into a graph node: only
+    // leaves collect gradients, so a non-leaf weight would never update.
+    assert_eq(layer.w.is_leaf(), true)
+    assert_eq(layer.w.requires_grad(), true)
+    assert_eq(layer.b.is_leaf(), true)
+    assert_eq(layer.b.requires_grad(), true)
+    let x = from_list([[1.0, 2.0, 3.0], [0.0, -1.0, 0.5]])
+    let loss = layer.forward(x).sum()
+    loss.backward()
+    let gw = layer.w.grad()
+    assert(gw.is_some(), "a Linear weight must collect gradients")
+    // d sum(x @ w^T + b) / dw is the column sum of x in every output row.
+    assert(allclose(gw.unwrap(), from_list([[1.0, 1.0, 3.5], [1.0, 1.0, 3.5]])), "weight gradient")
+    let before = layer.w.clone()
+    SGD::new(layer.parameters(), 0.1).step()
+    assert(!layer.w.equal(before), "one step must change the weight")
+}
+
+test "a Linear model trains to a low loss on separable data" {
+    let data = separable()
+    manual_seed(5)
+    let model = small_mlp(8)
+    let history = fit_classifier(model, data, Adam::new(model.parameters(), 0.05), 60, 8, 1)
+    assert(history.final_loss() < 0.05, "loss after 60 epochs: {history.final_loss()}")
+    assert_eq(history.final_accuracy(), 1.0)
+    assert(history.losses[59] < history.losses[0], "loss goes down: {history.losses[0]} -> {history.losses[59]}")
+}

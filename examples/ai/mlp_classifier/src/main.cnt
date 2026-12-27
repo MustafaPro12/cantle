@@ -1,0 +1,70 @@
+// Trains a small MLP on a three-class spiral: points on three interleaving
+// arcs, which no straight line can separate. Shows the full training loop of
+// the tensor package: Dataset, split, Sequential, Adam, fit_classifier,
+// evaluate, predict and a confusion matrix.
+use tensor.*
+use std.io.println
+
+/// Three spiral arms of `per_class` points each, one class per arm.
+fn spiral(per_class: Int) -> Dataset {
+    var rows = List::new()
+    var targets = List::new()
+    for class in 0..<3 {
+        for i in 0..<per_class {
+            let t = i.to_float() / (per_class - 1).to_float()
+            let radius = 0.2 + 1.1 * t + randn([1]).item() * 0.05
+            let angle = class.to_float() * 2.0943951023931953 + t * 1.2 + randn([1]).item() * 0.18
+            rows.push([radius * std.math.cos(angle), radius * std.math.sin(angle)])
+            targets.push(class)
+        }
+    }
+    return Dataset::new(from_list(rows), targets)
+}
+
+fn main() {
+    manual_seed(42)
+    let data = spiral(40)
+    let parts = data.split(0.25, 7)
+    let train = parts[0]
+    let test = parts[1]
+    println("dataset: {data.len()} points (3 classes), {train.len()} train / {test.len()} test")
+
+    manual_seed(1)
+    var model = Sequential::new()
+    model.add(Linear::new(2, 16))
+    model.add(Tanh::new())
+    model.add(Linear::new(16, 16))
+    model.add(Tanh::new())
+    model.add(Linear::new(16, 3))
+    println("model: 2 -> 16 -> 16 -> 3, {count_parameters(model)} parameters")
+
+    let opt = Adam::new(model.parameters(), 0.005)
+    let history = fit_classifier(model, train, opt, 60, 16, 3)
+    println("epoch   train loss   train accuracy")
+    for epoch in 0..<60 {
+        if epoch % 5 == 4 {
+            let rounded = std.math.round(history.losses[epoch] * 1000000.0) / 1000000.0
+            println("{epoch + 1}:      {rounded}       {history.accuracies[epoch]}")
+        }
+    }
+    println("final: train accuracy {evaluate(model, train)}, test accuracy {evaluate(model, test)}")
+
+    // Confusion matrix on the test split: row = true class, column = prediction.
+    let preds = predict(model, test.inputs)
+    var matrix = List::filled(0, 9)
+    for i in 0..<preds.len() {
+        let t = test.targets[i]
+        let p = preds[i]
+        matrix[t * 3 + p] = matrix[t * 3 + p] + 1
+    }
+    println("confusion matrix (row = true, column = predicted)")
+    println("         pred 0  pred 1  pred 2")
+    for t in 0..<3 {
+        println("true {t}      {matrix[t * 3]}       {matrix[t * 3 + 1]}       {matrix[t * 3 + 2]}")
+    }
+    println("first five test points:")
+    for i in 0..<5 {
+        let row = test.inputs.get(i).to_list()
+        println("  ({row[0]}, {row[1]}) -> predicted {preds[i]}, true {test.targets[i]}")
+    }
+}

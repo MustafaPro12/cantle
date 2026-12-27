@@ -1,0 +1,11 @@
+[package]
+name = "games"
+version = "1.0.0"
+entry = "src/menu.cnt"
+description = "Playable 2D games written with the Cantle game toolkit: Snake, Breakout, Pong, Platformer, Tetris and Space Shooter"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+game = { path = "../../packages/game" }
+random = { path = "../../packages/random" }

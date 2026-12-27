@@ -237,6 +237,18 @@ pub use real::*;
 #[cfg(target_arch = "wasm32")]
 pub use stub::*;
 
+/// Text shown for a native handle: tensors print their shape and data, other
+/// handles print as `<TypeName>`.
+pub fn show(obj: &NativeObj) -> String {
+    crate::tensor::show(obj)
+}
+
+/// Equality of two native handles: tensors compare by shape and data, other
+/// handles compare by identity.
+pub fn value_eq(a: &Rc<NativeObj>, b: &Rc<NativeObj>) -> bool {
+    crate::tensor::value_eq(a, b)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod real {
     use super::*;
@@ -258,6 +270,7 @@ mod real {
         UdpSocket(RefCell<Option<UdpSocket>>),
         HttpServer(crate::http::ServerState),
         Cell(RefCell<Value>),
+        Tensor(Rc<crate::tensor::Tensor>),
     }
 
     /// Type name of a native handle (used by `type_name()` and diagnostics).
@@ -268,6 +281,7 @@ mod real {
             NativeObj::UdpSocket(_) => "UdpSocket",
             NativeObj::HttpServer(_) => "HttpServer",
             NativeObj::Cell(_) => "Cell",
+            NativeObj::Tensor(_) => "Tensor",
         }
     }
 
@@ -289,6 +303,7 @@ mod real {
             NativeObj::UdpSocket(cell) => crate::net::udp_method(cell, name, &args, span).map(plain),
             NativeObj::HttpServer(_) => crate::http::server_method(interp, obj, name, &args, span),
             NativeObj::Cell(cell) => crate::cell::method(interp, cell, name, &args, span).map(plain),
+            NativeObj::Tensor(t) => crate::tensor::method(interp, t, name, &args, span),
         }
     }
 }
@@ -302,11 +317,13 @@ mod stub {
     #[derive(Debug)]
     pub enum NativeObj {
         Cell(RefCell<Value>),
+        Tensor(Rc<crate::tensor::Tensor>),
     }
 
     pub fn type_name(obj: &NativeObj) -> &'static str {
         match obj {
             NativeObj::Cell(_) => "Cell",
+            NativeObj::Tensor(_) => "Tensor",
         }
     }
 
@@ -323,6 +340,7 @@ mod stub {
         };
         match &**obj {
             NativeObj::Cell(cell) => crate::cell::method(interp, cell, name, &args, span).map(plain),
+            NativeObj::Tensor(t) => crate::tensor::method(interp, t, name, &args, span),
         }
     }
 }

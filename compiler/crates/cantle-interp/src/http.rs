@@ -1327,17 +1327,31 @@ pub fn call(interp: &mut Interpreter, name: &str, args: &[Value], span: Span) ->
             // Accept either an address (`"127.0.0.1:8080"`) or a listener that
             // is already bound with `std.net.tcp_listen`.
             let listener = match &args[0] {
-                Value::Str(addr) => match std::net::TcpListener::bind(&**addr) {
-                    Ok(l) => Value::Native(std::rc::Rc::new(
-                        crate::native::NativeObj::TcpListener(RefCell::new(Some(l))),
-                    )),
-                    Err(e) => {
-                        return Ok(Value::err(Value::string(format!(
-                            "cannot listen on {}: {}",
-                            addr, e
-                        ))))
+                Value::Str(addr) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        match std::net::TcpListener::bind(&**addr) {
+                            Ok(l) => Value::Native(std::rc::Rc::new(
+                                crate::native::NativeObj::TcpListener(RefCell::new(Some(l))),
+                            )),
+                            Err(e) => {
+                                return Ok(Value::err(Value::string(format!(
+                                    "cannot listen on {}: {}",
+                                    addr, e
+                                ))))
+                            }
+                        }
                     }
-                },
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        // There are no TCP sockets in the browser: a server
+                        // cannot be started, report it like a bind failure.
+                        let _ = addr;
+                        return Ok(Value::err(Value::string(
+                            "cannot listen: web builds have no TCP sockets".to_string(),
+                        )));
+                    }
+                }
                 other => other.clone(),
             };
             let server = server_value(ServerInner {

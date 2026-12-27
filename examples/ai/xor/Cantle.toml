@@ -1,0 +1,9 @@
+[package]
+name = "xor"
+version = "1.0.0"
+entry = "src/main.cnt"
+description = "Trains a small MLP on the XOR problem with the tensor package and prints the learned truth table"
+license = "MIT"
+authors = ["Cantle contributors"]
+[dependencies]
+tensor = { path = "../../../packages/tensor" }

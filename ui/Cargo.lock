@@ -170,6 +170,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "cantle-diag"
+version = "0.1.0"
+
+[[package]]
+name = "cantle-interp"
+version = "0.1.0"
+dependencies = [
+ "cantle-diag",
+ "cantle-lexer",
+ "cantle-parser",
+]
+
+[[package]]
+name = "cantle-lexer"
+version = "0.1.0"
+dependencies = [
+ "cantle-diag",
+ "unicode-ident",
+]
+
+[[package]]
+name = "cantle-parser"
+version = "0.1.0"
+dependencies = [
+ "cantle-diag",
+ "cantle-lexer",
+]
+
+[[package]]
 name = "cantle-ui"
 version = "0.1.0"
 dependencies = [
@@ -187,6 +216,17 @@ version = "0.1.0"
 dependencies = [
  "cantle-ui",
  "cantle-ui-window",
+]
+
+[[package]]
+name = "cantle-ui-lang"
+version = "0.1.0"
+dependencies = [
+ "cantle-interp",
+ "cantle-parser",
+ "cantle-ui",
+ "cantle-ui-window",
+ "png",
 ]
 
 [[package]]

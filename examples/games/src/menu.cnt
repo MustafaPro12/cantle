@@ -1,0 +1,222 @@
+// Cantle Game Pak — the launcher for the example games.
+//
+// `cantle run examples/games` starts this menu. Pick a game with the arrow
+// keys and Enter, or press 1-6 to jump straight into one. When a game ends
+// (Q or Escape) the menu comes back. `--backend ascii` turns the whole thing
+// into a scripted demo: the menu takes the keys from `--keys` and every
+// launched game plays a short recorded input script.
+use game.*
+use snake.*
+use breakout.*
+use pong.*
+use platformer.*
+use tetris.*
+use shooter.*
+use std.io.println
+
+const MENU_W: Int = 80
+const MENU_H: Int = 24
+const MENU_BG: Int = 0x0b0e1a
+const MENU_COUNT: Int = 6
+/// Frames a demo game plays when the menu itself is running scripted.
+const MENU_DEMO_FRAMES: Int = 45
+
+/// One row of the game list.
+pub struct MenuEntry {
+    pub name: String,
+    pub desc: String,
+    pub keys: String,
+    /// Recorded input used when the menu runs scripted (ascii backend).
+    pub demo: String,
+}
+
+/// Menu state. `choice` is the game index once the player picked one and
+/// `MENU_COUNT` when the player asked to quit.
+pub struct MenuState {
+    pub selected: Int,
+    pub choice: Int,
+    pub frame: Int,
+}
+
+/// The six games in the order they are listed.
+pub fn menu_entries() -> List<MenuEntry> {
+    return [
+        MenuEntry {
+            name: "SNAKE",
+            desc: "Eat the apples, grow long, avoid your own tail",
+            keys: "arrows / WASD",
+            demo: "right:12,down:8,right:14,up:8,left:8,down:8",
+        },
+        MenuEntry {
+            name: "BREAKOUT",
+            desc: "Bounce the ball, clear 60 bricks, catch power ups",
+            keys: "left / right, space",
+            demo: "space:3,right:40,left:30,right:60,space:4",
+        },
+        MenuEntry {
+            name: "PONG",
+            desc: "First to 7 points against the computer paddle",
+            keys: "up / down",
+            demo: "up:20,down:30,up:20,down:10",
+        },
+        MenuEntry {
+            name: "CLIMBER",
+            desc: "Run, jump and collect coins across two side view levels",
+            keys: "left / right, space",
+            demo: "right:50,space:8,right:60,space:10,right:40",
+        },
+        MenuEntry {
+            name: "TETRIS",
+            desc: "Stack falling blocks and clear full lines",
+            keys: "arrows, space, P",
+            demo: "left:4,space:3,right:6,space:3,down:30,space:3,up:4,space:3",
+        },
+        MenuEntry {
+            name: "STAR PATROL",
+            desc: "Side scrolling space shooter with waves and lives",
+            keys: "up / down, space",
+            demo: "space:30,up:20,space:40,down:20,space:50",
+        },
+    ]
+}
+
+/// A fresh menu with the first game selected.
+pub fn menu_new() -> MenuState {
+    return MenuState { selected: 0, choice: -1, frame: 0 }
+}
+
+/// Handles one input step. Returns false when the menu should close (a game
+/// was picked or the player quit); `state.choice` tells which.
+pub fn menu_step(inout m: MenuState, input: Input, dt: Int) -> Bool {
+    m.frame = m.frame + 1
+    if input.is_pressed(KEY_Q) || input.is_pressed(KEY_ESCAPE) {
+        m.choice = MENU_COUNT
+        return false
+    }
+    if input.is_pressed(KEY_UP) || input.is_pressed(KEY_W) {
+        m.selected = wrap_int(m.selected - 1, 0, MENU_COUNT)
+    }
+    if input.is_pressed(KEY_DOWN) || input.is_pressed(KEY_S) {
+        m.selected = wrap_int(m.selected + 1, 0, MENU_COUNT)
+    }
+    if input.is_pressed(KEY_ENTER) || input.is_pressed(KEY_SPACE) {
+        m.choice = m.selected
+        return false
+    }
+    // Number keys jump straight into a game.
+    var k = 0
+    while k < MENU_COUNT {
+        if input.is_pressed(KEY_1 + k) {
+            m.selected = k
+            m.choice = k
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+/// Draws the static frame and title once, before the canvas is frozen.
+pub fn menu_paint_static(inout c: Canvas) {
+    let border = Color::rgb(52, 66, 110)
+    let dim = Color::rgb(110, 124, 160)
+    c.frame_rect(0, 0, MENU_W, MENU_H, border)
+    c.text_centered(2, "C A N T L E   G A M E   P A K", Color::rgb(120, 220, 255))
+    c.text_centered(3, "Six playable 2D games written in Cantle", dim)
+    c.text_centered(21, "Up/Down or W/S  move    Enter or 1-6  play    Q  quit", Color::rgb(200, 208, 226))
+    c.text_centered(22, "Terminal, browser player and headless ascii all run these games", dim)
+}
+
+/// Draws the list. Only the highlight and the small animation move, so the
+/// cell canvas repaints a handful of cells per frame.
+pub fn menu_draw(m: MenuState, inout c: Canvas) {
+    let entries = menu_entries()
+    let sel_bg = Color::hex(0x1d3a66)
+    let name_on = Color::rgb(255, 255, 255)
+    let name_off = Color::rgb(170, 200, 240)
+    let desc_on = Color::rgb(230, 236, 250)
+    let desc_off = Color::rgb(120, 132, 160)
+    let key_col = Color::rgb(150, 160, 190)
+    var i = 0
+    while i < MENU_COUNT {
+        let e = entries[i]
+        let y = 6 + i * 2
+        let on = i == m.selected
+        let bg = if on { sel_bg } else { Color::hex(MENU_BG) }
+        let glyph = if on { ">" } else { " " }
+        c.box(3, y, 74, 2, bg, " ")
+        c.text(4, y, glyph, Color::rgb(255, 220, 120))
+        c.text(6, y, "{i + 1}", Color::rgb(255, 220, 120))
+        c.text(9, y, e.name, if on { name_on } else { name_off })
+        c.text(22, y, e.desc, if on { desc_on } else { desc_off })
+        c.text(9, y + 1, e.keys, key_col)
+        i = i + 1
+    }
+    // A small ship that slides under the title keeps the menu alive.
+    let px = 12 + (m.frame / 2) % 56
+    c.text(px, 4, ">", Color::rgb(120, 220, 255))
+    c.text(px - 1, 4, "-", Color::rgb(70, 110, 150))
+    c.text(px - 2, 4, "-", Color::rgb(50, 80, 110))
+}
+
+/// Runs the game at `choice` with the given options.
+fn menu_launch(choice: Int, opts: Options) {
+    if choice == 0 { snake_run(opts) }
+    else if choice == 1 { brk_run(opts) }
+    else if choice == 2 { pong_run(opts) }
+    else if choice == 3 { plat_run(opts) }
+    else if choice == 4 { tet_run(opts) }
+    else if choice == 5 { shot_run(opts) }
+}
+
+/// Runs the launcher until the player quits.
+pub fn menu_run(opts: Options) {
+    if print_help(opts, "Cantle Game Pak - launcher for the example games", "controls: up/down or W/S select, enter or 1-6 play, Q quit") { return }
+    let kind = backend_kind_of(opts.backend)
+    let scripted = opts.keys != "" || kind == BACKEND_ASCII
+    let entries = menu_entries()
+    var total = 0
+    while true {
+        var m = menu_new()
+        var canvas = Canvas::for_backend(kind, MENU_W, MENU_H, Color::hex(MENU_BG))
+        canvas.clear()
+        menu_paint_static(canvas)
+        canvas.freeze()
+        let upd = |input: Input, dt: Int| menu_step(m, input, dt)
+        let ren = || {
+            canvas.clear()
+            menu_draw(m, canvas)
+            return canvas
+        }
+        var menu_opts = opts
+        menu_opts.frames = opts.frames
+        let bk = run_game(menu_opts, MENU_W, MENU_H, Color::hex(MENU_BG), upd, ren)
+        total = total + bk.frames
+        if m.choice < 0 || m.choice >= MENU_COUNT {
+            if opts.summary { println("summary: game=menu choice={m.choice} frames={total}") }
+            return
+        }
+        var go = options_default()
+        go.backend = opts.backend
+        go.fps = opts.fps
+        go.seed = opts.seed + m.choice * 17 + 1
+        go.quiet = scripted || opts.quiet
+        go.summary = opts.summary
+        if scripted {
+            go.backend = "ascii"
+            go.keys = entries[m.choice].demo
+            go.frames = if opts.frames > 0 && opts.frames < MENU_DEMO_FRAMES { opts.frames } else { MENU_DEMO_FRAMES }
+        }
+        menu_launch(m.choice, go)
+        if scripted {
+            if opts.summary { println("summary: game=menu played={entries[m.choice].name} frames={total}") }
+            return
+        }
+        // Interactive: back to the menu once the game ends.
+        opts.frames = 0
+    }
+}
+
+fn main() {
+    menu_run(Options::parse(std.env.args()))
+}

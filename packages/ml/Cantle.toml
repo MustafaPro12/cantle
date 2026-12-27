@@ -1,0 +1,9 @@
+[package]
+name = "ml"
+version = "1.0.0"
+entry = "src/ml.cnt"
+description = "Character language models on top of the tensor package: a character tokenizer, a smoothed bigram model and a neural context model"
+license = "MIT"
+authors = ["Cantle contributors"]
+[dependencies]
+tensor = { path = "../tensor" }

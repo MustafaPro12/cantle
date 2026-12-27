@@ -1,0 +1,16 @@
+[package]
+name = "cantle-ui-lang"
+description = "Cantle language → Cantle UI bridge: renders std.ui scene graphs written in Cantle code to PNG, SVG, HTML or a native window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-ui = { workspace = true }
+cantle-ui-window = { workspace = true }
+cantle-interp = { path = "../../../compiler/crates/cantle-interp" }
+
+[dev-dependencies]
+cantle-parser = { path = "../../../compiler/crates/cantle-parser" }
+png = { workspace = true }

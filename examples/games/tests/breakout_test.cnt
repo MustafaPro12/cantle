@@ -1,0 +1,162 @@
+// Behaviour tests for the Breakout example game.
+use game.*
+use breakout.*
+use std.test.assert_eq
+
+fn tap(keys: String) -> Input {
+    var i = Input::new()
+    i.update(key_mask(keys))
+    return i
+}
+
+fn idle() -> Input {
+    var i = Input::new()
+    i.update(0)
+    return i
+}
+
+fn aim_at_brick(inout s: BrkState, index: Int) {
+    let b = s.bricks[index]
+    s.launched = true
+    s.ball_x = b.x + b.w * 0.5
+    s.ball_y = b.y + b.h + 0.4
+    s.vx = 0.0
+    s.vy = -30.0
+    s.speed = 30.0
+}
+
+test "breakout builds a full wall and waits for launch" {
+    let s = brk_new(1)
+    assert_eq(s.bricks.len(), 60)
+    assert_eq(s.bricks_left, 60)
+    assert_eq(s.lives, 3)
+    assert_eq(s.launched, false)
+    assert_eq(s.alive, true)
+}
+
+test "space launches the ball" {
+    var s = brk_new(1)
+    brk_step(s, tap("space"), 16)
+    assert_eq(s.launched, true)
+    assert(s.vy < 0.0, "ball should fly upward")
+}
+
+test "the paddle stays inside the field" {
+    var s = brk_new(1)
+    brk_step(s, tap("left"), 1000)
+    assert_eq(s.paddle_x, 1.0)
+    brk_step(s, tap("right"), 2000)
+    assert(s.paddle_x <= 79.0 - s.paddle_w + 0.0001, "paddle should stop at the right wall")
+}
+
+test "the ball bounces off the side walls" {
+    var s = brk_new(1)
+    s.launched = true
+    s.ball_x = 1.6
+    s.ball_y = 20.0
+    s.vx = -30.0
+    s.vy = 0.0
+    brk_step(s, idle(), 16)
+    assert(s.vx > 0.0, "left wall should reverse vx")
+    s.ball_x = 78.4
+    s.vx = 30.0
+    brk_step(s, idle(), 16)
+    assert(s.vx < 0.0, "right wall should reverse vx")
+}
+
+test "the paddle sends the ball back up" {
+    var s = brk_new(1)
+    s.launched = true
+    s.ball_x = s.paddle_x + s.paddle_w * 0.5
+    s.ball_y = 21.8
+    s.vx = 0.0
+    s.vy = 30.0
+    brk_step(s, idle(), 16)
+    assert(s.vy < 0.0, "paddle should bounce the ball upward")
+    assert_eq(s.hits, 1)
+}
+
+test "hitting a brick removes it and scores" {
+    var s = brk_new(1)
+    aim_at_brick(s, 50)
+    brk_step(s, idle(), 16)
+    assert_eq(s.bricks[50].alive, false)
+    assert_eq(s.bricks_left, 59)
+    assert(s.score > 0, "breaking a brick should score")
+    assert(s.vy > 0.0, "ball should bounce downward off the brick")
+    assert_eq(s.erased.len(), 1)
+}
+
+test "missing the ball costs a life and re-serves" {
+    var s = brk_new(1)
+    s.launched = true
+    s.ball_x = 10.0
+    s.ball_y = 23.3
+    s.vx = 0.0
+    s.vy = 30.0
+    brk_step(s, idle(), 16)
+    assert_eq(s.lives, 2)
+    assert_eq(s.launched, false)
+    assert_eq(s.alive, true)
+}
+
+test "the last brick wins the round" {
+    var s = brk_new(1)
+    var i = 1
+    while i < s.bricks.len() {
+        s.bricks[i].alive = false
+        i = i + 1
+    }
+    s.bricks_left = 1
+    aim_at_brick(s, 0)
+    brk_step(s, idle(), 16)
+    assert_eq(s.won, true)
+    assert(s.score >= 250, "winning should add the clear bonus")
+}
+
+test "running out of lives ends the game and R restarts" {
+    var s = brk_new(1)
+    s.lives = 1
+    s.launched = true
+    s.ball_x = 10.0
+    s.ball_y = 23.3
+    s.vx = 0.0
+    s.vy = 30.0
+    brk_step(s, idle(), 16)
+    assert_eq(s.alive, false)
+    brk_step(s, tap("r"), 16)
+    assert_eq(s.alive, true)
+    assert_eq(s.lives, 3)
+    assert_eq(s.bricks_left, 60)
+}
+
+test "pause freezes the ball" {
+    var s = brk_new(1)
+    brk_step(s, tap("space"), 16)
+    brk_step(s, tap("p"), 16)
+    let y = s.ball_y
+    brk_step(s, idle(), 500)
+    assert_eq(s.ball_y, y)
+    brk_step(s, tap("p"), 16)
+    brk_step(s, idle(), 50)
+    assert(s.ball_y != y, "ball should move again after unpausing")
+}
+
+test "breakout draws to cell and web canvases" {
+    var s = brk_new(1)
+    aim_at_brick(s, 50)
+    brk_step(s, idle(), 16)
+    var c = Canvas::cell(80, 24, Color::black(), true)
+    c.clear()
+    brk_backdrop(c)
+    c.freeze()
+    brk_draw(s, c)
+    assert(c.dirty_count() > 0, "cell canvas should repaint changed bricks and ball")
+    assert_eq(s.erased.len(), 0)
+    var w = Canvas::web(80, 24, Color::black())
+    w.clear()
+    brk_backdrop(w)
+    w.freeze()
+    brk_draw(s, w)
+    assert(w.encode().contains("R "), "web canvas should record rectangle commands")
+}

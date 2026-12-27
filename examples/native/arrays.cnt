@@ -1,0 +1,81 @@
+// Fixed-size arrays in the native subset: literals, `[value; n]` repeat
+// initialisers, indexing, bounds checks and loops over ranges.
+//
+//     cantle build examples/native/arrays.cnt -o /tmp/arrays
+//     /tmp/arrays
+//
+// An array `[T; N]` is stored inline wherever it is declared. Every index is
+// checked against `N`; an out-of-range access stops the program with
+// "panic: index out of bounds" (exit status 134) instead of reading past the
+// array.
+fn puts(s: String) {
+    __syscall3(1, 1, s, __strlen(s))
+}
+fn put_uint(x: Int) {
+    if x >= 10 {
+        put_uint(x / 10)
+    }
+    let b: [u8; 1] = [48 + (x % 10).to_uint8()]
+    __syscall3(1, 1, &b[0], 1)
+}
+fn print_array(a: [Int; 8]) {
+    for i in 0..<8 {
+        if i > 0 {
+            puts(" ")
+        }
+        put_uint(a[i])
+    }
+    puts("\n")
+}
+// Sorts `a` in place with insertion sort. Arrays are passed by value, so the
+// caller hands over the address of its own array when it wants this effect.
+fn sort(a: *[Int; 8]) {
+    for i in 1..<8 {
+        let key = a[i]
+        var j = i - 1
+        while j >= 0 && a[j] > key {
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = key
+    }
+}
+fn sum(a: [Int; 8]) -> Int {
+    var total = 0
+    for i in 0..<8 {
+        total += a[i]
+    }
+    return total
+}
+fn main() -> Int {
+    var values: [Int; 8] = [42, 7, 19, 3, 25, 11, 8, 30]
+    puts("before: ")
+    print_array(values)
+    sort(&values)
+    puts("sorted: ")
+    print_array(values)
+    puts("sum: ")
+    put_uint(sum(values))
+    puts("\n")
+    var zeros: [Int; 8] = [0; 8]
+    for i in 0..<8 {
+        zeros[i] = values[7 - i]
+    }
+    puts("reversed: ")
+    print_array(zeros)
+    var first = values[0]
+    for i in 1..<8 {
+        if values[i] < first {
+            first = values[i]
+        }
+    }
+    puts("min: ")
+    put_uint(first)
+    puts(", len: ")
+    put_uint(values.len())
+    puts("\n")
+    if values[0] == 3 && values[7] == 42 && zeros[0] == 42 && sum(values) == 145 && first == 3 {
+        return 0
+    }
+    return 1
+}

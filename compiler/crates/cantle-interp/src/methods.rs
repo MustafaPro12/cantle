@@ -622,6 +622,11 @@ impl Interpreter {
                 updated_recv: None,
             })
         };
+        // UI element handles are integers; chainable style methods such as
+        // `elem.gap(8.0)` are dispatched here (a no-op for every other integer).
+        if let Some(value) = crate::ui::element_method(i, name, &args, span)? {
+            return plain(value);
+        }
         match name {
             "abs" => {
                 arity(name, &args, 0, 0, span)?;

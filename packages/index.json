@@ -96,6 +96,26 @@
       ]
     },
     {
+      "name": "game",
+      "version": "1.0.0",
+      "description": "2D game toolkit: canvases, terminal and browser backends, sprites, tile maps, physics, particles, input and a fixed-timestep loop",
+      "tags": [
+        "game",
+        "2d",
+        "canvas",
+        "sprites",
+        "physics",
+        "tiles"
+      ],
+      "path": "game",
+      "checksum": "sha256:727919138850b6cd72db919835042968c099596358b65cddcde4f03b5d9cdc35",
+      "files": [
+        "Cantle.toml",
+        "src/game.cnt",
+        "tests/game_test.cnt"
+      ]
+    },
+    {
       "name": "http",
       "version": "1.0.0",
       "description": "Friendly web framework on std.http: App, routes, params, JSON responses, templates, static files, error pages and request logging",
@@ -152,6 +172,27 @@
       ]
     },
     {
+      "name": "ml",
+      "version": "1.0.0",
+      "description": "Character language models on top of the tensor package: a character tokenizer, a smoothed bigram model and a neural context model",
+      "tags": [
+        "character",
+        "language",
+        "models",
+        "tensor",
+        "package",
+        "tokenizer"
+      ],
+      "path": "ml",
+      "checksum": "sha256:7233458cd33579baaf1bf58a6326bc57a2dfcc9c9b1eeee4b00375cb086ac368",
+      "files": [
+        "Cantle.toml",
+        "README.md",
+        "src/ml.cnt",
+        "tests/ml_test.cnt"
+      ]
+    },
+    {
       "name": "random",
       "version": "1.0.0",
       "description": "Deterministic pseudo-random numbers: seeded generator, ranges, picks, shuffles and samples",
@@ -162,7 +203,7 @@
         "sampling"
       ],
       "path": "random",
-      "checksum": "sha256:08a5745db2a1b02f5e66f9d83a05a356c10650eb2d051999f581fa7f90f2b3ad",
+      "checksum": "sha256:0c632975bf2828445fb8636e98b875588cdc44fdd38f797f57d1c1576694a196",
       "files": [
         "Cantle.toml",
         "src/random.cnt",
@@ -185,6 +226,27 @@
         "Cantle.toml",
         "src/strings.cnt",
         "tests/strings_test.cnt"
+      ]
+    },
+    {
+      "name": "tensor",
+      "version": "1.0.0",
+      "description": "Neural network layers, optimizers and a training loop on top of std.tensor and std.grad",
+      "tags": [
+        "neural",
+        "network",
+        "layers",
+        "optimizers",
+        "training",
+        "loop"
+      ],
+      "path": "tensor",
+      "checksum": "sha256:fde21baf7400a2b96509b8325905def5b170253bf2bb793cd6834ce43dc0f0c5",
+      "files": [
+        "Cantle.toml",
+        "README.md",
+        "src/tensor.cnt",
+        "tests/tensor_test.cnt"
       ]
     },
     {

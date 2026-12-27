@@ -1,0 +1,410 @@
+// ml — character language models on top of the `tensor` package.
+//
+// Quick start:
+//
+//     use ml.*
+//
+//     fn main() {
+//         let tokenizer = CharTokenizer::from_text("hello world")
+//         var model = BigramModel::new(tokenizer)
+//         model.train("hello world")
+//         println("{model.loss("hello world")}")
+//         println("{model.generate("h", 12, 0.8, 7)}")
+//     }
+//
+// Three building blocks, from simplest to most capable:
+//
+//   * `CharTokenizer` — maps characters to integer ids and back.
+//   * `BigramModel` — counts adjacent character pairs and predicts the next
+//     character from a smoothed transition table. Fast to train, no gradients.
+//   * `MlpLM` — a small neural language model (embedding-free one-hot context
+//     window, one hidden ReLU layer) trained with Adam and cross entropy.
+//
+// The package re-exports the whole `tensor` package, so `use ml.*` also brings
+// in tensors, autodiff, layers, optimizers and the training loop.
+pub use tensor.*
+
+// ---------------------------------------------------------------------------
+// Tokenizer
+// ---------------------------------------------------------------------------
+
+/// A character-level vocabulary: every character of a training text is a token.
+///
+/// The vocabulary keeps the characters in order of first appearance, so the
+/// same text always produces the same ids.
+pub struct CharTokenizer {
+    /// Characters of the vocabulary; index == token id.
+    pub chars: List<String>,
+}
+
+impl CharTokenizer {
+    /// Builds the vocabulary from the distinct characters of `text`.
+    pub fn from_text(text: String) -> CharTokenizer {
+        var chars = List::new()
+        for c in text.chars() {
+            let s = c.to_string()
+            if !has_char(chars, s) {
+                chars.push(s)
+            }
+        }
+        assert(chars.len() > 0, "CharTokenizer.from_text: the text is empty")
+        return CharTokenizer { chars: chars }
+    }
+
+    /// Number of distinct characters.
+    pub fn vocab_size(self) -> Int {
+        return self.chars.len()
+    }
+
+    /// Token id of `ch`, or -1 when the character is not in the vocabulary.
+    pub fn id_of(self, ch: String) -> Int {
+        for i in 0..<self.chars.len() {
+            if self.chars[i] == ch {
+                return i
+            }
+        }
+        return -1
+    }
+
+    /// The character of token id `id`.
+    pub fn char_at(self, id: Int) -> String {
+        assert(id >= 0 && id < self.chars.len(), "CharTokenizer.char_at: id {id} is out of range for a vocabulary of {self.chars.len()} characters")
+        return self.chars[id]
+    }
+
+    /// Turns `text` into token ids; every character must be in the vocabulary.
+    pub fn encode(self, text: String) -> List<Int> {
+        var ids = List::new()
+        for c in text.chars() {
+            let s = c.to_string()
+            let id = self.id_of(s)
+            assert(id >= 0, "CharTokenizer.encode: the character '{s}' is not in the vocabulary")
+            ids.push(id)
+        }
+        return ids
+    }
+
+    /// Turns token ids back into text.
+    pub fn decode(self, ids: List<Int>) -> String {
+        var sb = StringBuilder::new()
+        for id in ids {
+            assert(id >= 0 && id < self.chars.len(), "CharTokenizer.decode: id {id} is out of range for a vocabulary of {self.chars.len()} characters")
+            sb.push_str(self.chars[id])
+        }
+        return sb.build()
+    }
+}
+
+fn has_char(chars: List<String>, ch: String) -> Bool {
+    for c in chars {
+        if c == ch {
+            return true
+        }
+    }
+    return false
+}
+
+// ---------------------------------------------------------------------------
+// Sampling
+// ---------------------------------------------------------------------------
+
+/// xorshift64 step: a tiny deterministic PRNG for reproducible sampling.
+fn next_state(state: Int) -> Int {
+    var s = state
+    if s == 0 {
+        s = 0x2545f4914f6cdd1d
+    }
+    s = s ^ (s << 13)
+    s = s ^ (s >> 7)
+    s = s ^ (s << 17)
+    return s & 0x7fffffffffffffff
+}
+
+/// A small seeded generator used to draw characters from a distribution.
+struct Rng {
+    state: Int,
+}
+
+impl Rng {
+    fn new(seed: Int) -> Rng {
+        return Rng { state: next_state(seed) }
+    }
+
+    /// Uniform Float in [0, 1).
+    fn next_float(inout self) -> Float {
+        self.state = next_state(self.state)
+        return (self.state % 1000000007).to_float() / 1000000007.0
+    }
+
+    /// Picks an index from `probs` (which must sum to a positive value).
+    ///
+    /// With `temperature <= 0` the highest-probability index is returned
+    /// (greedy decoding); otherwise the probabilities are sharpened (T < 1) or
+    /// flattened (T > 1) by `p^(1/T)` before sampling.
+    fn pick(inout self, probs: List<Float>, temperature: Float) -> Int {
+        let n = probs.len()
+        assert(n > 0, "generate: the probability table is empty")
+        if temperature <= 0.0 {
+            var best = 0
+            var best_p = probs[0]
+            for i in 1..<n {
+                if probs[i] > best_p {
+                    best_p = probs[i]
+                    best = i
+                }
+            }
+            return best
+        }
+        var weights = List::new()
+        var total = 0.0
+        for p in probs {
+            let w = std.math.pow(p, 1.0 / temperature)
+            weights.push(w)
+            total = total + w
+        }
+        assert(total > 0.0, "generate: the probability table sums to zero")
+        let u = self.next_float() * total
+        var acc = 0.0
+        for i in 0..<n {
+            acc = acc + weights[i]
+            if u < acc {
+                return i
+            }
+        }
+        return n - 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bigram model
+// ---------------------------------------------------------------------------
+
+/// A smoothed character bigram model.
+///
+/// Training counts every adjacent pair of characters; the transition
+/// probability of `b` after `a` is `(count(a, b) + smoothing) / (count(a) +
+/// smoothing * vocab)`. Prediction is a single table lookup, so this model
+/// trains in milliseconds and serves as a baseline for the neural model.
+pub struct BigramModel {
+    /// Vocabulary of the training text.
+    pub tokenizer: CharTokenizer,
+    /// Additive smoothing added to every count.
+    pub smoothing: Float,
+    /// Raw pair counts, shape [vocab, vocab].
+    pub counts: Tensor,
+    /// Transition probabilities (rows sum to 1), shape [vocab, vocab].
+    pub probs: Tensor,
+    /// Natural logarithm of `probs` (the logits), shape [vocab, vocab].
+    pub log_probs: Tensor,
+}
+
+impl BigramModel {
+    /// Creates an untrained model with uniform transition probabilities.
+    pub fn new(tokenizer: CharTokenizer) -> BigramModel {
+        let v = tokenizer.vocab_size()
+        let uniform = full([v, v], 1.0 / v.to_float())
+        return BigramModel {
+            tokenizer: tokenizer,
+            smoothing: 0.1,
+            counts: zeros([v, v]),
+            probs: uniform,
+            log_probs: uniform.log(),
+        }
+    }
+
+    /// Returns a copy of the model with a different additive smoothing.
+    pub fn with_smoothing(self, smoothing: Float) -> BigramModel {
+        assert(smoothing > 0.0, "BigramModel.with_smoothing: smoothing must be positive")
+        return BigramModel {
+            tokenizer: self.tokenizer,
+            smoothing: smoothing,
+            counts: self.counts,
+            probs: self.probs,
+            log_probs: self.log_probs,
+        }
+    }
+
+    /// Counts the adjacent character pairs of `text` and rebuilds the tables.
+    pub fn train(inout self, text: String) {
+        let ids = self.tokenizer.encode(text)
+        assert(ids.len() >= 2, "BigramModel.train: the text needs at least two characters")
+        let v = self.tokenizer.vocab_size()
+        let counts = zeros([v, v])
+        for i in 0..<ids.len() - 1 {
+            let a = ids[i]
+            let b = ids[i + 1]
+            counts.set_at([a, b], counts.get(a, b).item() + 1.0)
+        }
+        let totals = counts.sum(1, true)
+        let probs = (counts + self.smoothing) / (totals + self.smoothing * v.to_float())
+        self.counts = counts
+        self.probs = probs
+        self.log_probs = probs.log()
+    }
+
+    /// Logits of the next character after `context`: a [vocab] row of log probabilities.
+    pub fn logits(self, context: Int) -> Tensor {
+        assert(context >= 0 && context < self.tokenizer.vocab_size(), "BigramModel.logits: context id {context} is out of range for a vocabulary of {self.tokenizer.vocab_size()} characters")
+        return self.log_probs.get(context)
+    }
+
+    /// Mean negative log-likelihood (in nats) of `text` under the model.
+    pub fn loss(self, text: String) -> Float {
+        let ids = self.tokenizer.encode(text)
+        assert(ids.len() >= 2, "BigramModel.loss: the text needs at least two characters")
+        let v = self.tokenizer.vocab_size()
+        var from_ids = List::new()
+        var to_ids = List::new()
+        for i in 0..<ids.len() - 1 {
+            from_ids.push(ids[i])
+            to_ids.push(ids[i + 1])
+        }
+        let rows = self.log_probs.index_select(0, from_ids)
+        let picked = (rows * one_hot(to_ids, v)).sum(1)
+        return -picked.mean().item()
+    }
+
+    /// Generates `length` characters after `start`.
+    ///
+    /// `temperature` 0 picks the most likely character every step, values
+    /// below 1 make the text more repetitive, values above 1 more random.
+    /// `seed` makes the sampling reproducible.
+    pub fn generate(self, start: String, length: Int, temperature: Float, seed: Int) -> String {
+        let ids = self.tokenizer.encode(start)
+        assert(ids.len() >= 1, "BigramModel.generate: the prompt is empty")
+        assert(length >= 0, "BigramModel.generate: length must not be negative")
+        var rng = Rng::new(seed)
+        var sb = StringBuilder::new()
+        sb.push_str(start)
+        var context = ids[ids.len() - 1]
+        for step in 0..<length {
+            let probs = self.probs.get(context).to_list()
+            let next = rng.pick(probs, temperature)
+            sb.push_str(self.tokenizer.char_at(next))
+            context = next
+        }
+        return sb.build()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Neural language model
+// ---------------------------------------------------------------------------
+
+/// A neural character language model over a fixed context window.
+///
+/// The last `context` characters are one-hot encoded and flattened into a
+/// vector of `context * vocab` values, then passed through a two-layer MLP
+/// (`Linear -> ReLU -> Linear`) that outputs one logit per vocabulary entry.
+/// Training uses Adam and cross entropy, through the `tensor` package's
+/// `fit_classifier`.
+pub struct MlpLM {
+    /// Vocabulary of the training text.
+    pub tokenizer: CharTokenizer,
+    /// Number of previous characters the model sees.
+    pub context: Int,
+    /// Width of the hidden layer.
+    pub hidden: Int,
+    /// The underlying MLP (`Linear(context * vocab, hidden) -> ReLU -> Linear(hidden, vocab)`).
+    pub model: Sequential,
+    /// Training loss of every epoch, in order.
+    pub history: List<Float>,
+}
+
+impl MlpLM {
+    /// Creates an untrained model with He-initialised weights from the
+    /// current tensor RNG state (`manual_seed`).
+    pub fn new(tokenizer: CharTokenizer, context: Int, hidden: Int) -> MlpLM {
+        assert(context >= 1, "MlpLM.new: context must be at least 1")
+        assert(hidden >= 1, "MlpLM.new: hidden must be at least 1")
+        let v = tokenizer.vocab_size()
+        var model = Sequential::new()
+        model.add(Linear::new(context * v, hidden))
+        model.add(ReLU::new())
+        model.add(Linear::new(hidden, v))
+        return MlpLM { tokenizer: tokenizer, context: context, hidden: hidden, model: model, history: [] }
+    }
+
+    /// Every context window of `text` as a training row.
+    ///
+    /// Row `i` holds the one-hot flattened ids of characters `i..<i+context`
+    /// and targets character `i+context`; a text of `n` characters gives
+    /// `n - context` rows.
+    pub fn dataset(self, text: String) -> Dataset {
+        let ids = self.tokenizer.encode(text)
+        assert(ids.len() > self.context, "MlpLM.dataset: the text has {ids.len()} characters, which is not more than the context of {self.context}")
+        let v = self.tokenizer.vocab_size()
+        var rows = List::new()
+        var targets = List::new()
+        for i in 0..<ids.len() - self.context {
+            var window = List::new()
+            for k in 0..<self.context {
+                window.push(ids[i + k])
+            }
+            rows.push(one_hot(window, v).ravel().to_list())
+            targets.push(ids[i + self.context])
+        }
+        return Dataset::new(from_list(rows), targets)
+    }
+
+    /// Mean cross-entropy loss (in nats) of `text`, computed without gradients.
+    pub fn loss(self, text: String) -> Float {
+        let data = self.dataset(text)
+        return no_grad(|| cross_entropy(self.model.forward(data.inputs), data.targets).item())
+    }
+
+    /// Trains the model with Adam for `epochs` passes over the windows of `text`.
+    ///
+    /// `lr` is the learning rate, `batch_size` the number of windows per step
+    /// and `seed` fixes the shuffle order. Returns the mean training loss of
+    /// every epoch and appends it to `history`.
+    pub fn train(inout self, text: String, epochs: Int, lr: Float, batch_size: Int, seed: Int) -> List<Float> {
+        let data = self.dataset(text)
+        let opt = Adam::new(self.model.parameters(), lr)
+        let h = fit_classifier(self.model, data, opt, epochs, batch_size, seed)
+        for loss in h.losses {
+            self.history.push(loss)
+        }
+        return h.losses
+    }
+
+    /// Logits of the next character after the `context` ids in `context_ids`.
+    pub fn logits(self, context_ids: List<Int>) -> Tensor {
+        assert(context_ids.len() == self.context, "MlpLM.logits: expected {self.context} context ids, got {context_ids.len()}")
+        let v = self.tokenizer.vocab_size()
+        return no_grad(|| self.model.forward(one_hot(context_ids, v).ravel()))
+    }
+
+    /// Generates `length` characters after `start` (same sampling rules as
+    /// `BigramModel.generate`).
+    pub fn generate(self, start: String, length: Int, temperature: Float, seed: Int) -> String {
+        let ids = self.tokenizer.encode(start)
+        assert(ids.len() >= 1, "MlpLM.generate: the prompt is empty")
+        assert(length >= 0, "MlpLM.generate: length must not be negative")
+        var rng = Rng::new(seed)
+        var window = List::new()
+        let pad = ids[0]
+        for k in 0..<self.context {
+            let idx = ids.len() - self.context + k
+            if idx >= 0 {
+                window.push(ids[idx])
+            } else {
+                window.push(pad)
+            }
+        }
+        var sb = StringBuilder::new()
+        sb.push_str(start)
+        for step in 0..<length {
+            let probs = self.logits(window).softmax(0).to_list()
+            let next = rng.pick(probs, temperature)
+            sb.push_str(self.tokenizer.char_at(next))
+            var shifted = List::new()
+            for k in 1..<self.context {
+                shifted.push(window[k])
+            }
+            shifted.push(next)
+            window = shifted
+        }
+        return sb.build()
+    }
+}

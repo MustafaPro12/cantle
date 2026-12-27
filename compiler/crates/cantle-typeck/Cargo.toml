@@ -1,0 +1,11 @@
+[package]
+name = "cantle-typeck"
+description = "Static (gradual) type checker for the Cantle language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-diag = { workspace = true }
+cantle-lexer = { workspace = true }
+cantle-parser = { workspace = true }

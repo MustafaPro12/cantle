@@ -558,7 +558,7 @@ pub fn show_nested(v: &Value) -> String {
         Value::Shared(inner) => show_nested(inner),
         Value::Weak(_) => "<weak>".to_string(),
         Value::Boxed(inner) => show_nested(inner),
-        Value::Native(obj) => format!("<{}>", crate::native::type_name(obj)),
+        Value::Native(obj) => crate::native::show(obj),
         Value::Moved => "<moved>".to_string(),
     }
 }
@@ -627,7 +627,7 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
         (Value::Closure(x), Value::Closure(y)) => Rc::ptr_eq(x, y),
         (Value::Shared(x), Value::Shared(y)) => Rc::ptr_eq(x, y) || value_eq(x, y),
         (Value::Boxed(x), Value::Boxed(y)) => value_eq(x, y),
-        (Value::Native(x), Value::Native(y)) => Rc::ptr_eq(x, y),
+        (Value::Native(x), Value::Native(y)) => crate::native::value_eq(x, y),
         _ => false,
     }
 }

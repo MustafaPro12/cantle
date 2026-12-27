@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cantle Game Pak — 2D games written in Cantle</title>
+<meta name="description" content="Six playable 2D games written in the Cantle language, running in the browser on the Cantle interpreter compiled to WebAssembly.">
+<style>
+  :root {
+    --bg: #070910;
+    --panel: #0e1322;
+    --panel-2: #121a2e;
+    --line: #223050;
+    --text: #dbe4f5;
+    --dim: #8a99b8;
+    --accent: #7adcff;
+    --accent-2: #ffd76a;
+    --good: #8dffb0;
+    --bad: #ff8a8a;
+    --mono: "DejaVu Sans Mono", "Noto Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(1200px 700px at 50% -10%, #16203a 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: var(--mono);
+    min-height: 100vh;
+    padding: 22px 16px 40px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 4px; }
+  h1 {
+    font-size: 26px; letter-spacing: 4px; margin: 0; font-weight: 700;
+    background: linear-gradient(90deg, var(--accent), #b6a6ff 55%, var(--accent-2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .tag { color: var(--dim); font-size: 12px; letter-spacing: 1px; text-transform: uppercase; }
+  .lede { color: var(--dim); font-size: 13px; line-height: 1.6; margin: 8px 0 18px; max-width: 78ch; }
+  .lede b { color: var(--text); font-weight: 600; }
+  /* ---- menu ---- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card {
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 14px 12px; cursor: pointer; text-align: left; color: inherit;
+    font-family: inherit; transition: border-color .12s, transform .12s, box-shadow .12s;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .card:hover, .card:focus-visible { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 6px 24px #0af3; outline: none; }
+  .card .num { color: var(--accent-2); font-size: 12px; }
+  .card .name { font-size: 16px; letter-spacing: 2px; font-weight: 700; }
+  .card .desc { color: var(--dim); font-size: 12px; line-height: 1.5; }
+  .card .keys { color: #6f82a8; font-size: 11px; margin-top: 2px; }
+  /* ---- player ---- */
+  .player { display: none; }
+  .player.on { display: block; }
+  .menu { display: none; }
+  .menu.on { display: block; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  button.btn {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 12px; font-family: inherit; font-size: 12px;
+    cursor: pointer; letter-spacing: 1px;
+  }
+  button.btn:hover { border-color: var(--accent); color: var(--accent); }
+  .bar .title { font-size: 15px; letter-spacing: 2px; font-weight: 700; color: var(--accent); }
+  .bar .spacer { flex: 1; }
+  .stat { font-size: 12px; color: var(--dim); white-space: nowrap; }
+  .stat b { color: var(--good); font-weight: 600; }
+  .stage {
+    position: relative; width: 100%; max-width: min(960px, max(480px, calc((100vh - 250px) * 5 / 3)));
+    aspect-ratio: 960 / 576; margin: 0 auto;
+    background: #0a0c16; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    box-shadow: 0 10px 40px #0008;
+  }
+  canvas { display: block; width: 100%; height: 100%; image-rendering: auto; }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 8px; line-height: 1.5; }
+  .error {
+    display: none; margin-top: 12px; padding: 12px; border: 1px solid #6b2a2a; border-radius: 8px;
+    background: #1a0f12; color: var(--bad); font-size: 12px; white-space: pre-wrap; line-height: 1.5;
+  }
+  .error.on { display: block; }
+  .boot { color: var(--dim); font-size: 13px; padding: 30px 0; }
+  footer { color: #5d6b8a; font-size: 11px; margin-top: 22px; line-height: 1.6; }
+  kbd { background: #182238; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 11px; color: var(--text); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>CANTLE GAME PAK</h1>
+    <span class="tag">2D games · terminal &amp; browser</span>
+  </header>
+  <p class="lede">
+    Six playable games written in <b>Cantle</b> with the <b>game</b> toolkit package. Nothing here is
+    re-implemented in JavaScript: the Cantle sources of the toolkit and the games are bundled into one
+    WebAssembly module, the tree-walking interpreter runs one game frame per animation frame, and this page
+    only paints the canvas commands it prints.
+  </p>
+
+  <div id="menu" class="menu on">
+    <div id="cards" class="grid"></div>
+    <div id="boot" class="boot">Loading cantle_games.wasm…</div>
+    <div id="menuError" class="error"></div>
+  </div>
+
+  <div id="player" class="player">
+    <div class="bar">
+      <button class="btn" id="back">← GAMES</button>
+      <span class="title" id="gameTitle"></span>
+      <span class="spacer"></span>
+      <button class="btn" id="restart">RESTART</button>
+      <span class="stat">fps <b id="fps">–</b></span>
+      <span class="stat">cantle <b id="frameMs">–</b> ms/frame</span>
+    </div>
+    <div class="stage"><canvas id="screen" width="960" height="576"></canvas></div>
+    <div class="hint" id="hint"></div>
+    <div class="error" id="playError"></div>
+  </div>
+
+  <footer>
+    Arrow keys / WASD play, <kbd>P</kbd> pauses, <kbd>R</kbd> restarts, <kbd>Q</kbd> or <kbd>Esc</kbd> returns to the list.
+    The same games run in a terminal with <code>cantle run examples/games/src/snake.cnt</code>; see
+    <code>docs/GAMES.md</code> for the toolkit guide and <code>games/README.md</code> for this page.
+  </footer>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Canvas geometry. Cantle draws in cells: 80 columns x 24 rows.
+// ---------------------------------------------------------------------------
+const COLS = 80, ROWS = 24;
+const CELL_W = 12, CELL_H = 24;           // logical pixels per cell (canvas is 960 x 576)
+const W = COLS * CELL_W, H = ROWS * CELL_H;
+const FONT = '"DejaVu Sans Mono","Noto Sans Mono","Noto Sans Symbols2","Noto Sans Symbols",ui-monospace,monospace';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("screen");
+const ctx = canvas.getContext("2d");
+
+// Crisp text on high-density screens: the backing store follows devicePixelRatio.
+function fitCanvas() {
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+}
+fitCanvas();
+window.addEventListener("resize", () => { fitCanvas(); if (lastCommands) paint(lastCommands); });
+
+// ---------------------------------------------------------------------------
+// Keyboard: browser key codes -> Cantle key names (see key_index in game.cnt)
+// ---------------------------------------------------------------------------
+const KEYMAP = {
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down",
+  KeyA: "a", KeyD: "d", KeyW: "w", KeyS: "s",
+  Space: "space", Enter: "enter", NumpadEnter: "enter",
+  KeyQ: "q", KeyP: "p", KeyR: "r", Escape: "esc",
+  KeyX: "x", KeyZ: "z", KeyC: "c", KeyE: "e",
+  Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6",
+};
+const ORDER = ["left", "right", "up", "down", "space", "enter", "q", "p", "r", "esc", "w", "a", "s", "d", "x", "z", "c", "e", "1", "2", "3", "4", "5", "6"];
+const held = new Set();
+// Keys pressed since the last frame. A quick tap that starts and ends between
+// two animation frames is still delivered for one frame.
+const tapped = new Set();
+
+function keyString() {
+  let out = "";
+  for (const name of ORDER) {
+    if (held.has(name) || tapped.has(name)) out += (out ? "+" : "") + name;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Command stream renderer
+// ---------------------------------------------------------------------------
+function fillRect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x * CELL_W, y * CELL_H, w * CELL_W, h * CELL_H);
+}
+// A frame: a one-cell thick border in `color` (cell canvas `frame_rect`).
+function frameRect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  const px = x * CELL_W, py = y * CELL_H, pw = w * CELL_W, ph = h * CELL_H;
+  const t = Math.min(CELL_W, CELL_H) * 0.5;
+  ctx.fillRect(px, py, pw, t);
+  ctx.fillRect(px, py + ph - t, pw, t);
+  ctx.fillRect(px, py, t, ph);
+  ctx.fillRect(px + pw - t, py, t, ph);
+}
+function drawText(x, y, scale, color, text) {
+  ctx.fillStyle = color;
+  ctx.font = Math.round(CELL_H * 0.86 * scale) + "px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  let i = 0;
+  for (const ch of text) {
+    if (ch !== " ") ctx.fillText(ch, (x + i * scale) * CELL_W + (CELL_W * scale) / 2, (y + 0.5 * scale) * CELL_H + 1);
+    i += 1;
+  }
+}
+function drawCircle(cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(cx * CELL_W, cy * CELL_H, Math.max(r * CELL_W, 1), Math.max(r * CELL_H, 1), 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+function drawLine(x0, y0, x1, y1, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(2, CELL_W * 0.25);
+  ctx.beginPath();
+  ctx.moveTo(x0 * CELL_W, y0 * CELL_H);
+  ctx.lineTo(x1 * CELL_W, y1 * CELL_H);
+  ctx.stroke();
+}
+// `S x y scale palette art`: art rows joined by `|`, palette `ch=#rrggbb;...`.
+function drawSprite(x, y, scale, palette, art) {
+  const colors = {};
+  for (const part of palette.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) colors[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  const rows = art.split("|");
+  for (let r = 0; r < rows.length; r += 1) {
+    const chars = Array.from(rows[r]);
+    for (let c = 0; c < chars.length; c += 1) {
+      const ch = chars[c];
+      if (ch === " ") continue;
+      const col = colors[ch] || colors["*"] || "#ffffff";
+      ctx.fillStyle = col;
+      ctx.fillRect((x + c * scale) * CELL_W, (y + r * scale) * CELL_H, scale * CELL_W, scale * CELL_H);
+    }
+  }
+}
+
+let lastCommands = "";
+function paint(text) {
+  lastCommands = text;
+  const lines = text.split("\n");
+  for (const line of lines) {
+    if (line.length < 2) continue;
+    const op = line[0];
+    if (op === "C") {
+      ctx.fillStyle = line.slice(2).trim();
+      ctx.fillRect(0, 0, W, H);
+    } else if (op === "R") {
+      const p = line.split(" ");
+      if (p.length >= 6) fillRect(+p[1], +p[2], +p[3], +p[4], p[5]);
+    } else if (op === "B") {
+      const p = line.split(" ");
+      if (p.length >= 6) frameRect(+p[1], +p[2], +p[3], +p[4], p[5]);
+    } else if (op === "O") {
+      const p = line.split(" ");
+      if (p.length >= 5) drawCircle(+p[1], +p[2], +p[3], p[4]);
+    } else if (op === "L") {
+      const p = line.split(" ");
+      if (p.length >= 6) drawLine(+p[1], +p[2], +p[3], +p[4], p[5]);
+    } else if (op === "T") {
+      const m = /^T (-?\d+) (-?\d+) (\d+) (#[0-9a-fA-F]{6}) ?(.*)$/.exec(line);
+      if (m) drawText(+m[1], +m[2], +m[3], m[4], m[5]);
+    } else if (op === "S") {
+      const m = /^S (-?\d+) (-?\d+) (\d+) (\S+) ?(.*)$/.exec(line);
+      if (m) drawSprite(+m[1], +m[2], +m[3], m[4], m[5]);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The WebAssembly player
+// ---------------------------------------------------------------------------
+const ex = {};             // wasm exports once loaded
+let games = [];            // [{id, name, hint, width, height}]
+let current = null;        // the game being played
+let running = false;
+let rafId = 0;
+let lastTs = 0;
+let keyPtr = 0;
+const encoder = new TextEncoder();
+
+// Statistics, also read by games/verify/verify.mjs.
+const stats = { fps: 0, frameMs: 0, frames: 0, winFrames: 0, winMs: 0, winCantle: 0, winStart: 0 };
+window.__cantle = { stats, get game() { return current ? current.id : null; }, ready: false };
+
+function readResult(len) {
+  if (!len) return "";
+  const ptr = ex.game_result_ptr();
+  return new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len));
+}
+
+async function loadWasm() {
+  const url = new URL("cantle_games.wasm", location.href);
+  // The interpreter imports a clock and its own print hook; the two `web`
+  // imports belong to `std.dom` (not used by the games) and stay inert.
+  const imports = {
+    env: {
+      cantle_host_now_ms: () => Date.now(),
+      cantle_host_write: (ptr, len, stream) => ex.cantle_host_write(ptr, len, stream),
+      cantle_host_web: () => 0,
+      cantle_host_web_take: () => 0,
+    },
+  };
+  let instance;
+  try {
+    const result = await WebAssembly.instantiateStreaming(fetch(url), imports);
+    instance = result.instance;
+  } catch (err) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("cannot load " + url.pathname + ": HTTP " + response.status);
+    const bytes = await response.arrayBuffer();
+    const result = await WebAssembly.instantiate(bytes, imports);
+    instance = result.instance;
+  }
+  Object.assign(ex, instance.exports);
+  const len = ex.game_list();
+  games = JSON.parse(readResult(len));
+  keyPtr = ex.game_alloc(128);
+  window.__cantle.ready = true;
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+function buildMenu() {
+  const cards = $("cards");
+  cards.innerHTML = "";
+  games.forEach((g, i) => {
+    const card = document.createElement("button");
+    card.className = "card";
+    card.dataset.game = g.id;
+    card.innerHTML = '<span class="num">' + (i + 1) + '</span><span class="name"></span><span class="desc"></span><span class="keys"></span>';
+    card.querySelector(".name").textContent = g.name;
+    card.querySelector(".desc").textContent = g.desc || "";
+    card.querySelector(".keys").textContent = g.hint;
+    card.addEventListener("click", () => play(g.id));
+    cards.appendChild(card);
+  });
+  $("boot").style.display = "none";
+}
+
+function showMenu() {
+  running = false;
+  cancelAnimationFrame(rafId);
+  current = null;
+  held.clear();
+  tapped.clear();
+  $("player").classList.remove("on");
+  $("menu").classList.add("on");
+}
+
+function showError(box, message) {
+  box.textContent = message;
+  box.classList.add("on");
+}
+
+function play(id) {
+  const game = games.find((g) => g.id === id);
+  if (!game) return;
+  const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) & 0x7fffffff;
+  const idBytes = encoder.encode(id);
+  const tmp = ex.game_alloc(idBytes.length);
+  new Uint8Array(ex.memory.buffer, tmp, idBytes.length).set(idBytes);
+  const errLen = ex.game_load(tmp, idBytes.length, seed);
+  ex.game_free(tmp, idBytes.length);
+  if (ex.game_status() !== 0) {
+    $("menu").classList.remove("on");
+    $("player").classList.add("on");
+    $("playError").classList.remove("on");
+    showError($("playError"), "The game could not start:\n" + readResult(errLen));
+    return;
+  }
+  current = game;
+  held.clear();
+  tapped.clear();
+  $("playError").classList.remove("on");
+  $("menu").classList.remove("on");
+  $("player").classList.add("on");
+  $("gameTitle").textContent = game.name;
+  $("hint").textContent = game.hint;
+  stats.fps = 0; stats.frameMs = 0; stats.frames = 0;
+  stats.winFrames = 0; stats.winMs = 0; stats.winCantle = 0; stats.winStart = performance.now();
+  $("fps").textContent = "–";
+  $("frameMs").textContent = "–";
+  lastTs = 0;
+  running = true;
+  rafId = requestAnimationFrame(loop);
+}
+
+function loop(ts) {
+  if (!running) return;
+  const now = ts || performance.now();
+  let dt = lastTs ? now - lastTs : 16;
+  lastTs = now;
+  if (dt < 0) dt = 0;
+  if (dt > 100) dt = 100;
+
+  // Copy the pressed keys into the wasm buffer (views are recreated: a call
+  // may grow the module's memory and detach the old ArrayBuffer).
+  const keys = encoder.encode(keyString());
+  new Uint8Array(ex.memory.buffer, keyPtr, keys.length).set(keys);
+
+  const t0 = performance.now();
+  const len = ex.game_frame(keyPtr, keys.length, Math.round(dt));
+  tapped.clear();
+  const t1 = performance.now();
+  if (ex.game_status() !== 0) {
+    showError($("playError"), "The game stopped with an error:\n" + readResult(len));
+    running = false;
+    return;
+  }
+  paint(readResult(len));
+
+  // Rolling one-second window for the FPS and the interpreter frame time.
+  stats.frames += 1;
+  stats.winFrames += 1;
+  stats.winMs += dt;
+  stats.winCantle += t1 - t0;
+  const elapsed = now - stats.winStart;
+  if (elapsed >= 500) {
+    stats.fps = (stats.winFrames * 1000) / elapsed;
+    stats.frameMs = stats.winCantle / stats.winFrames;
+    stats.winFrames = 0; stats.winCantle = 0; stats.winMs = 0; stats.winStart = now;
+    $("fps").textContent = stats.fps.toFixed(0);
+    $("frameMs").textContent = stats.frameMs.toFixed(2);
+  }
+  rafId = requestAnimationFrame(loop);
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+window.addEventListener("keydown", (e) => {
+  const name = KEYMAP[e.code];
+  if (!name) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  e.preventDefault();
+  if (!current) {
+    // Menu: 1-6 start a game straight away.
+    if (name >= "1" && name <= "6" && games[Number(name) - 1]) play(games[Number(name) - 1].id);
+    return;
+  }
+  if (name === "q" || name === "esc") {
+    showMenu();
+    return;
+  }
+  held.add(name);
+  tapped.add(name);
+}, { passive: false });
+
+window.addEventListener("keyup", (e) => {
+  const name = KEYMAP[e.code];
+  if (name) held.delete(name);
+});
+window.addEventListener("blur", () => held.clear());
+
+$("back").addEventListener("click", showMenu);
+$("restart").addEventListener("click", () => { if (current) play(current.id); });
+
+loadWasm().then(buildMenu).catch((err) => {
+  $("boot").style.display = "none";
+  showError($("menuError"), "Cannot start the player: " + (err && err.message ? err.message : err) +
+    "\nServe this folder over HTTP (for example: python3 -m http.server 8766) so the browser may fetch cantle_games.wasm.");
+});
+</script>
+</body>
+</html>

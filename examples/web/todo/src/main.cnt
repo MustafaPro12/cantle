@@ -1,0 +1,393 @@
+// Todo list that remembers its tasks between visits.
+//
+// Tasks live in `localStorage` as JSON (the `json` package encodes and decodes
+// them), are drawn with `set_html` and are wired with event delegation: two
+// listeners on the list handle every row, so a re-render never has to attach
+// or detach a handler.
+//
+//     cantle build --target web examples/web/todo
+//     open examples/web/todo/dist/index.html
+//
+// Open the page from an http(s) origin (or localhost) for localStorage to be
+// shared between visits; some browsers keep `file://` pages separate.
+use std.dom.*
+use std.web.*
+use std.io.println
+use json
+
+const STORAGE_KEY: String = "cantle.todo.v1"
+const STYLES: String = r###"
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #eef1f5; color: #1b2430; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.5; }
+main { max-width: 36rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #3b5bdb; margin: 0 0 0.75rem; }
+.brand::before { content: ""; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #3b5bdb; }
+h1 { font-size: 2.2rem; letter-spacing: -0.02em; margin: 0 0 0.35rem; }
+.lead { color: #5b6777; margin: 0 0 1.75rem; }
+.sheet { background: #fff; border: 1px solid #dbe1ea; border-radius: 0.9rem; box-shadow: 0 1px 2px rgba(27, 36, 48, 0.06); overflow: hidden; }
+.entry { display: flex; gap: 0.5rem; padding: 1rem; border-bottom: 1px solid #e8ecf2; }
+.entry input { flex: 1; min-width: 0; font: inherit; padding: 0.65rem 0.8rem; border: 1px solid #cfd7e3; border-radius: 0.55rem; background: #f8fafc; }
+.entry input:focus { outline: none; border-color: #3b5bdb; background: #fff; box-shadow: 0 0 0 3px rgba(59, 91, 219, 0.15); }
+.btn { font: inherit; font-weight: 600; color: #fff; background: #3b5bdb; border: 0; border-radius: 0.55rem; padding: 0.65rem 1.1rem; cursor: pointer; }
+.btn:hover { background: #2f4bc0; }
+.btn:focus-visible, .filters button:focus-visible, .todo-delete:focus-visible, .todo-check:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 2px; }
+.filters { display: flex; gap: 0.35rem; padding: 0.75rem 1rem; border-bottom: 1px solid #e8ecf2; background: #fafbfd; }
+.filters button { font: inherit; font-size: 0.85rem; font-weight: 600; color: #5b6777; background: transparent; border: 0; border-radius: 0.4rem; padding: 0.3rem 0.7rem; cursor: pointer; }
+.filters button:hover { background: #eef1f7; }
+.filters button.is-active { color: #2f4bc0; background: #e3e9fd; }
+#todo-list { list-style: none; margin: 0; padding: 0; }
+.todo { display: flex; align-items: center; gap: 0.5rem; padding: 0.7rem 1rem; border-bottom: 1px solid #f0f3f7; }
+.todo:last-child { border-bottom: 0; }
+.todo-main { display: flex; align-items: center; gap: 0.65rem; flex: 1; min-width: 0; cursor: pointer; }
+.todo-check { width: 1.05rem; height: 1.05rem; accent-color: #3b5bdb; flex: none; }
+.todo-text { word-break: break-word; }
+.todo.is-done .todo-text { color: #98a2b3; text-decoration: line-through; }
+.todo-delete { font: inherit; font-size: 1.15rem; line-height: 1; color: #98a2b3; background: transparent; border: 0; border-radius: 0.4rem; padding: 0.25rem 0.5rem; cursor: pointer; }
+.todo-delete:hover { color: #c92a2a; background: #fdecec; }
+#todo-empty { margin: 0; padding: 2rem 1rem; text-align: center; color: #8a94a3; }
+#todo-empty.is-hidden { display: none; }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 1rem; border-top: 1px solid #e8ecf2; background: #fafbfd; color: #5b6777; font-size: 0.85rem; }
+.link { font: inherit; font-size: 0.85rem; color: #3b5bdb; background: transparent; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+.link:hover { color: #2f4bc0; }
+.hint { margin: 1rem 0 0; color: #8a94a3; font-size: 0.82rem; }
+#cantle-console { margin-top: 1.5rem; padding: 0.9rem 1rem; background: #101820; color: #d7e3ee; border-radius: 0.6rem; font: 0.82rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 3.2rem; }
+"###
+
+fn add_styles(css: String) {
+    let head = query_selector("head")
+    let style = create_element("style")
+    set_text(style, css)
+    append_child(head, style)
+}
+
+// ---------------------------------------------------------------------------
+// Task maps: {"id": Int, "text": String, "done": Bool}
+// ---------------------------------------------------------------------------
+
+fn field_int(item: Any, key: String) -> Int {
+    match item.get(key) {
+        Some(v) => v
+        None => 0
+    }
+}
+
+fn field_str(item: Any, key: String) -> String {
+    match item.get(key) {
+        Some(v) => v
+        None => ""
+    }
+}
+
+fn field_bool(item: Any, key: String) -> Bool {
+    match item.get(key) {
+        Some(v) => v
+        None => false
+    }
+}
+
+// Task text is typed by the user, so it is escaped before it is put into
+// markup. `set_html` parses its argument as HTML.
+fn escape_text(text: String) -> String {
+    var out = text.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out
+}
+
+fn matches_filter(done: Bool, mode: String) -> Bool {
+    if mode == "active" {
+        !done
+    } else if mode == "done" {
+        done
+    } else {
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State changes (the cells are passed as handles)
+// ---------------------------------------------------------------------------
+
+fn save(todos: Any) {
+    var arr = []
+    for item in todos.get() {
+        arr.push(json.object([
+            ("id", json.of_int(field_int(item, "id"))),
+            ("text", json.of_string(field_str(item, "text"))),
+            ("done", json.of_bool(field_bool(item, "done")))
+        ]))
+    }
+    local_storage_set(STORAGE_KEY, json.stringify(json.array(arr)))
+}
+
+fn load(todos: Any, next_id: Any) {
+    let raw = local_storage_get(STORAGE_KEY)
+    if raw.is_empty() {
+        println("todo: no saved tasks yet")
+    } else {
+        match json.parse(raw) {
+            Ok(value) => {
+                let list = match json.as_array(value) {
+                    Some(items) => items
+                    None => []
+                }
+                var items = []
+                var max_id = 0
+                for item in list {
+                    var id = 0
+                    match json.get_int(item, "id") {
+                        Some(v) => { id = v }
+                        None => { id = 0 }
+                    }
+                    var text = ""
+                    match json.get_string(item, "text") {
+                        Some(v) => { text = v }
+                        None => { text = "" }
+                    }
+                    var done = false
+                    match json.get_bool(item, "done") {
+                        Some(v) => { done = v }
+                        None => { done = false }
+                    }
+                    if id > max_id {
+                        max_id = id
+                    }
+                    var task = Map::new()
+                    task.insert("id", id)
+                    task.insert("text", text)
+                    task.insert("done", done)
+                    items.push(task)
+                }
+                todos.set(items)
+                next_id.set(max_id + 1)
+                println("todo: restored {items.len()} task(s) from localStorage")
+            }
+            Err(e) => {
+                println("todo: saved tasks could not be read ({e}); starting with an empty list")
+            }
+        }
+    }
+}
+
+fn add_todo(todos: Any, next_id: Any, text: String) {
+    let id = next_id.update(|n| n + 1)
+    todos.update(|items| {
+        var copy = items
+        var task = Map::new()
+        task.insert("id", id)
+        task.insert("text", text)
+        task.insert("done", false)
+        copy.push(task)
+        copy
+    })
+}
+
+fn toggle_todo(todos: Any, id: Int, done: Bool) {
+    todos.update(|items| {
+        var copy = []
+        for item in items {
+            if field_int(item, "id") == id {
+                var changed = item
+                changed.insert("done", done)
+                copy.push(changed)
+            } else {
+                copy.push(item)
+            }
+        }
+        copy
+    })
+}
+
+fn remove_todo(todos: Any, id: Int) {
+    todos.update(|items| {
+        var copy = []
+        for item in items {
+            if field_int(item, "id") != id {
+                copy.push(item)
+            }
+        }
+        copy
+    })
+}
+
+fn clear_done(todos: Any) {
+    todos.update(|items| {
+        var copy = []
+        for item in items {
+            if !field_bool(item, "done") {
+                copy.push(item)
+            }
+        }
+        copy
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+fn mark_filter(button: Int, active: Bool) {
+    if active {
+        add_class(button, "is-active")
+    } else {
+        remove_class(button, "is-active")
+    }
+}
+
+fn render(todos: Any, filter: Any, list_el: Int, empty_el: Int, count_el: Int) {
+    let items = todos.get()
+    let mode = filter.get()
+    var html = ""
+    var shown = 0
+    var open = 0
+    for item in items {
+        let done = field_bool(item, "done")
+        if !done {
+            open = open + 1
+        }
+        if matches_filter(done, mode) {
+            shown = shown + 1
+            let id = field_int(item, "id")
+            let text = escape_text(field_str(item, "text"))
+            var cls = "todo"
+            var checked = ""
+            if done {
+                cls = "todo is-done"
+                checked = "checked"
+            }
+            html = "{html}<li class='{cls}'><label class='todo-main'><input type='checkbox' class='todo-check' data-id='{id}' {checked}><span class='todo-text'>{text}</span></label><button type='button' class='todo-delete' data-action='delete' data-id='{id}' aria-label='Delete task'>&times;</button></li>"
+        }
+    }
+    set_html(list_el, html)
+    if shown == 0 {
+        var message = "Nothing here yet. Add a task above."
+        if items.len() > 0 {
+            if mode == "active" {
+                message = "No open tasks. Enjoy the quiet."
+            } else if mode == "done" {
+                message = "Nothing is done yet."
+            }
+        }
+        set_text(empty_el, message)
+        remove_class(empty_el, "is-hidden")
+    } else {
+        add_class(empty_el, "is-hidden")
+    }
+    if open == 1 {
+        set_text(count_el, "1 task left")
+    } else {
+        set_text(count_el, "{open} tasks left")
+    }
+    mark_filter(query_selector("#filter-all"), mode == "all")
+    mark_filter(query_selector("#filter-active"), mode == "active")
+    mark_filter(query_selector("#filter-done"), mode == "done")
+}
+
+fn main() {
+    add_styles(STYLES)
+    set_title("Todo - Cantle web")
+    set_html(query_selector("#app"), r###"<main>
+  <p class="brand">Cantle for the web</p>
+  <h1>Todo</h1>
+  <p class="lead">A task list in one HTML file. Every change is saved to this
+  browser's <code>localStorage</code> as JSON, so the list is still here after a
+  reload.</p>
+  <section class="sheet" aria-label="Todo list">
+    <div class="entry">
+      <input id="todo-input" type="text" placeholder="What needs doing?" maxlength="200" autocomplete="off" aria-label="New task">
+      <button class="btn" id="todo-add" type="button">Add</button>
+    </div>
+    <div class="filters" role="group" aria-label="Filter tasks">
+      <button id="filter-all" type="button" class="is-active">All</button>
+      <button id="filter-active" type="button">Active</button>
+      <button id="filter-done" type="button">Done</button>
+    </div>
+    <ul id="todo-list"></ul>
+    <p id="todo-empty">Nothing here yet. Add a task above.</p>
+    <div class="foot">
+      <span id="todo-count">0 tasks left</span>
+      <button class="link" id="todo-clear" type="button">Clear completed</button>
+    </div>
+  </section>
+  <p class="hint">Press Enter to add. Tick a box to finish a task, use the
+  &times; button to delete it.</p>
+  <pre id="cantle-console" aria-live="polite"></pre>
+</main>"###)
+
+    let todos = std.cell.new([])
+    let filter = std.cell.new("all")
+    let next_id = std.cell.new(1)
+    let list_el = query_selector("#todo-list")
+    let empty_el = query_selector("#todo-empty")
+    let count_el = query_selector("#todo-count")
+    let input = query_selector("#todo-input")
+
+    load(todos, next_id)
+
+    // Redraws the list and writes the new state back to localStorage.
+    let refresh = || {
+        render(todos, filter, list_el, empty_el, count_el)
+        save(todos)
+    }
+
+    let add = || {
+        let text = get_value(input).trim()
+        if text.is_empty() {
+            set_value(input, "")
+            focus(input)
+        } else {
+            add_todo(todos, next_id, text)
+            set_value(input, "")
+            refresh()
+            focus(input)
+        }
+    }
+
+    let set_filter = |mode: String| {
+        filter.set(mode)
+        render(todos, filter, list_el, empty_el, count_el)
+    }
+
+    on_event(query_selector("#todo-add"), "click", || add())
+    on_event(input, "keydown", |event| {
+        if event.key == "Enter" {
+            add()
+        }
+    })
+    on_event(query_selector("#filter-all"), "click", || set_filter("all"))
+    on_event(query_selector("#filter-active"), "click", || set_filter("active"))
+    on_event(query_selector("#filter-done"), "click", || set_filter("done"))
+    on_event(query_selector("#todo-clear"), "click", || {
+        clear_done(todos)
+        refresh()
+    })
+
+    // Event delegation: one listener for the delete buttons and one for the
+    // checkboxes, no matter how many rows the list has.
+    on_event(list_el, "click", |event| {
+        if get_attribute(event.target, "data-action") == "delete" {
+            let raw = get_attribute(event.target, "data-id")
+            match raw.parse_int() {
+                Some(id) => {
+                    remove_todo(todos, id)
+                    refresh()
+                }
+                None => {}
+            }
+        }
+    })
+    on_event(list_el, "change", |event| {
+        let raw = get_attribute(event.target, "data-id")
+        match raw.parse_int() {
+            Some(id) => {
+                toggle_todo(todos, id, get_checked(event.target))
+                refresh()
+            }
+            None => {}
+        }
+    })
+
+    refresh()
+    println("todo: ready; {todos.get().len()} task(s) in the list")
+}

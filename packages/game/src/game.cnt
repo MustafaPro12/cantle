@@ -1,0 +1,3383 @@
+// game — renderer-agnostic 2D game toolkit for Cantle.
+//
+// One package, three backends:
+//   * `term`  — full-screen ANSI terminal (truecolor or 256-color, raw keys)
+//   * `web`   — HTML canvas through a command stream (used by the wasm player)
+//   * `ascii` — plain text frames for tests, snapshots and CI
+//
+// Games draw on a `Canvas` in logical units (80 x 24 by default) and never
+// talk to a terminal or a browser directly. The toolkit provides math types
+// (Color, Vec2, Rect), input edges, a fixed-timestep loop, collision and
+// physics helpers, tile maps, sprites, particles, tweens, a scene stack and
+// score persistence.
+//
+// The package is a single file on purpose: the web player concatenates it
+// with the `random` package and a game into one module for wasm.
+use std.io.print
+use std.io.println
+use std.io.read_line
+use std.time.now_ms
+use std.time.now_ns
+use std.time.sleep_ms
+use random.*
+pub use random.*
+
+/// The escape character that starts every ANSI control sequence.
+const ESC: String = "{Char::from_code(27)}"
+
+// ---------------------------------------------------------------------------
+// Backend and canvas kinds
+// ---------------------------------------------------------------------------
+
+/// Plain text frames written to standard output (tests, snapshots, CI).
+pub const BACKEND_ASCII: Int = 0
+/// Full-screen ANSI terminal with raw keyboard input.
+pub const BACKEND_TERM: Int = 1
+/// HTML canvas command stream for the wasm web player.
+pub const BACKEND_WEB: Int = 2
+
+/// A canvas that rasterises shapes into a cell grid (ascii and term backends).
+pub const CANVAS_CELL: Int = 0
+/// A canvas that records drawing commands for the browser.
+pub const CANVAS_WEB: Int = 1
+
+// ---------------------------------------------------------------------------
+// Keys
+// ---------------------------------------------------------------------------
+
+/// Bit index of the up arrow / W key.
+pub const KEY_UP: Int = 0
+/// Bit index of the down arrow / S key.
+pub const KEY_DOWN: Int = 1
+/// Bit index of the left arrow / A key.
+pub const KEY_LEFT: Int = 2
+/// Bit index of the right arrow / D key.
+pub const KEY_RIGHT: Int = 3
+/// Bit index of the space bar.
+pub const KEY_SPACE: Int = 4
+/// Bit index of the enter key.
+pub const KEY_ENTER: Int = 5
+/// Bit index of the escape key (and Ctrl+C in raw mode).
+pub const KEY_ESCAPE: Int = 6
+/// Bit index of the W key (up).
+pub const KEY_W: Int = 7
+/// Bit index of the A key (left).
+pub const KEY_A: Int = 8
+/// Bit index of the S key (down).
+pub const KEY_S: Int = 9
+/// Bit index of the D key (right).
+pub const KEY_D: Int = 10
+/// Bit index of the Q key (quit).
+pub const KEY_Q: Int = 11
+/// Bit index of the P key (pause).
+pub const KEY_P: Int = 12
+/// Bit index of the R key (restart).
+pub const KEY_R: Int = 13
+/// Bit index of the Z key (action 1).
+pub const KEY_Z: Int = 14
+/// Bit index of the X key (action 2).
+pub const KEY_X: Int = 15
+/// Bit index of the C key (action 3).
+pub const KEY_C: Int = 16
+/// Bit index of the E key (action 4).
+pub const KEY_E: Int = 17
+/// Bit index of the 1 key.
+pub const KEY_1: Int = 18
+/// Bit index of the 2 key.
+pub const KEY_2: Int = 19
+/// Bit index of the 3 key.
+pub const KEY_3: Int = 20
+/// Bit index of the 4 key.
+pub const KEY_4: Int = 21
+/// Bit index of the 5 key.
+pub const KEY_5: Int = 22
+/// Bit index of the 6 key.
+pub const KEY_6: Int = 23
+/// The number of key bits the toolkit understands.
+pub const KEY_COUNT: Int = 24
+
+/// The bit mask of one key: `key_bit(KEY_LEFT)`.
+pub fn key_bit(index: Int) -> Int {
+    return 1 << index
+}
+
+/// The key index for a key name (`"left"`, `"space"`, `"w"`, `"1"`, ...), or
+/// -1 when the name is unknown. Names are case-insensitive.
+pub fn key_index(name: String) -> Int {
+    let n = name.trim().to_lower()
+    if n == "up" || n == "arrowup" { return KEY_UP }
+    if n == "down" || n == "arrowdown" { return KEY_DOWN }
+    if n == "left" || n == "arrowleft" { return KEY_LEFT }
+    if n == "right" || n == "arrowright" { return KEY_RIGHT }
+    if n == "space" || n == "spacebar" { return KEY_SPACE }
+    if n == "enter" || n == "return" { return KEY_ENTER }
+    if n == "esc" || n == "escape" { return KEY_ESCAPE }
+    if n == "w" { return KEY_W }
+    if n == "a" { return KEY_A }
+    if n == "s" { return KEY_S }
+    if n == "d" { return KEY_D }
+    if n == "q" { return KEY_Q }
+    if n == "p" { return KEY_P }
+    if n == "r" { return KEY_R }
+    if n == "z" { return KEY_Z }
+    if n == "x" { return KEY_X }
+    if n == "c" { return KEY_C }
+    if n == "e" { return KEY_E }
+    if n == "1" { return KEY_1 }
+    if n == "2" { return KEY_2 }
+    if n == "3" { return KEY_3 }
+    if n == "4" { return KEY_4 }
+    if n == "5" { return KEY_5 }
+    if n == "6" { return KEY_6 }
+    return -1
+}
+
+/// The name of a key index (inverse of `key_index`).
+pub fn key_name(index: Int) -> String {
+    if index == KEY_UP { return "up" }
+    if index == KEY_DOWN { return "down" }
+    if index == KEY_LEFT { return "left" }
+    if index == KEY_RIGHT { return "right" }
+    if index == KEY_SPACE { return "space" }
+    if index == KEY_ENTER { return "enter" }
+    if index == KEY_ESCAPE { return "esc" }
+    if index == KEY_W { return "w" }
+    if index == KEY_A { return "a" }
+    if index == KEY_S { return "s" }
+    if index == KEY_D { return "d" }
+    if index == KEY_Q { return "q" }
+    if index == KEY_P { return "p" }
+    if index == KEY_R { return "r" }
+    if index == KEY_Z { return "z" }
+    if index == KEY_X { return "x" }
+    if index == KEY_C { return "c" }
+    if index == KEY_E { return "e" }
+    if index >= KEY_1 && index <= KEY_6 { return "{index - KEY_1 + 1}" }
+    return "?"
+}
+
+/// Turns a key list such as `"left+up"` or `"space,w"` into a key bit mask.
+pub fn key_mask(names: String) -> Int {
+    var mask = 0
+    let parts = names.split("+")
+    for part in parts {
+        let inner = part.split(",")
+        for name in inner {
+            let idx = key_index(name)
+            if idx >= 0 { mask = mask | key_bit(idx) }
+        }
+    }
+    return mask
+}
+
+/// Maps a raw character code from the keyboard to a key bit, or 0.
+fn char_key_bit(code: Int) -> Int {
+    if code == 119 || code == 87 { return key_bit(KEY_W) }
+    if code == 97 || code == 65 { return key_bit(KEY_A) }
+    if code == 115 || code == 83 { return key_bit(KEY_S) }
+    if code == 100 || code == 68 { return key_bit(KEY_D) }
+    if code == 32 { return key_bit(KEY_SPACE) }
+    if code == 13 || code == 10 { return key_bit(KEY_ENTER) }
+    if code == 27 || code == 3 { return key_bit(KEY_ESCAPE) }
+    if code == 113 || code == 81 { return key_bit(KEY_Q) }
+    if code == 112 || code == 80 { return key_bit(KEY_P) }
+    if code == 114 || code == 82 { return key_bit(KEY_R) }
+    if code == 122 || code == 90 { return key_bit(KEY_Z) }
+    if code == 120 || code == 88 { return key_bit(KEY_X) }
+    if code == 99 || code == 67 { return key_bit(KEY_C) }
+    if code == 101 || code == 69 { return key_bit(KEY_E) }
+    if code >= 49 && code <= 54 { return key_bit(KEY_1 + code - 49) }
+    return 0
+}
+
+/// Turns the bytes of a raw keyboard read (including `ESC [ A` arrow
+/// sequences) into a key bit mask.
+pub fn parse_keys(s: String) -> Int {
+    let chars = s.chars()
+    let n = chars.len()
+    var mask = 0
+    var i = 0
+    while i < n {
+        let c = chars[i].code()
+        if c == 27 {
+            if i + 2 < n && chars[i + 1].code() == 91 {
+                let k = chars[i + 2].code()
+                if k == 65 { mask = mask | key_bit(KEY_UP) }
+                else if k == 66 { mask = mask | key_bit(KEY_DOWN) }
+                else if k == 67 { mask = mask | key_bit(KEY_RIGHT) }
+                else if k == 68 { mask = mask | key_bit(KEY_LEFT) }
+                i = i + 3
+            } else {
+                mask = mask | key_bit(KEY_ESCAPE)
+                i = i + 1
+            }
+        } else {
+            mask = mask | char_key_bit(c)
+            i = i + 1
+        }
+    }
+    return mask
+}
+
+/// Keyboard state: the keys held this frame and the keys held last frame, so
+/// edge events (pressed, released) can be detected.
+pub struct Input {
+    pub held: Int,
+    pub prev: Int,
+}
+
+impl Input {
+    /// An empty input state.
+    pub fn new() -> Input {
+        return Input { held: 0, prev: 0 }
+    }
+
+    /// Starts a frame from the key mask of the previous frame and the mask of
+    /// this one. Use this when frames are sampled one at a time (the browser
+    /// player) so a held key is a press edge only once.
+    pub fn with_prev(prev: Int, mask: Int) -> Input {
+        return Input { held: mask, prev: prev }
+    }
+
+    /// Starts a new frame with the given key mask.
+    pub fn update(inout self, mask: Int) {
+        self.prev = self.held
+        self.held = mask
+    }
+
+    /// Clears the pressed/released edges without changing the held keys (used
+    /// between fixed steps of one frame).
+    pub fn clear_edges(inout self) {
+        self.prev = self.held
+    }
+
+    /// Releases every key.
+    pub fn reset(inout self) {
+        self.prev = 0
+        self.held = 0
+    }
+
+    /// True while the key is held down.
+    pub fn down(self, key: Int) -> Bool {
+        return (self.held & key_bit(key)) != 0
+    }
+
+    /// True on the frame the key went down.
+    pub fn pressed(self, key: Int) -> Bool {
+        let b = key_bit(key)
+        return (self.held & b) != 0 && (self.prev & b) == 0
+    }
+
+    /// True on the frame the key was let go.
+    pub fn released(self, key: Int) -> Bool {
+        let b = key_bit(key)
+        return (self.held & b) == 0 && (self.prev & b) != 0
+    }
+
+    /// True while the key is held down (alias of `down`).
+    pub fn is_down(self, key: Int) -> Bool {
+        return self.down(key)
+    }
+
+    /// True on the frame the key went down (alias of `pressed`).
+    pub fn is_pressed(self, key: Int) -> Bool {
+        return self.pressed(key)
+    }
+
+    /// True on the frame the key was let go (alias of `released`).
+    pub fn is_released(self, key: Int) -> Bool {
+        return self.released(key)
+    }
+
+    /// True when any key is held.
+    pub fn any_down(self) -> Bool {
+        return self.held != 0
+    }
+
+    /// True when any key went down this frame.
+    pub fn any_pressed(self) -> Bool {
+        return (self.held & ~self.prev) != 0
+    }
+
+    /// Horizontal axis: -1 (left), 0 or 1 (right), from arrows and A/D.
+    pub fn axis_x(self) -> Int {
+        var v = 0
+        if self.down(KEY_LEFT) || self.down(KEY_A) { v = v - 1 }
+        if self.down(KEY_RIGHT) || self.down(KEY_D) { v = v + 1 }
+        return v
+    }
+
+    /// Vertical axis: -1 (up), 0 or 1 (down), from arrows and W/S.
+    pub fn axis_y(self) -> Int {
+        var v = 0
+        if self.down(KEY_UP) || self.down(KEY_W) { v = v - 1 }
+        if self.down(KEY_DOWN) || self.down(KEY_S) { v = v + 1 }
+        return v
+    }
+
+    /// Horizontal axis as a float.
+    pub fn dir_x(self) -> Float {
+        return self.axis_x().to_float()
+    }
+
+    /// Vertical axis as a float.
+    pub fn dir_y(self) -> Float {
+        return self.axis_y().to_float()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Colors
+// ---------------------------------------------------------------------------
+
+/// A 24-bit RGB color. Channels are clamped to 0..255.
+pub struct Color {
+    pub r: Int,
+    pub g: Int,
+    pub b: Int,
+}
+
+/// Clamps an integer into the 0..255 channel range.
+fn byte(v: Int) -> Int {
+    if v < 0 { return 0 }
+    if v > 255 { return 255 }
+    return v
+}
+
+impl Color {
+    /// Builds a color from red, green and blue channels (0..255).
+    pub fn rgb(r: Int, g: Int, b: Int) -> Color {
+        return Color { r: byte(r), g: byte(g), b: byte(b) }
+    }
+
+    /// Builds a color from a packed `0xRRGGBB` integer.
+    pub fn hex(v: Int) -> Color {
+        return Color { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff }
+    }
+
+    /// Builds a color from `"#rrggbb"` or `"rrggbb"`.
+    pub fn hex_str(s: String) -> Color {
+        var t = s.trim()
+        if t.starts_with("#") {
+            t = t.slice(1, t.len())
+        }
+        if t.len() < 6 { return Color { r: 0, g: 0, b: 0 } }
+        return Color {
+            r: hex_pair(t, 0),
+            g: hex_pair(t, 2),
+            b: hex_pair(t, 4),
+        }
+    }
+
+    /// The color as a packed `0xRRGGBB` integer.
+    pub fn pack(self) -> Int {
+        return (self.r << 16) | (self.g << 8) | self.b
+    }
+
+    /// Unpacks a `0xRRGGBB` integer back into a color.
+    pub fn unpack(v: Int) -> Color {
+        return Color { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff }
+    }
+
+    /// The color as `"#rrggbb"`.
+    pub fn hex_string(self) -> String {
+        return "#{self.r:02x}{self.g:02x}{self.b:02x}"
+    }
+
+    /// True when two colors have the same channels.
+    pub fn same(self, other: Color) -> Bool {
+        return self.r == other.r && self.g == other.g && self.b == other.b
+    }
+
+    /// Mixes toward `other`; `t` is 0 (self) to 1 (other).
+    pub fn lerp(self, other: Color, t: Float) -> Color {
+        let u = clamp(t, 0.0, 1.0)
+        return Color {
+            r: byte((self.r.to_float() + (other.r - self.r).to_float() * u).round().to_int()),
+            g: byte((self.g.to_float() + (other.g - self.g).to_float() * u).round().to_int()),
+            b: byte((self.b.to_float() + (other.b - self.b).to_float() * u).round().to_int()),
+        }
+    }
+
+    /// A darker copy; `f` is the amount to remove (0.0 to 1.0).
+    pub fn darken(self, f: Float) -> Color {
+        return self.lerp(Color { r: 0, g: 0, b: 0 }, f)
+    }
+
+    /// A lighter copy; `f` is the amount of white to mix in (0.0 to 1.0).
+    pub fn lighten(self, f: Float) -> Color {
+        return self.lerp(Color { r: 255, g: 255, b: 255 }, f)
+    }
+
+    /// The nearest color in the xterm 6x6x6 cube (16..231).
+    pub fn index256(self) -> Int {
+        let r = (self.r * 5 + 127) / 255
+        let g = (self.g * 5 + 127) / 255
+        let b = (self.b * 5 + 127) / 255
+        return 16 + 36 * r + 6 * g + b
+    }
+
+    /// The SGR sequence that sets the foreground to this truecolor value.
+    pub fn ansi_fg(self) -> String {
+        return "{ESC}[38;2;{self.r};{self.g};{self.b}m"
+    }
+
+    /// The SGR sequence that sets the background to this truecolor value.
+    pub fn ansi_bg(self) -> String {
+        return "{ESC}[48;2;{self.r};{self.g};{self.b}m"
+    }
+
+    /// The SGR sequence that sets the foreground to the 256-color approximation.
+    pub fn ansi256_fg(self) -> String {
+        return "{ESC}[38;5;{self.index256()}m"
+    }
+
+    /// The SGR sequence that sets the background to the 256-color approximation.
+    pub fn ansi256_bg(self) -> String {
+        return "{ESC}[48;5;{self.index256()}m"
+    }
+
+    /// Black (#000000).
+    pub fn black() -> Color { return Color { r: 0, g: 0, b: 0 } }
+    /// White (#ffffff).
+    pub fn white() -> Color { return Color { r: 255, g: 255, b: 255 } }
+    /// Red (#ff0000).
+    pub fn red() -> Color { return Color { r: 255, g: 0, b: 0 } }
+    /// Green (#00ff00).
+    pub fn green() -> Color { return Color { r: 0, g: 255, b: 0 } }
+    /// Blue (#0000ff).
+    pub fn blue() -> Color { return Color { r: 0, g: 0, b: 255 } }
+    /// Yellow (#ffff00).
+    pub fn yellow() -> Color { return Color { r: 255, g: 255, b: 0 } }
+    /// Cyan (#00ffff).
+    pub fn cyan() -> Color { return Color { r: 0, g: 255, b: 255 } }
+    /// Magenta (#ff00ff).
+    pub fn magenta() -> Color { return Color { r: 255, g: 0, b: 255 } }
+    /// Orange (#ff8800).
+    pub fn orange() -> Color { return Color { r: 255, g: 136, b: 0 } }
+    /// Medium gray (#808080).
+    pub fn gray() -> Color { return Color { r: 128, g: 128, b: 128 } }
+    /// Dark gray (#404040).
+    pub fn dark_gray() -> Color { return Color { r: 64, g: 64, b: 64 } }
+    /// Light gray (#c0c0c0).
+    pub fn light_gray() -> Color { return Color { r: 192, g: 192, b: 192 } }
+    /// Deep navy (#101840).
+    pub fn navy() -> Color { return Color { r: 16, g: 24, b: 64 } }
+    /// Night sky (#0a0e1a).
+    pub fn night() -> Color { return Color { r: 10, g: 14, b: 26 } }
+    /// Bright lime (#80ff40).
+    pub fn lime() -> Color { return Color { r: 128, g: 255, b: 64 } }
+    /// Purple (#a040ff).
+    pub fn purple() -> Color { return Color { r: 160, g: 64, b: 255 } }
+    /// Pink (#ff70a0).
+    pub fn pink() -> Color { return Color { r: 255, g: 112, b: 160 } }
+    /// Gold (#ffd040).
+    pub fn gold() -> Color { return Color { r: 255, g: 208, b: 64 } }
+    /// Sky blue (#60c0ff).
+    pub fn sky() -> Color { return Color { r: 96, g: 192, b: 255 } }
+    /// Teal (#20c0b0).
+    pub fn teal() -> Color { return Color { r: 32, g: 192, b: 176 } }
+    /// Brown (#a06030).
+    pub fn brown() -> Color { return Color { r: 160, g: 96, b: 48 } }
+    /// Soft white for text on dark backgrounds (#e8e8f0).
+    pub fn paper() -> Color { return Color { r: 232, g: 232, b: 240 } }
+}
+
+/// Reads two hex digits of `s` starting at byte `at`.
+fn hex_pair(s: String, at: Int) -> Int {
+    return hex_digit(s.slice(at, at + 1)) * 16 + hex_digit(s.slice(at + 1, at + 2))
+}
+
+/// The value of one hex digit character (as a one-character string).
+fn hex_digit(c: String) -> Int {
+    let ch = c.chars()
+    if ch.is_empty() { return 0 }
+    let code = ch[0].code()
+    if code >= 48 && code <= 57 { return code - 48 }
+    if code >= 97 && code <= 102 { return code - 87 }
+    if code >= 65 && code <= 70 { return code - 55 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// Scalar math helpers
+// ---------------------------------------------------------------------------
+
+/// Clamps a float into `lo..hi`.
+pub fn clamp(v: Float, lo: Float, hi: Float) -> Float {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+/// Clamps an integer into `lo..hi`.
+pub fn clamp_int(v: Int, lo: Int, hi: Int) -> Int {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+/// The larger of two integers.
+pub fn max_int(a: Int, b: Int) -> Int {
+    if a > b { return a }
+    return b
+}
+
+/// The smaller of two integers.
+pub fn min_int(a: Int, b: Int) -> Int {
+    if a < b { return a }
+    return b
+}
+
+/// The larger of two floats.
+pub fn max_f(a: Float, b: Float) -> Float {
+    if a > b { return a }
+    return b
+}
+
+/// The smaller of two floats.
+pub fn min_f(a: Float, b: Float) -> Float {
+    if a < b { return a }
+    return b
+}
+
+/// Linear interpolation: `a` at `t` = 0, `b` at `t` = 1.
+pub fn lerp(a: Float, b: Float, t: Float) -> Float {
+    return a + (b - a) * t
+}
+
+/// The sign of a number: -1.0, 0.0 or 1.0.
+pub fn sign(v: Float) -> Float {
+    if v > 0.0 { return 1.0 }
+    if v < 0.0 { return -1.0 }
+    return 0.0
+}
+
+/// Moves `cur` toward `target` by at most `delta`.
+pub fn move_toward(cur: Float, target: Float, delta: Float) -> Float {
+    if cur < target {
+        let n = cur + delta
+        if n > target { return target }
+        return n
+    }
+    let n = cur - delta
+    if n < target { return target }
+    return n
+}
+
+/// Wraps an integer into `lo..hi` (hi exclusive).
+pub fn wrap_int(v: Int, lo: Int, hi: Int) -> Int {
+    let span = hi - lo
+    if span <= 0 { return lo }
+    var x = v - lo
+    x = x % span
+    if x < 0 { x = x + span }
+    return x + lo
+}
+
+/// Wraps a float into `lo..hi`.
+pub fn wrap_f(v: Float, lo: Float, hi: Float) -> Float {
+    let span = hi - lo
+    if span <= 0.0 { return lo }
+    var x = v - lo
+    while x >= hi { x = x - span }
+    while x < lo { x = x + span }
+    return x
+}
+
+/// Rounds `v` to the nearest multiple of `step`.
+pub fn snap(v: Float, step: Float) -> Float {
+    if step == 0.0 { return v }
+    return (v / step).round() * step
+}
+
+// ---------------------------------------------------------------------------
+// Vectors
+// ---------------------------------------------------------------------------
+
+/// A 2D vector of floats.
+pub struct Vec2 {
+    pub x: Float,
+    pub y: Float,
+}
+
+impl Vec2 {
+    /// Builds a vector.
+    pub fn new(x: Float, y: Float) -> Vec2 {
+        return Vec2 { x: x, y: y }
+    }
+
+    /// The zero vector.
+    pub fn zero() -> Vec2 {
+        return Vec2 { x: 0.0, y: 0.0 }
+    }
+
+    /// A vector pointing along `rad` (radians) with the given length.
+    pub fn from_angle(rad: Float, len: Float) -> Vec2 {
+        return Vec2 { x: cos_f(rad) * len, y: sin_f(rad) * len }
+    }
+
+    /// Component-wise sum.
+    pub fn add(self, o: Vec2) -> Vec2 {
+        return Vec2 { x: self.x + o.x, y: self.y + o.y }
+    }
+
+    /// Component-wise difference.
+    pub fn sub(self, o: Vec2) -> Vec2 {
+        return Vec2 { x: self.x - o.x, y: self.y - o.y }
+    }
+
+    /// Scaled copy.
+    pub fn scale(self, s: Float) -> Vec2 {
+        return Vec2 { x: self.x * s, y: self.y * s }
+    }
+
+    /// Negated copy.
+    pub fn neg(self) -> Vec2 {
+        return Vec2 { x: -self.x, y: -self.y }
+    }
+
+    /// Dot product.
+    pub fn dot(self, o: Vec2) -> Float {
+        return self.x * o.x + self.y * o.y
+    }
+
+    /// Squared length (cheaper than `length`).
+    pub fn length_sq(self) -> Float {
+        return self.x * self.x + self.y * self.y
+    }
+
+    /// Euclidean length.
+    pub fn length(self) -> Float {
+        return (self.x * self.x + self.y * self.y).sqrt()
+    }
+
+    /// Distance to another point.
+    pub fn distance(self, o: Vec2) -> Float {
+        let dx = self.x - o.x
+        let dy = self.y - o.y
+        return (dx * dx + dy * dy).sqrt()
+    }
+
+    /// A unit vector in the same direction (zero vector stays zero).
+    pub fn normalize(self) -> Vec2 {
+        let l = self.length()
+        if l <= 0.000001 { return Vec2 { x: 0.0, y: 0.0 } }
+        return Vec2 { x: self.x / l, y: self.y / l }
+    }
+
+    /// Rotated 90 degrees counter-clockwise.
+    pub fn perp(self) -> Vec2 {
+        return Vec2 { x: -self.y, y: self.x }
+    }
+
+    /// Rotated by `rad` radians around the origin.
+    pub fn rotate(self, rad: Float) -> Vec2 {
+        let c = cos_f(rad)
+        let s = sin_f(rad)
+        return Vec2 { x: self.x * c - self.y * s, y: self.x * s + self.y * c }
+    }
+
+    /// The angle of the vector in radians.
+    pub fn angle(self) -> Float {
+        return atan2_f(self.y, self.x)
+    }
+
+    /// Linear interpolation toward `o`.
+    pub fn lerp(self, o: Vec2, t: Float) -> Vec2 {
+        return Vec2 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t }
+    }
+
+    /// Clamps the length to `max_len`.
+    pub fn clamp_length(self, max_len: Float) -> Vec2 {
+        let l = self.length()
+        if l <= max_len || l <= 0.000001 { return self }
+        return self.scale(max_len / l)
+    }
+}
+
+/// An integer grid position (cells, tiles, board coordinates).
+pub struct IVec2 {
+    pub x: Int,
+    pub y: Int,
+}
+
+impl IVec2 {
+    /// Builds a grid position.
+    pub fn new(x: Int, y: Int) -> IVec2 {
+        return IVec2 { x: x, y: y }
+    }
+
+    /// True when both coordinates are equal.
+    pub fn same(self, o: IVec2) -> Bool {
+        return self.x == o.x && self.y == o.y
+    }
+
+    /// Sum of two grid positions.
+    pub fn add(self, o: IVec2) -> IVec2 {
+        return IVec2 { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rectangles and collision
+// ---------------------------------------------------------------------------
+
+/// An axis-aligned rectangle with float coordinates.
+pub struct Rect {
+    pub x: Float,
+    pub y: Float,
+    pub w: Float,
+    pub h: Float,
+}
+
+impl Rect {
+    /// Builds a rectangle from its top-left corner and size.
+    pub fn new(x: Float, y: Float, w: Float, h: Float) -> Rect {
+        return Rect { x: x, y: y, w: w, h: h }
+    }
+
+    /// Builds a rectangle from integer cells.
+    pub fn from_ints(x: Int, y: Int, w: Int, h: Int) -> Rect {
+        return Rect { x: x.to_float(), y: y.to_float(), w: w.to_float(), h: h.to_float() }
+    }
+
+    /// Left edge.
+    pub fn left(self) -> Float { return self.x }
+    /// Right edge.
+    pub fn right(self) -> Float { return self.x + self.w }
+    /// Top edge.
+    pub fn top(self) -> Float { return self.y }
+    /// Bottom edge.
+    pub fn bottom(self) -> Float { return self.y + self.h }
+    /// Horizontal center.
+    pub fn center_x(self) -> Float { return self.x + self.w * 0.5 }
+    /// Vertical center.
+    pub fn center_y(self) -> Float { return self.y + self.h * 0.5 }
+
+    /// The center as a vector.
+    pub fn center(self) -> Vec2 {
+        return Vec2 { x: self.center_x(), y: self.center_y() }
+    }
+
+    /// The size as a vector.
+    pub fn size(self) -> Vec2 {
+        return Vec2 { x: self.w, y: self.h }
+    }
+
+    /// True when `p` lies inside the rectangle.
+    pub fn contains(self, p: Vec2) -> Bool {
+        return p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
+    }
+
+    /// True when the two rectangles overlap (touching edges do not count).
+    pub fn intersects(self, o: Rect) -> Bool {
+        return self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    /// True when the two rectangles overlap (alias of `intersects`).
+    pub fn overlaps(self, o: Rect) -> Bool {
+        return self.intersects(o)
+    }
+
+    /// The overlapping area, or a zero-size rectangle when they do not touch.
+    pub fn intersection(self, o: Rect) -> Rect {
+        let x0 = max_f(self.x, o.x)
+        let y0 = max_f(self.y, o.y)
+        let x1 = min_f(self.x + self.w, o.x + o.w)
+        let y1 = min_f(self.y + self.h, o.y + o.h)
+        if x1 <= x0 || y1 <= y0 { return Rect { x: x0, y: y0, w: 0.0, h: 0.0 } }
+        return Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+
+    /// A copy grown by `dx` on each side horizontally and `dy` vertically.
+    pub fn inflated(self, dx: Float, dy: Float) -> Rect {
+        return Rect { x: self.x - dx, y: self.y - dy, w: self.w + dx * 2.0, h: self.h + dy * 2.0 }
+    }
+
+    /// A copy moved by `(dx, dy)`.
+    pub fn translated(self, dx: Float, dy: Float) -> Rect {
+        return Rect { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h }
+    }
+
+    /// A copy with its top-left corner moved to `(x, y)`.
+    pub fn moved_to(self, x: Float, y: Float) -> Rect {
+        return Rect { x: x, y: y, w: self.w, h: self.h }
+    }
+}
+
+/// True when two axis-aligned rectangles overlap (same as `Rect.intersects`).
+pub fn aabb(a: Rect, b: Rect) -> Bool {
+    return a.intersects(b)
+}
+
+/// True when the point `p` lies inside `r`.
+pub fn point_in_rect(p: Vec2, r: Rect) -> Bool {
+    return r.contains(p)
+}
+
+/// True when two circles overlap or touch.
+pub fn circle_circle(ax: Float, ay: Float, ar: Float, bx: Float, by: Float, br: Float) -> Bool {
+    let dx = ax - bx
+    let dy = ay - by
+    let rr = ar + br
+    return dx * dx + dy * dy <= rr * rr
+}
+
+/// True when a circle overlaps a rectangle.
+pub fn circle_rect(cx: Float, cy: Float, r: Float, rect: Rect) -> Bool {
+    let nx = clamp(cx, rect.x, rect.x + rect.w)
+    let ny = clamp(cy, rect.y, rect.y + rect.h)
+    let dx = cx - nx
+    let dy = cy - ny
+    return dx * dx + dy * dy <= r * r
+}
+
+/// True when a circle overlaps an axis-aligned rectangle (alias).
+pub fn circle_aabb(cx: Float, cy: Float, r: Float, rect: Rect) -> Bool {
+    return circle_rect(cx, cy, r, rect)
+}
+
+/// The overlap between two rectangles as a vector (x and y penetration depth,
+/// pointing from `a` toward `b`). Zero when they do not overlap.
+pub fn penetration(a: Rect, b: Rect) -> Vec2 {
+    let ox = min_f(a.x + a.w, b.x + b.w) - max_f(a.x, b.x)
+    let oy = min_f(a.y + a.h, b.y + b.h) - max_f(a.y, b.y)
+    if ox <= 0.0 || oy <= 0.0 { return Vec2 { x: 0.0, y: 0.0 } }
+    return Vec2 { x: ox, y: oy }
+}
+
+// ---------------------------------------------------------------------------
+// Easing
+// ---------------------------------------------------------------------------
+
+/// Easing: constant speed.
+pub const EASE_LINEAR: Int = 0
+/// Easing: slow start.
+pub const EASE_IN_QUAD: Int = 1
+/// Easing: slow end.
+pub const EASE_OUT_QUAD: Int = 2
+/// Easing: slow start and end.
+pub const EASE_IN_OUT_QUAD: Int = 3
+/// Easing: slower start than quad.
+pub const EASE_IN_CUBIC: Int = 4
+/// Easing: slower end than quad.
+pub const EASE_OUT_CUBIC: Int = 5
+/// Easing: cubic in and out.
+pub const EASE_IN_OUT_CUBIC: Int = 6
+/// Easing: overshoots past the target and settles back.
+pub const EASE_OUT_BACK: Int = 7
+/// Easing: bounces at the end.
+pub const EASE_OUT_BOUNCE: Int = 8
+/// Easing: springs past the target with decreasing wobble.
+pub const EASE_OUT_ELASTIC: Int = 9
+
+/// Linear easing.
+pub fn ease_linear(t: Float) -> Float {
+    return t
+}
+
+/// Quadratic ease-in.
+pub fn ease_in_quad(t: Float) -> Float {
+    return t * t
+}
+
+/// Quadratic ease-out.
+pub fn ease_out_quad(t: Float) -> Float {
+    return 1.0 - (1.0 - t) * (1.0 - t)
+}
+
+/// Quadratic ease-in-out.
+pub fn ease_in_out_quad(t: Float) -> Float {
+    if t < 0.5 { return 2.0 * t * t }
+    return 1.0 - (-2.0 * t + 2.0) * (-2.0 * t + 2.0) * 0.5
+}
+
+/// Cubic ease-in.
+pub fn ease_in_cubic(t: Float) -> Float {
+    return t * t * t
+}
+
+/// Cubic ease-out.
+pub fn ease_out_cubic(t: Float) -> Float {
+    let u = 1.0 - t
+    return 1.0 - u * u * u
+}
+
+/// Cubic ease-in-out.
+pub fn ease_in_out_cubic(t: Float) -> Float {
+    if t < 0.5 { return 4.0 * t * t * t }
+    let u = -2.0 * t + 2.0
+    return 1.0 - u * u * u * 0.5
+}
+
+/// Ease-out with an overshoot.
+pub fn ease_out_back(t: Float) -> Float {
+    let c1 = 1.70158
+    let c3 = c1 + 1.0
+    let u = t - 1.0
+    return 1.0 + c3 * u * u * u + c1 * u * u
+}
+
+/// Ease-out that bounces.
+pub fn ease_out_bounce(t: Float) -> Float {
+    if t < 1.0 / 2.75 {
+        return 7.5625 * t * t
+    }
+    if t < 2.0 / 2.75 {
+        let u = t - 1.5 / 2.75
+        return 7.5625 * u * u + 0.75
+    }
+    if t < 2.5 / 2.75 {
+        let u = t - 2.25 / 2.75
+        return 7.5625 * u * u + 0.9375
+    }
+    let u = t - 2.625 / 2.75
+    return 7.5625 * u * u + 0.984375
+}
+
+/// Ease-out that springs.
+pub fn ease_out_elastic(t: Float) -> Float {
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let c4 = 6.283185307179586 / 3.0
+    return 2.0.pow(-10.0 * t) * sin_f((t * 10.0 - 0.75) * c4) + 1.0
+}
+
+/// Applies an easing kind (one of the `EASE_*` constants) to `t` (clamped to 0..1).
+pub fn ease(kind: Int, t: Float) -> Float {
+    let u = clamp(t, 0.0, 1.0)
+    if kind == EASE_IN_QUAD { return ease_in_quad(u) }
+    if kind == EASE_OUT_QUAD { return ease_out_quad(u) }
+    if kind == EASE_IN_OUT_QUAD { return ease_in_out_quad(u) }
+    if kind == EASE_IN_CUBIC { return ease_in_cubic(u) }
+    if kind == EASE_OUT_CUBIC { return ease_out_cubic(u) }
+    if kind == EASE_IN_OUT_CUBIC { return ease_in_out_cubic(u) }
+    if kind == EASE_OUT_BACK { return ease_out_back(u) }
+    if kind == EASE_OUT_BOUNCE { return ease_out_bounce(u) }
+    if kind == EASE_OUT_ELASTIC { return ease_out_elastic(u) }
+    return u
+}
+
+/// A value that animates from `from` to `to` over `duration_ms` with easing.
+pub struct Tween {
+    pub from: Float,
+    pub to: Float,
+    pub duration_ms: Float,
+    pub elapsed_ms: Float,
+    pub kind: Int,
+    pub value: Float,
+    pub done: Bool,
+}
+
+impl Tween {
+    /// A tween starting at `from` and resting at `from` until updated.
+    pub fn new(from: Float, to: Float, duration_ms: Float, kind: Int) -> Tween {
+        return Tween {
+            from: from,
+            to: to,
+            duration_ms: duration_ms,
+            elapsed_ms: 0.0,
+            kind: kind,
+            value: from,
+            done: false,
+        }
+    }
+
+    /// Restarts the tween with new endpoints.
+    pub fn reset(inout self, from: Float, to: Float, duration_ms: Float) {
+        self.from = from
+        self.to = to
+        self.duration_ms = duration_ms
+        self.elapsed_ms = 0.0
+        self.value = from
+        self.done = false
+    }
+
+    /// Advances the tween by `dt_ms` milliseconds.
+    pub fn update(inout self, dt_ms: Float) {
+        if self.done { return }
+        self.elapsed_ms = self.elapsed_ms + dt_ms
+        var t = 1.0
+        if self.duration_ms > 0.0 { t = clamp(self.elapsed_ms / self.duration_ms, 0.0, 1.0) }
+        self.value = lerp(self.from, self.to, ease(self.kind, t))
+        if t >= 1.0 { self.done = true }
+    }
+
+    /// Progress from 0 to 1.
+    pub fn progress(self) -> Float {
+        if self.duration_ms <= 0.0 { return 1.0 }
+        return clamp(self.elapsed_ms / self.duration_ms, 0.0, 1.0)
+    }
+}
+
+/// Returns the tween to its start value and plays it again.
+pub fn restart_tween(inout t: Tween) {
+    t.reset(t.from, t.to, t.duration_ms)
+}
+
+// ---------------------------------------------------------------------------
+// Math wrappers (keep game code free of `std.math` imports)
+// ---------------------------------------------------------------------------
+
+/// Sine of an angle in radians.
+pub fn sin_f(rad: Float) -> Float {
+    return std.math.sin(rad)
+}
+
+/// Cosine of an angle in radians.
+pub fn cos_f(rad: Float) -> Float {
+    return std.math.cos(rad)
+}
+
+/// Arc tangent of y/x in radians.
+pub fn atan2_f(y: Float, x: Float) -> Float {
+    return std.math.atan2(y, x)
+}
+
+/// Square root.
+pub fn sqrt_f(v: Float) -> Float {
+    if v <= 0.0 { return 0.0 }
+    return std.math.sqrt(v)
+}
+
+/// Absolute value of a float.
+pub fn abs_f(v: Float) -> Float {
+    if v < 0.0 { return -v }
+    return v
+}
+
+/// `base` raised to `exp`.
+pub fn pow_f(base: Float, exp: Float) -> Float {
+    return std.math.pow(base, exp)
+}
+
+// ---------------------------------------------------------------------------
+// Sprites and palettes
+// ---------------------------------------------------------------------------
+
+/// Splits sprite art into rows, dropping trailing blank lines.
+pub fn sprite_rows(art: String) -> List<String> {
+    var rows = art.split("\n")
+    while !rows.is_empty() && rows[rows.len() - 1].trim().is_empty() {
+        rows.pop()
+    }
+    return rows
+}
+
+/// Parses a palette such as `"a=#ff0000;b=#00ff00"` into a map of character
+/// keys to packed colors. Unknown keys are ignored by the drawing code.
+pub fn parse_palette(palette: String) -> Map<String, Int> {
+    var m: Map<String, Int> = Map::new()
+    let parts = palette.split(";")
+    for part in parts {
+        let p = part.trim()
+        if !p.is_empty() {
+            if let Some(pos) = p.find("=") {
+                let key = p.slice(0, pos).trim()
+                let val = p.slice(pos + 1, p.len()).trim()
+                if !key.is_empty() {
+                    m.insert(key, Color::hex_str(val).pack())
+                }
+            }
+        }
+    }
+    return m
+}
+
+/// A parsed piece of ASCII or Unicode art: one string per row.
+pub struct Sprite {
+    pub rows: List<String>,
+    pub w: Int,
+    pub h: Int,
+}
+
+impl Sprite {
+    /// Parses art whose rows are separated by newlines.
+    pub fn parse(art: String) -> Sprite {
+        let rows = sprite_rows(art)
+        var w = 0
+        for row in rows {
+            let n = row.char_count()
+            if n > w { w = n }
+        }
+        return Sprite { rows: rows, w: w, h: rows.len() }
+    }
+
+    /// The character at column `cx`, row `cy`, or a space when out of range.
+    pub fn at(self, cx: Int, cy: Int) -> String {
+        if cx < 0 || cy < 0 || cy >= self.h { return " " }
+        let chars = self.rows[cy].chars()
+        if cx >= chars.len() { return " " }
+        return "{chars[cx]}"
+    }
+
+    /// The art as a single string with `|` between rows (web command form).
+    pub fn joined(self) -> String {
+        return self.rows.join("|")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Canvas
+// ---------------------------------------------------------------------------
+
+/// A drawing surface. A cell canvas rasterises into a `width x height` grid
+/// of glyphs with foreground and background colors; a web canvas records
+/// drawing commands for the browser player. Games draw on either with the
+/// same calls.
+pub struct Canvas {
+    /// `CANVAS_CELL` or `CANVAS_WEB`.
+    pub kind: Int,
+    /// Cell canvases: ignore colors and draw solid shapes with `#`.
+    pub plain: Bool,
+    /// Logical width in cells / units.
+    pub width: Int,
+    /// Logical height in cells / units.
+    pub height: Int,
+    /// Background color restored by `clear`.
+    pub bg: Color,
+    /// Cell canvases: the glyph of every cell.
+    pub glyphs: List<String>,
+    /// Cell canvases: packed foreground color of every cell.
+    pub fgs: List<Int>,
+    /// Cell canvases: packed background color of every cell.
+    pub bgs: List<Int>,
+    /// Cell canvases: true while the cell is in `dirty`.
+    pub marks: List<Bool>,
+    /// Cell canvases: cells drawn since the last `clear`, valid up to `dlen`.
+    pub dirty: List<Int>,
+    /// Cell canvases: cells that may differ from the last presented frame
+    /// (drawn this frame plus cells blanked by `clear`), valid up to `clen`.
+    pub changed: List<Int>,
+    /// Number of live entries in `dirty`.
+    pub dlen: Int,
+    /// Number of live entries in `changed`.
+    pub clen: Int,
+    /// Cell canvases: membership flags for `changed`.
+    pub changed_marks: List<Bool>,
+    /// Static layer frozen by `freeze`: cells restored by `clear`.
+    pub layer_glyphs: List<String>,
+    pub layer_fgs: List<Int>,
+    pub layer_bgs: List<Int>,
+    /// Web canvases: commands replayed after every clear.
+    pub layer_cmds: List<String>,
+    /// True once `freeze` captured a static layer.
+    pub layer_on: Bool,
+    /// Web canvases: recorded drawing commands.
+    pub cmds: List<String>,
+}
+
+impl Canvas {
+    /// A cell canvas of `width x height` cells filled with `bg`.
+    pub fn cell(width: Int, height: Int, bg: Color, plain: Bool) -> Canvas {
+        let n = width * height
+        return Canvas {
+            kind: CANVAS_CELL,
+            plain: plain,
+            width: width,
+            height: height,
+            bg: bg,
+            glyphs: List::filled(" ", n),
+            fgs: List::filled(0xffffff, n),
+            bgs: List::filled(bg.pack(), n),
+            marks: List::filled(false, n),
+            dirty: List::filled(0, n),
+            changed: List::filled(0, n),
+            dlen: 0,
+            clen: 0,
+            changed_marks: List::filled(false, n),
+            layer_glyphs: List::new(),
+            layer_fgs: List::new(),
+            layer_bgs: List::new(),
+            layer_cmds: List::new(),
+            layer_on: false,
+            cmds: List::new(),
+        }
+    }
+
+    /// A web canvas of `width x height` logical units.
+    pub fn web(width: Int, height: Int, bg: Color) -> Canvas {
+        return Canvas {
+            kind: CANVAS_WEB,
+            plain: false,
+            width: width,
+            height: height,
+            bg: bg,
+            glyphs: List::new(),
+            fgs: List::new(),
+            bgs: List::new(),
+            marks: List::new(),
+            dirty: List::new(),
+            changed: List::new(),
+            dlen: 0,
+            clen: 0,
+            changed_marks: List::new(),
+            layer_glyphs: List::new(),
+            layer_fgs: List::new(),
+            layer_bgs: List::new(),
+            layer_cmds: List::new(),
+            layer_on: false,
+            cmds: List::new(),
+        }
+    }
+
+    /// True when this is a cell canvas.
+    pub fn is_cell(self) -> Bool {
+        return self.kind == CANVAS_CELL
+    }
+
+    /// The canvas a backend expects: a web command canvas for the web
+    /// backend, a Unicode cell canvas for the terminal and ascii backends.
+    pub fn for_backend(backend_kind: Int, width: Int, height: Int, bg: Color) -> Canvas {
+        if backend_kind == BACKEND_WEB {
+            return Canvas::web(width, height, bg)
+        }
+        return Canvas::cell(width, height, bg, true)
+    }
+
+    /// True when this is a web canvas.
+    pub fn is_web(self) -> Bool {
+        return self.kind == CANVAS_WEB
+    }
+
+    /// True when cell `idx` shows nothing but the background.
+    fn blank(self, idx: Int) -> Bool {
+        if self.glyphs[idx] != " " { return false }
+        if self.plain { return true }
+        return self.bgs[idx] == self.bg.pack()
+    }
+
+    /// Resets the canvas for the next frame: cell canvases blank the cells
+    /// drawn last frame and queue them (with the cells drawn next) for
+    /// repainting, web canvases record a clear command.
+    pub fn clear(inout self) {
+        if self.kind == CANVAS_WEB {
+            self.cmds = List::new()
+            self.cmds.push("C {self.bg.hex_string()}")
+            if self.layer_on {
+                self.cmds.extend(self.layer_cmds)
+            }
+            return
+        }
+        var k = 0
+        while k < self.clen {
+            self.changed_marks[self.changed[k]] = false
+            k = k + 1
+        }
+        self.clen = 0
+        let bgp = self.bg.pack()
+        let layered = self.layer_on
+        k = 0
+        while k < self.dlen {
+            let idx = self.dirty[k]
+            if layered {
+                self.glyphs[idx] = self.layer_glyphs[idx]
+                self.fgs[idx] = self.layer_fgs[idx]
+                self.bgs[idx] = self.layer_bgs[idx]
+            } else {
+                self.glyphs[idx] = " "
+                self.fgs[idx] = 0xffffff
+                self.bgs[idx] = bgp
+            }
+            self.marks[idx] = false
+            if !self.changed_marks[idx] {
+                self.changed_marks[idx] = true
+                self.changed[self.clen] = idx
+                self.clen = self.clen + 1
+            }
+            k = k + 1
+        }
+        self.dlen = 0
+    }
+
+    /// Freezes everything drawn so far into a static layer. `clear` restores
+    /// that layer instead of blanking it, so a background or a frame is drawn
+    /// once and never repainted; web canvases replay the recorded commands
+    /// after every clear.
+    pub fn freeze(inout self) {
+        if self.kind == CANVAS_WEB {
+            self.layer_cmds = self.cmds
+            self.layer_on = true
+            return
+        }
+        self.layer_glyphs = self.glyphs
+        self.layer_fgs = self.fgs
+        self.layer_bgs = self.bgs
+        self.layer_on = true
+    }
+
+    /// Draws a box into the static layer frozen by `freeze`, so the change
+    /// survives every `clear` without being redrawn each frame. Use it to
+    /// erase a collected coin or a destroyed brick. On a cell canvas the cells
+    /// are queued for repainting once; on a web canvas the command is appended
+    /// to the layer commands replayed after every clear. Without a frozen
+    /// layer this behaves like `box`.
+    pub fn layer_box(inout self, x: Int, y: Int, w: Int, h: Int, color: Color, glyph: String) {
+        if self.kind == CANVAS_WEB {
+            if self.layer_on {
+                self.layer_cmds.push("R {x} {y} {w} {h} {color.hex_string()}")
+                return
+            }
+            self.box(x, y, w, h, color, glyph)
+            return
+        }
+        if !self.layer_on {
+            self.box(x, y, w, h, color, glyph)
+            return
+        }
+        let x0 = max_int(x, 0)
+        let y0 = max_int(y, 0)
+        let x1 = min_int(x + w, self.width)
+        let y1 = min_int(y + h, self.height)
+        let g = if self.plain { glyph } else { " " }
+        let bg = color.pack()
+        var yy = y0
+        while yy < y1 {
+            let row = yy * self.width
+            var xx = x0
+            while xx < x1 {
+                let idx = row + xx
+                self.glyphs[idx] = g
+                self.fgs[idx] = 0xffffff
+                self.bgs[idx] = bg
+                self.layer_glyphs[idx] = g
+                self.layer_fgs[idx] = 0xffffff
+                self.layer_bgs[idx] = bg
+                if !self.changed_marks[idx] {
+                    self.changed_marks[idx] = true
+                    self.changed[self.clen] = idx
+                    self.clen = self.clen + 1
+                }
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
+    /// The number of cells that will be repainted on the next `present`.
+    pub fn dirty_count(self) -> Int {
+        return self.clen
+    }
+
+    /// Forgets every mark so the whole grid is treated as untouched.
+    pub fn reset(inout self) {
+        if self.kind != CANVAS_CELL { return }
+        let bgp = self.bg.pack()
+        var k = 0
+        while k < self.clen {
+            let idx = self.changed[k]
+            self.changed_marks[idx] = false
+            self.glyphs[idx] = " "
+            self.fgs[idx] = 0xffffff
+            self.bgs[idx] = bgp
+            self.marks[idx] = false
+            k = k + 1
+        }
+        self.layer_on = false
+        self.layer_glyphs = List::new()
+        self.layer_fgs = List::new()
+        self.layer_bgs = List::new()
+        self.layer_cmds = List::new()
+        self.clen = 0
+        self.dlen = 0
+    }
+
+    /// Fills a rectangle of whole cells with `color`.
+    pub fn rect(inout self, x: Int, y: Int, w: Int, h: Int, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("R {x} {y} {w} {h} {color.hex_string()}")
+            return
+        }
+        let x0 = max_int(x, 0)
+        let y0 = max_int(y, 0)
+        let x1 = min_int(x + w, self.width)
+        let y1 = min_int(y + h, self.height)
+        let g = " "
+        let bg = color.pack()
+        var yy = y0
+        while yy < y1 {
+            let row = yy * self.width
+            var xx = x0
+            while xx < x1 {
+                let idx = row + xx
+                self.glyphs[idx] = g
+                self.fgs[idx] = 0xffffff
+                self.bgs[idx] = bg
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
+    /// Fills a rectangle like `rect`, but plain text frames write `glyph`
+    /// into the cells, so ascii snapshots stay readable. In the terminal and
+    /// the browser the rectangle is a solid colored block.
+    pub fn box(inout self, x: Int, y: Int, w: Int, h: Int, color: Color, glyph: String) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("R {x} {y} {w} {h} {color.hex_string()}")
+            return
+        }
+        let x0 = max_int(x, 0)
+        let y0 = max_int(y, 0)
+        let x1 = min_int(x + w, self.width)
+        let y1 = min_int(y + h, self.height)
+        let g = if self.plain { glyph } else { " " }
+        let bg = color.pack()
+        var yy = y0
+        while yy < y1 {
+            let row = yy * self.width
+            var xx = x0
+            while xx < x1 {
+                let idx = row + xx
+                self.glyphs[idx] = g
+                self.fgs[idx] = 0xffffff
+                self.bgs[idx] = bg
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+    /// Fills a rectangle given in float units. On a cell canvas the rectangle
+    /// is rounded to whole cells and is at least one cell wide and high.
+    pub fn rect_f(inout self, x: Float, y: Float, w: Float, h: Float, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("R {x:.2} {y:.2} {w:.2} {h:.2} {color.hex_string()}")
+            return
+        }
+        let ix = x.round().to_int()
+        let iy = y.round().to_int()
+        var iw = w.round().to_int()
+        var ih = h.round().to_int()
+        if iw < 1 { iw = 1 }
+        if ih < 1 { ih = 1 }
+        self.rect(ix, iy, iw, ih, color)
+    }
+
+    /// Draws a filled panel with a one cell border, the usual background for
+    /// menus, pause screens and game over cards. `fill` covers what was drawn
+    /// before, `border` outlines it.
+    pub fn panel(inout self, x: Int, y: Int, w: Int, h: Int, fill: Color, border: Color) {
+        if w <= 0 || h <= 0 { return }
+        self.box(x, y, w, h, fill, " ")
+        self.frame_rect(x, y, w, h, border)
+    }
+
+    /// Draws the outline of a rectangle.
+    pub fn frame_rect(inout self, x: Int, y: Int, w: Int, h: Int, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("B {x} {y} {w} {h} {color.hex_string()}")
+            return
+        }
+        if w <= 0 || h <= 0 { return }
+        self.box(x, y, w, 1, color, "#")
+        self.box(x, y + h - 1, w, 1, color, "#")
+        if h > 2 {
+            self.box(x, y + 1, 1, h - 2, color, "#")
+            self.box(x + w - 1, y + 1, 1, h - 2, color, "#")
+        }
+    }
+
+    /// Draws the outline of a rectangle given in float units.
+    pub fn frame_rect_f(inout self, x: Float, y: Float, w: Float, h: Float, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("B {x:.2} {y:.2} {w:.2} {h:.2} {color.hex_string()}")
+            return
+        }
+        self.frame_rect(x.round().to_int(), y.round().to_int(), max_int(1, w.round().to_int()), max_int(1, h.round().to_int()), color)
+    }
+
+    /// Draws one cell.
+    pub fn pixel(inout self, x: Int, y: Int, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("R {x} {y} 1 1 {color.hex_string()}")
+            return
+        }
+        // Single cell fast path: the general `rect` loop costs several calls
+        // per cell, and games draw hundreds of pixels per frame.
+        if x < 0 || x >= self.width || y < 0 || y >= self.height { return }
+        let idx = y * self.width + x
+        // Plain text frames (ascii snapshots) show a dot, real terminals paint
+        // the whole cell with the background color.
+        self.glyphs[idx] = if self.plain { "·" } else { " " }
+        self.fgs[idx] = if self.plain { color.pack() } else { 0xffffff }
+        self.bgs[idx] = color.pack()
+        if !self.marks[idx] {
+            self.marks[idx] = true
+            self.dirty[self.dlen] = idx
+            self.dlen = self.dlen + 1
+            if !self.changed_marks[idx] {
+                self.changed_marks[idx] = true
+                self.changed[self.clen] = idx
+                self.clen = self.clen + 1
+            }
+        }
+    }
+
+    /// Draws many single cells in one call. `xs` and `ys` must have the same
+    /// length; `colors` holds either one color for every cell or one color per
+    /// cell. Batching matters on the cell backends, where every call copies the
+    /// canvas buffers once, so a starfield or a particle burst drawn with
+    /// `points` is far cheaper than the same cells drawn with `pixel`.
+    pub fn points(inout self, xs: List<Int>, ys: List<Int>, colors: List<Color>) {
+        let n = min_int(xs.len(), ys.len())
+        if n <= 0 || colors.len() == 0 { return }
+        let per_cell = colors.len() >= n
+        if self.kind == CANVAS_WEB {
+            var i = 0
+            while i < n {
+                let ci = if per_cell { i } else { 0 }
+                self.cmds.push("R {xs[i]} {ys[i]} 1 1 {colors[ci].hex_string()}")
+                i = i + 1
+            }
+            return
+        }
+        let w = self.width
+        let h = self.height
+        let g = if self.plain { "·" } else { " " }
+        var i = 0
+        while i < n {
+            let x = xs[i]
+            let y = ys[i]
+            if x >= 0 && x < w && y >= 0 && y < h {
+                let idx = y * w + x
+                let ci = if per_cell { i } else { 0 }
+                self.glyphs[idx] = g
+                self.fgs[idx] = if self.plain { colors[ci].pack() } else { 0xffffff }
+                self.bgs[idx] = colors[ci].pack()
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    /// Fills a circle centered at `(cx, cy)` with radius `r`.
+    pub fn circle(inout self, cx: Float, cy: Float, r: Float, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("O {cx:.2} {cy:.2} {r:.2} {color.hex_string()}")
+            return
+        }
+        if r <= 0.0 { return }
+        let bg = color.pack()
+        let g = if self.plain { "o" } else { " " }
+        let icx = cx.round().to_int()
+        let icy = cy.round().to_int()
+        let ir = r.ceil().to_int()
+        var dy = -ir
+        while dy <= ir {
+            if dy.to_float() * dy.to_float() <= r * r {
+                let half = (r * r - dy.to_float() * dy.to_float()).sqrt()
+                let yy = icy + dy
+                if yy >= 0 && yy < self.height {
+                    let xa = (cx - half).round().to_int()
+                    let xb = (cx + half).round().to_int()
+                    let row = yy * self.width
+                    var xx = max_int(xa, 0)
+                    let xe = min_int(xb, self.width - 1)
+                    while xx <= xe {
+                        let idx = row + xx
+                        self.glyphs[idx] = g
+                        self.fgs[idx] = 0xffffff
+                        self.bgs[idx] = bg
+                        if !self.marks[idx] {
+                            self.marks[idx] = true
+                            self.dirty[self.dlen] = idx
+                            self.dlen = self.dlen + 1
+                            if !self.changed_marks[idx] {
+                                self.changed_marks[idx] = true
+                                self.changed[self.clen] = idx
+                                self.clen = self.clen + 1
+                            }
+                        }
+                        xx = xx + 1
+                    }
+                }
+            }
+            dy = dy + 1
+        }
+    }
+
+    /// Draws a straight line between two points.
+    pub fn line(inout self, x0: Float, y0: Float, x1: Float, y1: Float, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("L {x0:.2} {y0:.2} {x1:.2} {y1:.2} {color.hex_string()}")
+            return
+        }
+        var ix0 = x0.round().to_int()
+        var iy0 = y0.round().to_int()
+        let ix1 = x1.round().to_int()
+        let iy1 = y1.round().to_int()
+        let dx = abs_int(ix1 - ix0)
+        let dy = abs_int(iy1 - iy0)
+        let sx = if ix0 < ix1 { 1 } else { -1 }
+        let sy = if iy0 < iy1 { 1 } else { -1 }
+        var err = dx - dy
+        let bg = color.pack()
+        let g = if self.plain { "#" } else { " " }
+        var guard = 0
+        while guard < 4096 {
+            if ix0 >= 0 && iy0 >= 0 && ix0 < self.width && iy0 < self.height {
+                let idx = iy0 * self.width + ix0
+                self.glyphs[idx] = g
+                self.fgs[idx] = 0xffffff
+                self.bgs[idx] = bg
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+            }
+            if ix0 == ix1 && iy0 == iy1 { break }
+            let e2 = err * 2
+            if e2 > -dy {
+                err = err - dy
+                ix0 = ix0 + sx
+            }
+            if e2 < dx {
+                err = err + dx
+                iy0 = iy0 + sy
+            }
+            guard = guard + 1
+        }
+    }
+
+    /// Draws text with its top-left corner at cell `(x, y)` in `color`.
+    pub fn text(inout self, x: Int, y: Int, s: String, color: Color) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("T {x} {y} 1 {color.hex_string()} {s}")
+            return
+        }
+        if y < 0 || y >= self.height { return }
+        let fg = color.pack()
+        let row = y * self.width
+        var i = 0
+        for ch in s.chars() {
+            let xx = x + i
+            if xx >= 0 && xx < self.width {
+                let idx = row + xx
+                self.glyphs[idx] = "{ch}"
+                self.fgs[idx] = fg
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    /// Draws text scaled by `scale` (cell canvases spread the characters out;
+    /// web canvases scale the font).
+    pub fn text_scaled(inout self, x: Int, y: Int, s: String, color: Color, scale: Int) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("T {x} {y} {scale} {color.hex_string()} {s}")
+            return
+        }
+        if scale <= 1 {
+            self.text(x, y, s, color)
+            return
+        }
+        if y < 0 || y >= self.height { return }
+        let fg = color.pack()
+        let row = y * self.width
+        var i = 0
+        for ch in s.chars() {
+            let xx = x + i * scale
+            if xx >= 0 && xx < self.width {
+                let idx = row + xx
+                self.glyphs[idx] = "{ch}"
+                self.fgs[idx] = fg
+                if !self.marks[idx] {
+                    self.marks[idx] = true
+                    self.dirty[self.dlen] = idx
+                    self.dlen = self.dlen + 1
+                    if !self.changed_marks[idx] {
+                        self.changed_marks[idx] = true
+                        self.changed[self.clen] = idx
+                        self.clen = self.clen + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    /// Draws text centered horizontally on row `y`.
+    pub fn text_centered(inout self, y: Int, s: String, color: Color) {
+        let x = (self.width - s.char_count()) / 2
+        self.text(x, y, s, color)
+    }
+
+    /// Draws sprite art (`art` rows separated by newlines) with the top-left
+    /// corner at `(x, y)`. Characters are colored through `palette`
+    /// (`"a=#ff0000;b=#00ff00"`); spaces and dots are transparent.
+    pub fn sprite(inout self, x: Int, y: Int, art: String, palette: String) {
+        let sp = Sprite::parse(art)
+        self.draw_sprite(x, y, sp, palette)
+    }
+
+    /// Draws a parsed sprite, optionally scaled on web canvases.
+    pub fn draw_sprite(inout self, x: Int, y: Int, sp: Sprite, palette: String) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("S {x} {y} 1 {palette} {sp.joined()}")
+            return
+        }
+        let pal = parse_palette(palette)
+        var ry = 0
+        for row in sp.rows {
+            let chars = row.chars()
+            var rx = 0
+            for ch in chars {
+                let key = "{ch}"
+                if key != " " && key != "." {
+                    let px = x + rx
+                    let py = y + ry
+                    if px >= 0 && py >= 0 && px < self.width && py < self.height {
+                        let idx = py * self.width + px
+                        var fg = 0xffffff
+                        if let Some(v) = pal.get(key) { fg = v }
+                        self.glyphs[idx] = key
+                        self.fgs[idx] = fg
+                        if !self.marks[idx] {
+                            self.marks[idx] = true
+                            self.dirty[self.dlen] = idx
+                            self.dlen = self.dlen + 1
+                            if !self.changed_marks[idx] {
+                                self.changed_marks[idx] = true
+                                self.changed[self.clen] = idx
+                                self.clen = self.clen + 1
+                            }
+                        }
+                    }
+                }
+                rx = rx + 1
+            }
+            ry = ry + 1
+        }
+    }
+
+    /// Draws a scaled sprite. Cell canvases draw it at scale 1; web canvases
+    /// multiply the glyph size by `scale`.
+    pub fn draw_sprite_scaled(inout self, x: Int, y: Int, sp: Sprite, palette: String, scale: Int) {
+        if self.kind == CANVAS_WEB {
+            self.cmds.push("S {x} {y} {scale} {palette} {sp.joined()}")
+            return
+        }
+        self.draw_sprite(x, y, sp, palette)
+    }
+
+    /// The recorded drawing commands of a web canvas, one per line.
+    pub fn encode(self) -> String {
+        if self.cmds.is_empty() { return "" }
+        return "{self.cmds.join("\n")}\n"
+    }
+
+    /// The frame as plain text, one line per row (cell canvases only).
+    pub fn render_text(self) -> String {
+        var sb = StringBuilder::new()
+        var y = 0
+        while y < self.height {
+            let row = y * self.width
+            var x = 0
+            while x < self.width {
+                sb.push(self.glyphs[row + x])
+                x = x + 1
+            }
+            sb.push("\n")
+            y = y + 1
+        }
+        return sb.build()
+    }
+}
+
+/// Absolute value of an integer.
+pub fn abs_int(v: Int) -> Int {
+    if v < 0 { return -v }
+    return v
+}
+
+// ---------------------------------------------------------------------------
+// Timing: clock and fixed timestep
+// ---------------------------------------------------------------------------
+
+/// A wall clock that measures the time between frames.
+pub struct Clock {
+    pub last_ms: Int,
+    pub elapsed_ms: Int,
+    pub frames: Int,
+    pub total_ms: Int,
+}
+
+impl Clock {
+    /// A clock started at the current time.
+    pub fn new() -> Clock {
+        return Clock { last_ms: now_ms(), elapsed_ms: 0, frames: 0, total_ms: 0 }
+    }
+
+    /// Milliseconds since the previous tick (clamped to 0..250 so a pause
+    /// does not produce a burst of catch-up steps).
+    pub fn tick(inout self) -> Int {
+        let t = now_ms()
+        var e = t - self.last_ms
+        if e < 0 { e = 0 }
+        if e > 250 { e = 250 }
+        self.last_ms = t
+        self.elapsed_ms = e
+        self.total_ms = self.total_ms + e
+        self.frames = self.frames + 1
+        return e
+    }
+
+    /// Average frames per second since the clock was created.
+    pub fn fps(self) -> Float {
+        if self.total_ms <= 0 { return 0.0 }
+        return self.frames.to_float() * 1000.0 / self.total_ms.to_float()
+    }
+}
+
+/// Turns irregular frame times into a fixed number of logic steps.
+pub struct FixedStep {
+    /// Length of one logic step in milliseconds.
+    pub step_ms: Int,
+    /// Time accumulated toward the next step.
+    pub acc: Int,
+    /// Most steps run for a single frame (prevents a spiral of death).
+    pub max_steps: Int,
+    /// Steps run since creation.
+    pub total_steps: Int,
+}
+
+impl FixedStep {
+    /// A fixed step of `1000 / fps` milliseconds.
+    pub fn new(fps: Int) -> FixedStep {
+        let f = clamp_int(fps, 1, 240)
+        return FixedStep { step_ms: 1000 / f, acc: 0, max_steps: 5, total_steps: 0 }
+    }
+
+    /// Adds `elapsed_ms` to the accumulator and returns how many logic steps
+    /// should run now.
+    pub fn advance(inout self, elapsed_ms: Int) -> Int {
+        var e = elapsed_ms
+        if e < 0 { e = 0 }
+        if e > self.step_ms * self.max_steps { e = self.step_ms * self.max_steps }
+        self.acc = self.acc + e
+        var n = 0
+        while self.acc >= self.step_ms && n < self.max_steps {
+            self.acc = self.acc - self.step_ms
+            n = n + 1
+        }
+        self.total_steps = self.total_steps + n
+        return n
+    }
+
+    /// Throws away accumulated time.
+    pub fn reset(inout self) {
+        self.acc = 0
+    }
+
+    /// The step length in seconds.
+    pub fn dt(self) -> Float {
+        return self.step_ms.to_float() / 1000.0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tile maps
+// ---------------------------------------------------------------------------
+
+/// One tile kind: what it looks like and whether it blocks movement.
+pub struct Tile {
+    /// The character in the level art that selects this tile.
+    pub key: String,
+    /// The glyph drawn for it.
+    pub glyph: String,
+    /// Foreground (glyph) color.
+    pub fg: Color,
+    /// Background color.
+    pub bg: Color,
+    /// True when the tile blocks bodies.
+    pub solid: Bool,
+    /// Free-form label such as `"solid"`, `"hazard"`, `"coin"`, `"goal"`,
+    /// `"spawn"` or `"enemy"`, used by game logic.
+    pub tag: String,
+}
+
+/// A table of tiles indexed by small integers. Tile 0 is always the empty
+/// tile so a fresh map has no tiles.
+pub struct TileSet {
+    pub tiles: List<Tile>,
+}
+
+impl TileSet {
+    /// A tile set with only the empty tile (id 0).
+    pub fn new() -> TileSet {
+        var ts = TileSet { tiles: List::new() }
+        ts.tiles.push(Tile {
+            key: " ",
+            glyph: " ",
+            fg: Color::black(),
+            bg: Color::black(),
+            solid: false,
+            tag: "",
+        })
+        return ts
+    }
+
+    /// Adds a tile kind and returns its id. `flags` is a comma separated list:
+    /// `"solid"` blocks movement; the whole string is kept in `Tile.tag`.
+    pub fn define(inout self, key: String, glyph: String, fg: Color, bg: Color, flags: String) -> Int {
+        self.tiles.push(Tile {
+            key: key,
+            glyph: glyph,
+            fg: fg,
+            bg: bg,
+            solid: flags.contains("solid"),
+            tag: flags,
+        })
+        return self.tiles.len() - 1
+    }
+
+    /// The number of tiles including the empty tile.
+    pub fn len(self) -> Int {
+        return self.tiles.len()
+    }
+
+    /// The tile with the given id (the empty tile when out of range).
+    pub fn tile(self, id: Int) -> Tile {
+        if id < 0 || id >= self.tiles.len() { return self.tiles[0] }
+        return self.tiles[id]
+    }
+
+    /// The id of the tile with the given art key, or -1.
+    pub fn id_of(self, key: String) -> Int {
+        var i = 1
+        while i < self.tiles.len() {
+            if self.tiles[i].key == key { return i }
+            i = i + 1
+        }
+        return -1
+    }
+}
+
+/// A grid of tiles with a collision layer. `cell` is the size of one tile in
+/// world units; world coordinates of a body are in the same units.
+pub struct TileMap {
+    pub cols: Int,
+    pub rows: Int,
+    pub cell: Float,
+    /// Tile id of every cell, row by row.
+    pub tiles: List<Int>,
+    /// True when the cell blocks movement.
+    pub solid: List<Bool>,
+    pub tileset: TileSet,
+}
+
+impl TileMap {
+    /// An empty map of `cols x rows` cells.
+    pub fn new(cols: Int, rows: Int, cell: Float, tileset: TileSet) -> TileMap {
+        let n = cols * rows
+        return TileMap {
+            cols: cols,
+            rows: rows,
+            cell: cell,
+            tiles: List::filled(0, n),
+            solid: List::filled(false, n),
+            tileset: tileset,
+        }
+    }
+
+    /// Builds a map from art: one character per cell, rows separated by
+    /// newlines. Characters that are not defined in the tile set are empty.
+    pub fn from_art(art: String, cell: Float, tileset: TileSet) -> TileMap {
+        let lines = sprite_rows(art)
+        var cols = 0
+        for line in lines {
+            let n = line.char_count()
+            if n > cols { cols = n }
+        }
+        var map = TileMap::new(cols, lines.len(), cell, tileset)
+        var y = 0
+        for line in lines {
+            let chars = line.chars()
+            var x = 0
+            while x < chars.len() {
+                let id = map.tileset.id_of("{chars[x]}")
+                if id > 0 {
+                    map.tiles[y * cols + x] = id
+                    map.solid[y * cols + x] = map.tileset.tiles[id].solid
+                }
+                x = x + 1
+            }
+            y = y + 1
+        }
+        return map
+    }
+
+    /// True when `(cx, cy)` is inside the map.
+    pub fn in_bounds(self, cx: Int, cy: Int) -> Bool {
+        return cx >= 0 && cy >= 0 && cx < self.cols && cy < self.rows
+    }
+
+    /// The tile id at `(cx, cy)`; -1 outside the map.
+    pub fn at(self, cx: Int, cy: Int) -> Int {
+        if !self.in_bounds(cx, cy) { return -1 }
+        return self.tiles[cy * self.cols + cx]
+    }
+
+    /// Replaces the tile at `(cx, cy)` and updates the collision layer.
+    pub fn set(inout self, cx: Int, cy: Int, id: Int) {
+        if !self.in_bounds(cx, cy) { return }
+        let idx = cy * self.cols + cx
+        self.tiles[idx] = id
+        self.solid[idx] = self.tileset.tile(id).solid
+    }
+
+    /// Marks a cell as solid or passable without changing its tile.
+    pub fn set_solid(inout self, cx: Int, cy: Int, solid: Bool) {
+        if !self.in_bounds(cx, cy) { return }
+        self.solid[cy * self.cols + cx] = solid
+    }
+
+    /// True when the cell blocks movement. Cells outside the map are solid.
+    pub fn is_solid(self, cx: Int, cy: Int) -> Bool {
+        if !self.in_bounds(cx, cy) { return true }
+        return self.solid[cy * self.cols + cx]
+    }
+
+    /// True when the cell does not block movement.
+    pub fn is_open(self, cx: Int, cy: Int) -> Bool {
+        return !self.is_solid(cx, cy)
+    }
+
+    /// The tag of the tile at `(cx, cy)`, or `""`.
+    pub fn tag_at(self, cx: Int, cy: Int) -> String {
+        let id = self.at(cx, cy)
+        if id <= 0 { return "" }
+        return self.tileset.tile(id).tag
+    }
+
+    /// True when the cell's tag contains `tag`.
+    pub fn has_tag(self, cx: Int, cy: Int, tag: String) -> Bool {
+        return self.tag_at(cx, cy).contains(tag)
+    }
+
+    /// Removes the tile at `(cx, cy)` (for collected coins and similar).
+    pub fn clear_cell(inout self, cx: Int, cy: Int) {
+        self.set(cx, cy, 0)
+    }
+
+    /// Converts world coordinates to a cell column.
+    pub fn col_of(self, x: Float) -> Int {
+        return (x / self.cell).floor().to_int()
+    }
+
+    /// Converts world coordinates to a cell row.
+    pub fn row_of(self, y: Float) -> Int {
+        return (y / self.cell).floor().to_int()
+    }
+
+    /// True when any solid cell overlaps the rectangle `r` (world units).
+    pub fn rect_solid(self, r: Rect) -> Bool {
+        let cell = self.cell
+        let cx0 = (r.x / cell).floor().to_int()
+        let cy0 = (r.y / cell).floor().to_int()
+        let cx1 = ((r.x + r.w - 0.0001) / cell).floor().to_int()
+        let cy1 = ((r.y + r.h - 0.0001) / cell).floor().to_int()
+        var cy = cy0
+        while cy <= cy1 {
+            var cx = cx0
+            while cx <= cx1 {
+                if self.is_solid(cx, cy) { return true }
+                cx = cx + 1
+            }
+            cy = cy + 1
+        }
+        return false
+    }
+
+    /// Calls back for every cell that overlaps the rectangle `r`: the callback
+    /// receives `(cx, cy, tag)`. Stops early when the callback returns false.
+    pub fn each_cell_in(inout self, r: Rect, visit: Any) {
+        let cell = self.cell
+        let cx0 = (r.x / cell).floor().to_int()
+        let cy0 = (r.y / cell).floor().to_int()
+        let cx1 = ((r.x + r.w - 0.0001) / cell).floor().to_int()
+        let cy1 = ((r.y + r.h - 0.0001) / cell).floor().to_int()
+        let fn_visit = visit
+        var cy = cy0
+        var go = true
+        while cy <= cy1 && go {
+            var cx = cx0
+            while cx <= cx1 && go {
+                if self.in_bounds(cx, cy) {
+                    let tag = self.tag_at(cx, cy)
+                    if !tag.is_empty() {
+                        go = fn_visit(cx, cy, tag)
+                    }
+                }
+                cx = cx + 1
+            }
+            cy = cy + 1
+        }
+    }
+}
+
+/// One pre-built text run of a compiled tile map.
+pub struct TextOp {
+    pub x: Int,
+    pub y: Int,
+    pub s: String,
+    pub fg: Color,
+    pub bg: Color,
+}
+
+/// Pre-computes the text runs of a map (consecutive tiles with the same colors
+/// become one string) so a static level can be drawn with a handful of calls.
+pub fn compile_map(map: TileMap) -> List<TextOp> {
+    var ops: List<TextOp> = List::new()
+    var y = 0
+    while y < map.rows {
+        var run = StringBuilder::new()
+        var run_x = 0
+        var run_fg = Color::black()
+        var run_bg = Color::black()
+        var has_run = false
+        var x = 0
+        while x < map.cols {
+            let id = map.tiles[y * map.cols + x]
+            if id <= 0 {
+                if has_run {
+                    ops.push(TextOp { x: run_x, y: y, s: run.build(), fg: run_fg, bg: run_bg })
+                    run = StringBuilder::new()
+                    has_run = false
+                }
+            } else {
+                let t = map.tileset.tiles[id]
+                if has_run && (t.fg.pack() != run_fg.pack() || t.bg.pack() != run_bg.pack()) {
+                    ops.push(TextOp { x: run_x, y: y, s: run.build(), fg: run_fg, bg: run_bg })
+                    run = StringBuilder::new()
+                    has_run = false
+                }
+                if !has_run {
+                    run_x = x
+                    run_fg = t.fg
+                    run_bg = t.bg
+                    has_run = true
+                }
+                run.push(t.glyph)
+            }
+            x = x + 1
+        }
+        if has_run {
+            ops.push(TextOp { x: run_x, y: y, s: run.build(), fg: run_fg, bg: run_bg })
+        }
+        y = y + 1
+    }
+    return ops
+}
+
+/// Draws compiled map ops on a canvas, scrolled by the camera cell offset
+/// `(cam_x, cam_y)` and clipped to `view_w x view_h` cells.
+pub fn draw_ops(inout c: Canvas, ops: List<TextOp>, cam_x: Int, cam_y: Int, view_w: Int, view_h: Int, map_bg: Color) {
+    let bgp = map_bg.pack()
+    for op in ops {
+        let sx = op.x - cam_x
+        let sy = op.y - cam_y
+        if sy >= 0 && sy < view_h && sx < view_w && sx + op.s.char_count() > 0 {
+            let len = op.s.char_count()
+            if op.bg.pack() != bgp {
+                c.rect(sx, sy, len, 1, op.bg)
+            }
+            c.text(sx, sy, op.s, op.fg)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Physics bodies
+// ---------------------------------------------------------------------------
+
+/// A moving axis-aligned box with simple physics.
+pub struct Body {
+    pub x: Float,
+    pub y: Float,
+    pub w: Float,
+    pub h: Float,
+    pub vx: Float,
+    pub vy: Float,
+    pub ax: Float,
+    pub ay: Float,
+    pub gravity: Float,
+    pub friction: Float,
+    pub bounce: Float,
+    pub max_speed: Float,
+}
+
+impl Body {
+    /// A body at rest.
+    pub fn new(x: Float, y: Float, w: Float, h: Float) -> Body {
+        return Body {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            vx: 0.0,
+            vy: 0.0,
+            ax: 0.0,
+            ay: 0.0,
+            gravity: 0.0,
+            friction: 0.0,
+            bounce: 1.0,
+            max_speed: 0.0,
+        }
+    }
+
+    /// The bounding rectangle.
+    pub fn rect(self) -> Rect {
+        return Rect { x: self.x, y: self.y, w: self.w, h: self.h }
+    }
+
+    /// The center point.
+    pub fn center(self) -> Vec2 {
+        return Vec2 { x: self.x + self.w * 0.5, y: self.y + self.h * 0.5 }
+    }
+
+    /// Advances the body by `dt` seconds: applies acceleration, gravity,
+    /// friction and the speed limit, then moves it.
+    pub fn integrate(inout self, dt: Float) {
+        if dt <= 0.0 { return }
+        self.vx = self.vx + (self.ax) * dt
+        self.vy = self.vy + (self.ay + self.gravity) * dt
+        if self.friction > 0.0 {
+            var k = 1.0 - self.friction * dt
+            if k < 0.0 { k = 0.0 }
+            self.vx = self.vx * k
+            self.vy = self.vy * k
+        }
+        if self.max_speed > 0.0 {
+            let sp = (self.vx * self.vx + self.vy * self.vy).sqrt()
+            if sp > self.max_speed {
+                let s = self.max_speed / sp
+                self.vx = self.vx * s
+                self.vy = self.vy * s
+            }
+        }
+        self.x = self.x + self.vx * dt
+        self.y = self.y + self.vy * dt
+    }
+
+    /// `integrate` with a time step in milliseconds.
+    pub fn integrate_ms(inout self, dt_ms: Int) {
+        self.integrate(dt_ms.to_float() / 1000.0)
+    }
+
+    /// Reverses the horizontal speed, scaled by `bounce`.
+    pub fn bounce_x(inout self) {
+        self.vx = -self.vx * self.bounce
+    }
+
+    /// Reverses the vertical speed, scaled by `bounce`.
+    pub fn bounce_y(inout self) {
+        self.vy = -self.vy * self.bounce
+    }
+
+    /// Keeps the body inside `bounds`, bouncing off the edges. Returns true
+    /// when at least one edge was hit.
+    pub fn bounce_bounds(inout self, bounds: Rect) -> Bool {
+        var hit = false
+        if self.x < bounds.x {
+            self.x = bounds.x
+            self.bounce_x()
+            hit = true
+        }
+        if self.x + self.w > bounds.x + bounds.w {
+            self.x = bounds.x + bounds.w - self.w
+            self.bounce_x()
+            hit = true
+        }
+        if self.y < bounds.y {
+            self.y = bounds.y
+            self.bounce_y()
+            hit = true
+        }
+        if self.y + self.h > bounds.y + bounds.h {
+            self.y = bounds.y + bounds.h - self.h
+            self.bounce_y()
+            hit = true
+        }
+        return hit
+    }
+
+    /// Sets both speeds to zero.
+    pub fn stop(inout self) {
+        self.vx = 0.0
+        self.vy = 0.0
+    }
+}
+
+/// What happened while moving a body through a tile map.
+pub struct MoveResult {
+    pub hit_x: Bool,
+    pub hit_y: Bool,
+    pub on_floor: Bool,
+    pub hit_ceiling: Bool,
+}
+
+/// Moves a body by `(dx, dy)` through a tile map, stopping at solid tiles.
+/// The movement is split into small steps so fast bodies cannot tunnel.
+pub fn move_with_tiles(inout b: Body, map: TileMap, dx: Float, dy: Float) -> MoveResult {
+    var res = MoveResult { hit_x: false, hit_y: false, on_floor: false, hit_ceiling: false }
+    if dx != 0.0 {
+        let steps = max_int(1, (abs_f(dx) / 0.2).ceil().to_int())
+        let sx = dx / steps.to_float()
+        var i = 0
+        while i < steps {
+            b.x = b.x + sx
+            if map.rect_solid(b.rect()) {
+                b.x = b.x - sx
+                let fsx = sx / 4.0
+                var fine = 0
+                while fine < 4 {
+                    b.x = b.x + fsx
+                    if map.rect_solid(b.rect()) {
+                        b.x = b.x - fsx
+                        break
+                    }
+                    fine = fine + 1
+                }
+                res.hit_x = true
+                break
+            }
+            i = i + 1
+        }
+    }
+    if dy != 0.0 {
+        let steps = max_int(1, (abs_f(dy) / 0.2).ceil().to_int())
+        let sy = dy / steps.to_float()
+        var i = 0
+        while i < steps {
+            b.y = b.y + sy
+            if map.rect_solid(b.rect()) {
+                b.y = b.y - sy
+                let fsy = sy / 4.0
+                var fine = 0
+                while fine < 4 {
+                    b.y = b.y + fsy
+                    if map.rect_solid(b.rect()) {
+                        b.y = b.y - fsy
+                        break
+                    }
+                    fine = fine + 1
+                }
+                if dy > 0.0 { res.on_floor = true }
+                if dy < 0.0 { res.hit_ceiling = true }
+                res.hit_y = true
+                break
+            }
+            i = i + 1
+        }
+    }
+    return res
+}
+
+/// True when the body is resting on solid ground just below it.
+pub fn body_on_floor(b: Body, map: TileMap) -> Bool {
+    return map.rect_solid(b.rect().translated(0.0, 0.05))
+}
+
+// ---------------------------------------------------------------------------
+// Particles
+// ---------------------------------------------------------------------------
+
+/// One particle of an emitter.
+pub struct Particle {
+    pub x: Float,
+    pub y: Float,
+    pub vx: Float,
+    pub vy: Float,
+    pub life: Float,
+    pub max_life: Float,
+    pub size: Float,
+    pub color: Color,
+    pub gravity: Float,
+}
+
+/// A small particle emitter with its own random generator.
+pub struct Particles {
+    pub items: List<Particle>,
+    pub rng: Rng,
+}
+
+impl Particles {
+    /// An empty emitter seeded with `seed`.
+    pub fn new(seed: Int) -> Particles {
+        return Particles { items: List::new(), rng: Rng::from_seed(seed) }
+    }
+
+    /// Emits `count` particles in all directions.
+    pub fn burst(inout self, x: Float, y: Float, count: Int, speed: Float, life: Float, color: Color) {
+        var i = 0
+        while i < count {
+            let ang = self.rng.float_range(0.0, 6.2831853)
+            let sp = speed * self.rng.float_range(0.25, 1.0)
+            self.items.push(Particle {
+                x: x,
+                y: y,
+                vx: cos_f(ang) * sp,
+                vy: sin_f(ang) * sp,
+                life: life,
+                max_life: life,
+                size: 1.0,
+                color: color,
+                gravity: 0.0,
+            })
+            i = i + 1
+        }
+    }
+
+    /// Emits `count` particles in a cone around `(dx, dy)` with half-angle
+    /// `spread` in radians.
+    pub fn burst_dir(inout self, x: Float, y: Float, count: Int, speed: Float, life: Float, color: Color, dx: Float, dy: Float, spread: Float) {
+        let base = atan2_f(dy, dx)
+        var i = 0
+        while i < count {
+            let ang = base + self.rng.float_range(-spread, spread)
+            let sp = speed * self.rng.float_range(0.3, 1.0)
+            self.items.push(Particle {
+                x: x,
+                y: y,
+                vx: cos_f(ang) * sp,
+                vy: sin_f(ang) * sp,
+                life: life,
+                max_life: life,
+                size: 1.0,
+                color: color,
+                gravity: 0.0,
+            })
+            i = i + 1
+        }
+    }
+
+    /// Advances every particle and removes the dead ones.
+    pub fn update(inout self, dt: Float) {
+        var i = 0
+        while i < self.items.len() {
+            var p = self.items[i]
+            p.life = p.life - dt
+            if p.life <= 0.0 {
+                let last = self.items.len() - 1
+                if i != last { self.items[i] = self.items[last] }
+                self.items.pop()
+            } else {
+                p.vy = p.vy + p.gravity * dt
+                p.x = p.x + p.vx * dt
+                p.y = p.y + p.vy * dt
+                self.items[i] = p
+                i = i + 1
+            }
+        }
+    }
+
+    /// Draws every particle, fading it toward black as its life runs out.
+    pub fn draw(self, inout c: Canvas) {
+        if self.items.is_empty() { return }
+        var xs: List<Int> = List::new()
+        var ys: List<Int> = List::new()
+        var cols: List<Color> = List::new()
+        for p in self.items {
+            let t = clamp(p.life / p.max_life, 0.0, 1.0)
+            xs.push(p.x.round().to_int())
+            ys.push(p.y.round().to_int())
+            cols.push(p.color.darken(1.0 - t))
+        }
+        c.points(xs, ys, cols)
+    }
+
+    /// Draws every particle shifted by `(ox, oy)` cells, for games whose
+    /// playfield starts below a HUD.
+    pub fn draw_at(self, inout c: Canvas, ox: Float, oy: Float) {
+        if self.items.is_empty() { return }
+        var xs: List<Int> = List::new()
+        var ys: List<Int> = List::new()
+        var cols: List<Color> = List::new()
+        for p in self.items {
+            let t = clamp(p.life / p.max_life, 0.0, 1.0)
+            xs.push((p.x + ox).round().to_int())
+            ys.push((p.y + oy).round().to_int())
+            cols.push(p.color.darken(1.0 - t))
+        }
+        c.points(xs, ys, cols)
+    }
+
+    /// The number of live particles.
+    pub fn count(self) -> Int {
+        return self.items.len()
+    }
+
+    /// Removes every particle.
+    pub fn clear(inout self) {
+        self.items.clear()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// High scores
+// ---------------------------------------------------------------------------
+
+/// One line of a high score table.
+pub struct ScoreEntry {
+    pub name: String,
+    pub score: Int,
+}
+
+/// The directory score files are written to: `$CANTLE_GAME_SCORES` or
+/// `.cantle_game_scores` in the current directory.
+pub fn scores_dir() -> String {
+    match std.env.var("CANTLE_GAME_SCORES") {
+        Some(v) => {
+            if v.trim().is_empty() { return ".cantle_game_scores" }
+            return v.trim()
+        }
+        None => { return ".cantle_game_scores" }
+    }
+}
+
+/// The score file of one game.
+pub fn default_score_path(game: String) -> String {
+    return "{scores_dir()}/{game}.tsv"
+}
+
+/// Writes the table to `path` (one `name<TAB>score` line per entry). Returns
+/// false when the file cannot be written (for example on wasm).
+pub fn save_scores(path: String, entries: List<ScoreEntry>) -> Bool {
+    var sb = StringBuilder::new()
+    for e in entries {
+        sb.push("{e.name}\t{e.score}\n")
+    }
+    if let Some(pos) = path.rfind("/") {
+        let dir = path.slice(0, pos)
+        if !dir.is_empty() {
+            let mk = std.process.run("mkdir", ["-p", dir])
+            match mk { Ok(_) => { }, Err(_) => { } }
+        }
+    }
+    match std.fs.write_string(path, sb.build()) {
+        Ok(_) => { return true }
+        Err(_) => { return false }
+    }
+}
+
+/// Reads a score table from `path`. A missing or unreadable file is an empty
+/// table.
+pub fn load_scores(path: String) -> List<ScoreEntry> {
+    var out: List<ScoreEntry> = List::new()
+    let read = std.fs.read_string(path)
+    match read {
+        Ok(text) => {
+            for line in text.split("\n") {
+                let l = line.trim()
+                if !l.is_empty() {
+                    if let Some(pos) = l.rfind("\t") {
+                        let name = l.slice(0, pos).trim()
+                        let rest = l.slice(pos + 1, l.len()).trim()
+                        if let Some(v) = rest.parse_int() {
+                            out.push(ScoreEntry { name: name, score: v })
+                        }
+                    }
+                }
+            }
+        }
+        Err(_) => { }
+    }
+    return out
+}
+
+/// Adds a score to a table, keeps it sorted from high to low and cuts it to
+/// `limit` entries.
+pub fn add_score(entries: List<ScoreEntry>, name: String, score: Int, limit: Int) -> List<ScoreEntry> {
+    var out = entries
+    out.push(ScoreEntry { name: name, score: score })
+    let desc = |a: ScoreEntry, b: ScoreEntry| a.score > b.score
+    out.sort_by(desc)
+    while out.len() > limit && out.len() > 0 {
+        out.pop()
+    }
+    return out
+}
+
+/// The highest score in a table, or 0 when it is empty.
+pub fn best_score(entries: List<ScoreEntry>) -> Int {
+    var best = 0
+    for e in entries {
+        if e.score > best { best = e.score }
+    }
+    return best
+}
+
+/// Formats a table as `"1. NAME  1200"` lines.
+pub fn format_scores(entries: List<ScoreEntry>, limit: Int) -> List<String> {
+    var out: List<String> = List::new()
+    var i = 0
+    while i < entries.len() && i < limit {
+        let e = entries[i]
+        out.push("{i + 1}. {e.name}  {e.score}")
+        i = i + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Scene stack
+// ---------------------------------------------------------------------------
+
+/// One entry of a scene stack: a name, its data and a paused flag.
+pub struct Scene<T> {
+    pub name: String,
+    pub data: T,
+    pub paused: Bool,
+}
+
+/// A stack of scenes (menus, levels, pause screens) with their own data.
+/// Only the top scene is active; the ones below it are paused.
+pub struct SceneStack<T> {
+    pub items: List<Scene<T>>,
+}
+
+impl<T> SceneStack<T> {
+    /// An empty stack.
+    pub fn new() -> SceneStack<T> {
+        return SceneStack { items: List::new() }
+    }
+
+    /// Pushes a new active scene on top (pausing the previous one).
+    pub fn push(inout self, name: String, data: T) {
+        let n = self.items.len()
+        if n > 0 {
+            var top = self.items[n - 1]
+            top.paused = true
+            self.items[n - 1] = top
+        }
+        self.items.push(Scene { name: name, data: data, paused: false })
+    }
+
+    /// Pops the top scene and resumes the one below it.
+    pub fn pop(inout self) -> Option<Scene<T>> {
+        let gone = self.items.pop()
+        let n = self.items.len()
+        if n > 0 {
+            var top = self.items[n - 1]
+            top.paused = false
+            self.items[n - 1] = top
+        }
+        return gone
+    }
+
+    /// Replaces the top scene.
+    pub fn replace(inout self, name: String, data: T) {
+        if self.items.is_empty() {
+            self.push(name, data)
+            return
+        }
+        let n = self.items.len()
+        self.items[n - 1] = Scene { name: name, data: data, paused: false }
+    }
+
+    /// Clears the stack and pushes a single scene.
+    pub fn reset(inout self, name: String, data: T) {
+        self.items = List::new()
+        self.items.push(Scene { name: name, data: data, paused: false })
+    }
+
+    /// The number of scenes on the stack.
+    pub fn depth(self) -> Int {
+        return self.items.len()
+    }
+
+    /// True when the stack is empty.
+    pub fn is_empty(self) -> Bool {
+        return self.items.is_empty()
+    }
+
+    /// The name of the top scene, or `""`.
+    pub fn top_name(self) -> String {
+        if self.items.is_empty() { return "" }
+        return self.items[self.items.len() - 1].name
+    }
+
+    /// The data of the top scene.
+    pub fn top_data(self) -> Option<T> {
+        if self.items.is_empty() { return None }
+        return Some(self.items[self.items.len() - 1].data)
+    }
+
+    /// True when a scene with this name is anywhere on the stack.
+    pub fn contains(self, name: String) -> Bool {
+        for s in self.items {
+            if s.name == name { return true }
+        }
+        return false
+    }
+
+    /// Pauses or resumes the top scene.
+    pub fn set_paused(inout self, paused: Bool) {
+        if self.items.is_empty() { return }
+        let n = self.items.len() - 1
+        var top = self.items[n]
+        top.paused = paused
+        self.items[n] = top
+    }
+
+    /// True when the top scene is paused.
+    pub fn is_paused(self) -> Bool {
+        if self.items.is_empty() { return false }
+        return self.items[self.items.len() - 1].paused
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scripted input and command line options
+// ---------------------------------------------------------------------------
+
+/// A stretch of frames during which a fixed key mask is held.
+pub struct ScriptSpan {
+    pub start: Int,
+    pub end: Int,
+    pub mask: Int,
+}
+
+/// A deterministic key script: `"right:30,down:10,space"` holds right for 30
+/// frames, down for 10 and space for 1.
+pub struct Script {
+    pub spans: List<ScriptSpan>,
+    pub total: Int,
+}
+
+/// Parses a key script. Each token is `keys[:frames]` where `keys` is a key
+/// list such as `right+space` and `frames` defaults to 1.
+pub fn script_parse(spec: String) -> Script {
+    var spans: List<ScriptSpan> = List::new()
+    var at = 0
+    for tok in spec.split(",") {
+        let t = tok.trim()
+        if !t.is_empty() {
+            var key_part = t
+            var n = 1
+            if let Some(pos) = t.rfind(":") {
+                key_part = t.slice(0, pos).trim()
+                if let Some(v) = t.slice(pos + 1, t.len()).trim().parse_int() {
+                    n = v
+                }
+            }
+            if n > 0 {
+                spans.push(ScriptSpan { start: at, end: at + n, mask: key_mask(key_part) })
+                at = at + n
+            }
+        }
+    }
+    return Script { spans: spans, total: at }
+}
+
+/// The key mask held on `frame` of the script.
+pub fn script_mask_at(script: Script, frame: Int) -> Int {
+    for sp in script.spans {
+        if frame >= sp.start && frame < sp.end {
+            return sp.mask
+        }
+    }
+    return 0
+}
+
+/// Command line options shared by every game.
+pub struct Options {
+    /// Positional game name (used by the launcher menu).
+    pub game: String,
+    /// `"term"` (default), `"ascii"` or `"web"`.
+    pub backend: String,
+    /// Stop after this many frames (0 = run until the player quits).
+    pub frames: Int,
+    /// Scripted key input, for example `"right:30,space"`.
+    pub keys: String,
+    /// Random seed; 0 picks one from the clock.
+    pub seed: Int,
+    /// Logic steps per second (default 30).
+    pub fps: Int,
+    /// Ascii backend: do not print frames.
+    pub quiet: Bool,
+    /// Print a one-line summary when the game ends.
+    pub summary: Bool,
+    /// Ascii backend: write every frame to this file.
+    pub snapshot: String,
+    /// Score file path (empty = default for the game).
+    pub score_file: String,
+    /// Print help and exit.
+    pub help: Bool,
+}
+
+/// The default options.
+pub fn options_default() -> Options {
+    return Options {
+        game: "",
+        backend: "term",
+        frames: 0,
+        keys: "",
+        seed: 0,
+        fps: 30,
+        quiet: false,
+        summary: false,
+        snapshot: "",
+        score_file: "",
+        help: false,
+    }
+}
+
+/// Parses command line arguments (`std.env.args()`).
+pub fn parse_options(args: List<String>) -> Options {
+    var o = options_default()
+    var i = 0
+    while i < args.len() {
+        let a = args[i]
+        if (a == "--backend" || a == "-b") && i + 1 < args.len() {
+            o.backend = args[i + 1].to_lower()
+            i = i + 1
+        } else if a == "--frames" && i + 1 < args.len() {
+            if let Some(v) = args[i + 1].parse_int() { o.frames = v }
+            i = i + 1
+        } else if a == "--keys" && i + 1 < args.len() {
+            o.keys = args[i + 1]
+            i = i + 1
+        } else if a == "--seed" && i + 1 < args.len() {
+            if let Some(v) = args[i + 1].parse_int() { o.seed = v }
+            i = i + 1
+        } else if a == "--fps" && i + 1 < args.len() {
+            if let Some(v) = args[i + 1].parse_int() { o.fps = v }
+            i = i + 1
+        } else if a == "--snapshot" && i + 1 < args.len() {
+            o.snapshot = args[i + 1]
+            i = i + 1
+        } else if a == "--scores" && i + 1 < args.len() {
+            o.score_file = args[i + 1]
+            i = i + 1
+        } else if a == "--quiet" || a == "-q" {
+            o.quiet = true
+        } else if a == "--summary" {
+            o.summary = true
+        } else if a == "--help" || a == "-h" {
+            o.help = true
+        } else if !a.starts_with("-") {
+            if o.game.is_empty() { o.game = a.to_lower() }
+        }
+        i = i + 1
+    }
+    if o.fps < 1 { o.fps = 1 }
+    if o.fps > 120 { o.fps = 120 }
+    if o.frames < 0 { o.frames = 0 }
+    return o
+}
+
+impl Options {
+    /// Parses command line arguments (`std.env.args()`).
+    pub fn parse(args: List<String>) -> Options {
+        return parse_options(args)
+    }
+}
+
+/// The random seed to use: `--seed N` when given, otherwise a clock seed.
+pub fn seed_from(opts: Options) -> Int {
+    if opts.seed > 0 { return opts.seed }
+    let t = now_ms()
+    var s = t % 1000003
+    if s <= 0 { s = 1 }
+    return s
+}
+
+/// The backend kind for a backend name.
+pub fn backend_kind_of(name: String) -> Int {
+    let n = name.to_lower()
+    if n == "ascii" || n == "text" || n == "plain" { return BACKEND_ASCII }
+    if n == "web" || n == "canvas" { return BACKEND_WEB }
+    return BACKEND_TERM
+}
+
+/// The option help shared by all games.
+pub fn options_usage() -> String {
+    return "options:\n  --backend term|ascii|web   terminal (default), plain text frames or canvas commands\n  --keys SCRIPT              scripted keys, e.g. \"right:30,down:10,space\"\n  --frames N                 stop after N frames (0 = until quit)\n  --fps N                    logic steps per second (default 30)\n  --seed N                   random seed (0 = clock)\n  --snapshot FILE            ascii backend: write every frame to FILE\n  --scores FILE              score file (default .cantle_game_scores/<game>.tsv)\n  --quiet                    ascii backend: do not print frames\n  --summary                  print a summary line when the game ends\n  -h, --help                 show this help\n"
+}
+
+/// Prints the help text of one game and returns true when help was requested.
+pub fn print_help(opts: Options, title: String, controls: String) -> Bool {
+    if !opts.help { return false }
+    println(title)
+    println(controls)
+    print(options_usage())
+    return true
+}
+
+// ---------------------------------------------------------------------------
+// Backend: ascii text, ANSI terminal, web command stream
+// ---------------------------------------------------------------------------
+
+/// Foreground SGR sequence for a packed color.
+fn fg_seq(packed: Int, truecolor: Bool) -> String {
+    let c = Color::unpack(packed)
+    if truecolor { return c.ansi_fg() }
+    return c.ansi256_fg()
+}
+
+/// Background SGR sequence for a packed color.
+fn bg_seq(packed: Int, truecolor: Bool) -> String {
+    let c = Color::unpack(packed)
+    if truecolor { return c.ansi_bg() }
+    return c.ansi256_bg()
+}
+
+/// Applies `stty` settings to the terminal standard input is attached to.
+/// `stty` runs with a null stdin, so the device is the parent process's fd 0;
+/// `sh` expands `$PPID` to this process. Linux and macOS spell the device
+/// flag differently, so both are tried. Returns true when `stty` succeeded.
+fn tty_stty(settings: String) -> Bool {
+    let cmd = "stty -F /proc/$PPID/fd/0 {settings} 2>/dev/null || stty -f /proc/$PPID/fd/0 {settings} 2>/dev/null"
+    let r = std.process.run("sh", ["-c", cmd])
+    match r {
+        Ok(o) => { return o.status == 0 }
+        Err(_) => { }
+    }
+    return false
+}
+
+/// Returns the saved `stty -g` settings of standard input when it is a
+/// terminal, or an empty string otherwise.
+fn tty_probe() -> String {
+    let r = std.process.run("sh", ["-c", "stty -F /proc/$PPID/fd/0 -g 2>/dev/null || stty -f /proc/$PPID/fd/0 -g 2>/dev/null"])
+    match r {
+        Ok(o) => {
+            if o.status == 0 {
+                return o.stdout.trim()
+            }
+        }
+        Err(_) => { }
+    }
+    return ""
+}
+
+/// Drives one of the three backends: presents frames, polls keys, measures
+/// output. Created by `run_game`; games rarely touch it directly.
+pub struct Backend {
+    pub kind: Int,
+    pub width: Int,
+    pub height: Int,
+    pub bg: Color,
+    /// Terminal backend: emit 24-bit colors instead of the 256-color cube.
+    pub truecolor: Bool,
+    /// Terminal backend: raw keyboard mode is active.
+    pub tty: Bool,
+    /// Terminal backend without a tty: read one command per line.
+    pub line_mode: Bool,
+    /// The saved `stty -g` settings to restore on close.
+    pub saved_tty: String,
+    /// True when input reached end of file.
+    pub eof: Bool,
+    pub prev_glyphs: List<String>,
+    pub prev_fgs: List<Int>,
+    pub prev_bgs: List<Int>,
+    pub out: StringBuilder,
+    /// Frames presented so far.
+    pub frames: Int,
+    /// Bytes written to the terminal (or command stream).
+    pub bytes_out: Int,
+    /// Terminal cells repainted so far.
+    pub cells_written: Int,
+    /// Nanoseconds spent inside the update and render steps (sleep excluded).
+    pub busy_ns: Int,
+    pub script: Script,
+    pub scripted: Bool,
+    pub snapshot: String,
+    pub snap: StringBuilder,
+    pub quiet: Bool,
+}
+
+/// Opens a backend. `kind` is one of the `BACKEND_*` constants.
+pub fn open_backend(kind: Int, width: Int, height: Int, bg: Color, opts: Options, script: Script, scripted: Bool) -> Backend {
+    let n = width * height
+    var b = Backend {
+        kind: kind,
+        width: width,
+        height: height,
+        bg: bg,
+        truecolor: true,
+        tty: false,
+        line_mode: false,
+        saved_tty: "",
+        eof: false,
+        prev_glyphs: List::filled(" ", n),
+        prev_fgs: List::filled(0xffffff, n),
+        prev_bgs: List::filled(bg.pack(), n),
+        out: StringBuilder::new(),
+        frames: 0,
+        bytes_out: 0,
+        cells_written: 0,
+        busy_ns: 0,
+        script: script,
+        scripted: scripted,
+        snapshot: opts.snapshot,
+        snap: StringBuilder::new(),
+        quiet: opts.quiet,
+    }
+    if kind == BACKEND_TERM {
+        b.open_term()
+    }
+    return b
+}
+
+impl Backend {
+    /// Average milliseconds of update plus render work per presented frame.
+    pub fn avg_frame_ms(self) -> Float {
+        if self.frames <= 0 { return 0.0 }
+        return self.busy_ns.to_float() / 1000000.0 / self.frames.to_float()
+    }
+
+    /// Frames per second the engine could sustain at `avg_frame_ms`.
+    pub fn fps_estimate(self) -> Float {
+        let avg = self.avg_frame_ms()
+        if avg <= 0.0 { return 0.0 }
+        return 1000.0 / avg
+    }
+    /// Detects truecolor support, enters raw keyboard mode when standard
+    /// input is a terminal and switches to the alternate screen.
+    fn open_term(inout self) {
+        self.truecolor = false
+        let ct = std.env.var("COLORTERM")
+        match ct {
+            Some(v) => {
+                let lv = v.to_lower()
+                if lv.contains("truecolor") || lv.contains("24bit") { self.truecolor = true }
+            }
+            None => { }
+        }
+        let force = std.env.var("CANTLE_GAME_TRUECOLOR")
+        match force {
+            Some(v) => {
+                let t = v.trim()
+                if t == "1" || t.to_lower() == "true" { self.truecolor = true }
+                if t == "0" || t.to_lower() == "false" { self.truecolor = false }
+            }
+            None => { }
+        }
+        // `std.process.run` gives the child a null stdin, so the terminal to
+        // probe is this process's own standard input: /proc/$PPID/fd/0.
+        let saved = tty_probe()
+        if !saved.is_empty() {
+            if tty_stty("-icanon -echo -ixon -isig min 0 time 0") {
+                self.tty = true
+                self.saved_tty = saved
+            }
+        }
+        if !self.tty {
+            self.line_mode = true
+            return
+        }
+        // Enter the alternate screen, hide the cursor and paint the background.
+        var sb = StringBuilder::new()
+        sb.push("{ESC}[?1049h{ESC}[?25l{ESC}[2J")
+        if self.truecolor { sb.push(self.bg.ansi_bg()) } else { sb.push(self.bg.ansi256_bg()) }
+        var row = 0
+        while row < self.height {
+            sb.push("{ESC}[{row + 1};1H")
+            var col = 0
+            while col < self.width {
+                sb.push(" ")
+                col = col + 1
+            }
+            row = row + 1
+        }
+        sb.push("{ESC}[0m")
+        let text = sb.build()
+        std.io.print(text)
+        self.bytes_out = self.bytes_out + text.len()
+    }
+
+    /// Reads the keys for this frame: scripted input when a script is active,
+    /// raw bytes from the terminal otherwise.
+    pub fn poll(inout self, frame: Int) -> Int {
+        if self.scripted {
+            return script_mask_at(self.script, frame)
+        }
+        if self.kind != BACKEND_TERM {
+            return 0
+        }
+        if self.line_mode {
+            let line = read_line()
+            match line {
+                Some(s) => {
+                    if s.trim().is_empty() { return 0 }
+                    return key_mask(s)
+                }
+                None => {
+                    self.eof = true
+                    return 0
+                }
+            }
+        }
+        var mask = 0
+        var pending = ""
+        var guard = 0
+        while guard < 64 {
+            let chunk = read_line()
+            match chunk {
+                Some(s) => {
+                    if s.is_empty() {
+                        self.eof = true
+                        break
+                    }
+                    pending = "{pending}{s}"
+                }
+                None => { break }
+            }
+            guard = guard + 1
+        }
+        // An escape sequence can arrive split in two reads; give the rest a
+        // moment to show up before treating the ESC as a key of its own.
+        var tries = 0
+        while pending.len() > 0 && tries < 3 {
+            let last = pending.chars()[pending.char_count() - 1].code()
+            if last != 27 && !(last == 91 && pending.len() == 1) { break }
+            sleep_ms(6)
+            let more = read_line()
+            match more {
+                Some(s2) => {
+                    if s2.is_empty() { break }
+                    pending = "{pending}{s2}"
+                }
+                None => { break }
+            }
+            tries = tries + 1
+        }
+        if pending.len() > 0 {
+            mask = parse_keys(pending)
+        }
+        return mask
+    }
+
+    /// Paints one frame.
+    pub fn present(inout self, canvas: Canvas) {
+        if canvas.kind == CANVAS_WEB {
+            let text = canvas.encode()
+            std.io.print(text)
+            self.bytes_out = self.bytes_out + text.len()
+            self.frames = self.frames + 1
+            return
+        }
+        if self.kind == BACKEND_TERM && self.tty {
+            self.present_term(canvas)
+            return
+        }
+        self.present_text(canvas)
+    }
+
+    /// Plain text presentation (ascii backend and the line-mode fallback).
+    fn present_text(inout self, canvas: Canvas) {
+        // Nothing to render when the frame is neither shown nor recorded.
+        if self.quiet && self.snapshot.is_empty() {
+            self.frames = self.frames + 1
+            return
+        }
+        let text = canvas.render_text()
+        if !self.snapshot.is_empty() {
+            self.snap.push("=== frame {self.frames} ===\n")
+            self.snap.push(text)
+        }
+        if !self.quiet && self.kind == BACKEND_ASCII {
+            std.io.print(text)
+            self.bytes_out = self.bytes_out + text.len()
+        } else if !self.quiet && self.line_mode {
+            std.io.print(text)
+            self.bytes_out = self.bytes_out + text.len()
+        }
+        self.frames = self.frames + 1
+    }
+
+    /// Terminal presentation: repaints only the cells that differ from what
+    /// is already on screen, grouped into cursor-positioned runs.
+    fn present_term(inout self, canvas: Canvas) {
+        self.out.clear()
+        var cur_fg = -1
+        var cur_bg = -1
+        var cur_row = -1
+        var cur_col = -1
+        var changed = 0
+        let w = self.width
+        var ci = 0
+        while ci < canvas.clen {
+            let idx = canvas.changed[ci]
+            ci = ci + 1
+            let g = canvas.glyphs[idx]
+            let fg = canvas.fgs[idx]
+            let bg = canvas.bgs[idx]
+            if g != self.prev_glyphs[idx] || fg != self.prev_fgs[idx] || bg != self.prev_bgs[idx] {
+                let row = idx / w
+                let col = idx % w
+                if row != cur_row || col != cur_col {
+                    self.out.push("{ESC}[{row + 1};{col + 1}H")
+                    cur_row = row
+                    cur_col = col
+                }
+                if fg != cur_fg {
+                    self.out.push(fg_seq(fg, self.truecolor))
+                    cur_fg = fg
+                }
+                if bg != cur_bg {
+                    self.out.push(bg_seq(bg, self.truecolor))
+                    cur_bg = bg
+                }
+                self.out.push(g)
+                self.prev_glyphs[idx] = g
+                self.prev_fgs[idx] = fg
+                self.prev_bgs[idx] = bg
+                cur_col = cur_col + 1
+                changed = changed + 1
+            }
+        }
+        if changed > 0 {
+            self.out.push("{ESC}[0m")
+            let text = self.out.build()
+            std.io.print(text)
+            self.bytes_out = self.bytes_out + text.len()
+            self.cells_written = self.cells_written + changed
+        }
+        self.frames = self.frames + 1
+    }
+
+    /// Restores the terminal and writes the snapshot file.
+    pub fn close(inout self) {
+        if self.kind == BACKEND_TERM && self.tty {
+            std.io.print("{ESC}[0m{ESC}[?25h{ESC}[?1049l")
+            if !self.saved_tty.is_empty() {
+                let ok = tty_stty(self.saved_tty)
+                if !ok { }
+            }
+            self.tty = false
+        }
+        if !self.snapshot.is_empty() {
+            let r = std.fs.write_string(self.snapshot, self.snap.build())
+            match r { Ok(_) => { }, Err(_) => { } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game loop
+// ---------------------------------------------------------------------------
+
+/// Runs a game until the update callback returns false, the frame limit is
+/// reached or input ends.
+///
+/// `update(input, dt_ms) -> Bool` advances the game by one logic step and
+/// returns false to quit. `render() -> Canvas` clears the canvas captured by
+/// the closure, draws the frame and returns it. In scripted mode (`--keys`
+/// or the ascii backend) every frame runs exactly one step with no sleeping,
+/// so runs are deterministic; otherwise the loop is paced by the clock and
+/// `FixedStep` catches up on slow frames.
+///
+/// Returns the backend so the caller can report frames and bytes written.
+pub fn run_game(opts: Options, width: Int, height: Int, bg: Color, update: Any, render: Any) -> Backend {
+    let kind = backend_kind_of(opts.backend)
+    let script = script_parse(opts.keys)
+    let scripted = script.total > 0 || kind == BACKEND_ASCII
+    var backend = open_backend(kind, width, height, bg, opts, script, scripted)
+    let upd = update
+    let ren = render
+    var input = Input::new()
+    var fixed = FixedStep::new(opts.fps)
+    var clock = Clock::new()
+    var frame = 0
+    var running = true
+    let limit = opts.frames
+    while running {
+        if limit > 0 && frame >= limit { break }
+        if scripted {
+            let busy0 = now_ns()
+            let mask = backend.poll(frame)
+            input.update(mask)
+            let ok = upd(input, fixed.step_ms)
+            if !ok { running = false }
+            var canvas = ren()
+            backend.present(canvas)
+            backend.busy_ns = backend.busy_ns + (now_ns() - busy0)
+        } else {
+            let t0 = now_ms()
+            let busy0 = now_ns()
+            let elapsed = clock.tick()
+            let steps = fixed.advance(elapsed)
+            let mask = backend.poll(frame)
+            input.update(mask)
+            if backend.eof { running = false }
+            var s = 0
+            var alive = true
+            while s < steps && alive {
+                let ok = upd(input, fixed.step_ms)
+                input.clear_edges()
+                if !ok { alive = false }
+                s = s + 1
+            }
+            if !alive { running = false }
+            var canvas = ren()
+            backend.present(canvas)
+            backend.busy_ns = backend.busy_ns + (now_ns() - busy0)
+            let spent = now_ms() - t0
+            if spent < fixed.step_ms {
+                sleep_ms(fixed.step_ms - spent)
+            }
+        }
+        frame = frame + 1
+    }
+    backend.close()
+    return backend
+}
+
+/// Prints a summary line when `--summary` was given.
+pub fn report_summary(opts: Options, backend: Backend, text: String) {
+    if opts.summary {
+        let avg = backend.avg_frame_ms()
+        let fps = backend.fps_estimate()
+        println("summary: {text} frames={backend.frames} ms_per_frame={avg:.2} fps={fps:.0} bytes={backend.bytes_out} cells={backend.cells_written}")
+    }
+}

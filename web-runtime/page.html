@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__CANTLE_TITLE__</title>
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; line-height: 1.5; }
+#cantle-console { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; white-space: pre-wrap; }
+#cantle-devtools { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483000; display: flex; flex-direction: column; max-height: 42vh; background: #0f1318; color: #e7e9ec; border-top: 1px solid #2a323d; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+#cantle-devtools[hidden] { display: none; }
+#cantle-devtools .cantle-devtools-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #2a323d; font-weight: 600; }
+#cantle-devtools .cantle-devtools-bar .cantle-devtools-spacer { flex: 1; }
+#cantle-devtools button, #cantle-devtools-toggle { font: inherit; color: inherit; background: #232a34; border: 1px solid #3a4553; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+#cantle-devtools button:hover, #cantle-devtools-toggle:hover { background: #2d3642; }
+#cantle-devtools-text { margin: 0; padding: 8px 10px; overflow: auto; flex: 1; white-space: pre-wrap; word-break: break-word; }
+#cantle-devtools-toggle { position: fixed; right: 12px; bottom: 12px; z-index: 2147483000; color: #e7e9ec; background: #161b22; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+#cantle-devtools-toggle[hidden] { display: none; }
+#cantle-error { position: fixed; left: 0; right: 0; top: 0; z-index: 2147483100; max-height: 100vh; overflow: auto; background: #2a0f12; color: #ffe3e3; border-bottom: 3px solid #e5484d; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+#cantle-error .cantle-error-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #3a1418; border-bottom: 1px solid #6b2228; font-weight: 700; letter-spacing: 0.02em; }
+#cantle-error .cantle-error-bar span { flex: 1; }
+#cantle-error button { font: inherit; color: #ffe3e3; background: #5a1d23; border: 1px solid #8c3038; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+#cantle-error button:hover { background: #6d242b; }
+#cantle-error pre { margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script id="cantle-wasm" type="application/octet-stream">__CANTLE_WASM__</script>
+<script id="cantle-bundle" type="application/octet-stream">__CANTLE_BUNDLE__</script>
+<script>
+__CANTLE_RUNTIME__
+</script>
+</body>
+</html>

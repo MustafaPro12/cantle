@@ -1,0 +1,10 @@
+[package]
+name = "fetch_demo"
+version = "0.1.0"
+entry = "src/main.cnt"
+description = "Fetch a public JSON API with fetch + poll and graceful failures"
+license = "MIT"
+authors = ["Cantle contributors"]
+
+[dependencies]
+json = { path = "../../../packages/json" }

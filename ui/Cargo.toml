@@ -7,6 +7,7 @@ members = [
     "crates/cantle-ui-demo",
     "crates/cantle-ui-web",
     "crates/cantle-ui-window",
+    "crates/cantle-ui-lang",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ cantle-ui-core = { path = "crates/cantle-ui-core" }
 cantle-ui-render = { path = "crates/cantle-ui-render" }
 cantle-ui = { path = "crates/cantle-ui" }
 cantle-ui-window = { path = "crates/cantle-ui-window" }
+cantle-ui-lang = { path = "crates/cantle-ui-lang" }
 png = "0.17"
 fontdue = "0.9"
 

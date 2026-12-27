@@ -34,6 +34,7 @@ CURATED_TAGS = {
     "cli": ["cli", "arguments", "terminal", "help"],
     "collections": ["lists", "maps", "functional", "data"],
     "db": ["database", "storage", "json", "persistence", "server"],
+    "game": ["game", "2d", "canvas", "sprites", "physics", "tiles"],
     "http": ["web", "http", "server", "routes", "framework"],
     "json": ["json", "parser", "serialization", "data"],
     "mathx": ["math", "numbers", "statistics", "primes"],

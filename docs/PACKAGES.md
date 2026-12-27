@@ -181,7 +181,7 @@ error: dependency `json` 1.0.0 is not installed; run `cantle install`
 
 A registry is a directory (or a base URL) that contains `index.json` and the
 package directories it points at. The repository's own registry is
-[`packages/`](../packages/): the nine standard packages and a generated
+[`packages/`](../packages/): the fifteen standard packages and a generated
 `index.json`.
 
 ### `index.json`
@@ -448,10 +448,10 @@ Hello, Ada! | Hello, Grace! | Hello, Linus!
 
 ## Standard packages
 
-Nine packages ship in [`packages/`](../packages/). Each has a `Cantle.toml`, an
+Fifteen packages ship in [`packages/`](../packages/): the core libraries (`json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`), the AI packages (`tensor`, `ml`), the server packages (`http`, `auth`, `db`) and the 2D game package (`game`). Each has a `Cantle.toml`, an
 entry module under `src/`, a test file under `tests/` and `///` documentation on
 its public items. All of them are written in Cantle and pass `cantle test` in
-their own directory (92 test blocks in total).
+their own directory (178 test blocks in total). See also [AI.md](AI.md), [SERVER.md](SERVER.md) and [GAMES.md](GAMES.md).
 
 | Package | Description | Highlights |
 |---|---|---|

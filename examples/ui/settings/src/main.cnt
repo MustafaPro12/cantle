@@ -1,0 +1,137 @@
+// Settings — a multi-section settings screen, written as a Cantle project.
+//
+//   cantle ui run examples/ui/settings --screenshot settings.png
+//   cantle ui run examples/ui/settings --app
+//
+// Shows: a project directory with a Cantle.toml entry, tabs that switch the
+// visible panel through a render closure, switches, a dropdown, a segmented
+// control, a slider, a text area and a save action with an alert.
+use std.ui
+
+fn row(label: String, description: String, control: Int) -> Int {
+    ui.row()
+        .fill_width()
+        .justify("space_between")
+        .align("center")
+        .gap(16.0)
+        .padding_xy(0.0, 10.0)
+        .child(ui.column()
+            .gap(2.0)
+            .grow(1.0)
+            .child(ui.text(label).medium().font_size(14.0))
+            .child(ui.caption(description).color("text_muted")))
+        .child(control)
+}
+
+fn main() {
+    let app = ui.app(900.0, 660.0)
+    ui.window_title(app, "Settings — Cantle UI")
+
+    let tab = ui.signal(app, 0)
+    let dark = ui.signal(app, false)
+    let compact = ui.signal(app, false)
+    let animations = ui.signal(app, true)
+    let email_digest = ui.signal(app, true)
+    let product_news = ui.signal(app, false)
+    let language = ui.signal(app, 0)
+    let density = ui.signal(app, 1)
+    let font_scale = ui.signal(app, 1.0)
+    let bio = ui.signal(app, "Building interfaces in Cantle.")
+    let saved = ui.signal(app, false)
+    let preview = ui.signal(app, false)
+    let telemetry = ui.signal(app, true)
+
+    var render = || {}
+    render = || {
+        let current = ui.get(app, tab)
+        var panel = ui.column().fill_width().gap(4.0)
+        if current == 0 {
+            panel.child(ui.heading("General"))
+            panel.child(ui.caption("Language, region and profile details.").color("text_muted"))
+            panel.child(ui.divider())
+            panel.child(row("Language", "The language used across the console.",
+                ui.dropdown(language, ["English", "Türkçe", "Deutsch", "日本語", "Español"]).id("language").width(180.0)))
+            panel.child(row("Interface density", "How much space each row takes.",
+                ui.segmented(density, ["Compact", "Cosy", "Relaxed"]).id("density")))
+            panel.child(row("Profile bio", "Shown on your public profile.",
+                ui.text_area(bio, 3).id("bio").width(260.0)))
+        } else if current == 1 {
+            panel.child(ui.heading("Appearance"))
+            panel.child(ui.caption("Theme, motion and text size.").color("text_muted"))
+            panel.child(ui.divider())
+            panel.child(row("Dark theme", "Use the dark colour palette.",
+                ui.switch(dark, "Dark").id("dark").on_change(app, || {
+                    if ui.get(app, dark) {
+                        ui.theme(app, "dark")
+                    } else {
+                        ui.theme(app, "light")
+                    }
+                })))
+            panel.child(row("Compact layout", "Tighter spacing between sections.",
+                ui.switch(compact, "Compact").id("compact")))
+            panel.child(row("Animations", "Animate transitions and spinners.",
+                ui.switch(animations, "On").id("animations")))
+            panel.child(row("Font scale", "Text size multiplier from 0.8× to 1.4×.",
+                ui.slider(font_scale, 0.8, 1.4, 0.1).id("font").width(220.0)))
+        } else if current == 2 {
+            panel.child(ui.heading("Notifications"))
+            panel.child(ui.caption("Choose what Cantle tells you about.").color("text_muted"))
+            panel.child(ui.divider())
+            panel.child(row("Weekly email digest", "A summary of your projects every Monday.",
+                ui.switch(email_digest, "Email").id("digest")))
+            panel.child(row("Product news", "Announcements about new features.",
+                ui.switch(product_news, "News").id("news")))
+            panel.child(ui.alert("You can change these at any time").tone("accent")
+                .hint("Notification preferences apply to every device signed in to your account."))
+        } else {
+            panel.child(ui.heading("Advanced"))
+            panel.child(ui.caption("Developer options and diagnostics.").color("text_muted"))
+            panel.child(ui.divider())
+            panel.child(row("Experimental renderer", "Preview features that may change.",
+                ui.switch(preview, "Preview").id("preview")))
+            panel.child(row("Telemetry", "Share anonymous usage statistics.",
+                ui.switch(telemetry, "Share").id("telemetry")))
+            panel.child(ui.row().gap(8.0).align("center")
+                .child(ui.icon("shield-check", 16.0).color("success"))
+                .child(ui.caption("Diagnostics never include your code or data.").color("text_muted")))
+        }
+        if ui.get(app, saved) {
+            panel.child(ui.alert("Settings saved").tone("success").hint("Your changes are stored on this device."))
+        }
+        panel.child(ui.divider())
+        panel.child(ui.row()
+            .fill_width()
+            .justify("space_between")
+            .align("center")
+            .child(ui.button("Reset")
+                .id("reset")
+                .variant("ghost")
+                .on_click(app, || {
+                    ui.set(app, saved, false)
+                    render()
+                }))
+            .child(ui.button("Save changes")
+                .id("save")
+                .with_icon("check")
+                .on_click(app, || {
+                    ui.set(app, saved, true)
+                    render()
+                })))
+        ui.update(app, ui.column()
+            .fill()
+            .padding(28.0)
+            .gap(18.0)
+            .child(ui.column()
+                .gap(2.0)
+                .child(ui.overline("PREFERENCES").color("accent"))
+                .child(ui.title("Settings"))
+                .child(ui.caption("Everything is stored locally and applied immediately.").color("text_muted")))
+            .child(ui.tabs(tab, ["General", "Appearance", "Notifications", "Advanced"])
+                .id("tabs")
+                .on_change(app, || { render() }))
+            .child(ui.card().fill_width().padding(24.0).gap(6.0).child(panel)))
+    }
+
+    render()
+    ui.run(app)
+}

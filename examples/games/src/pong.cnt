@@ -1,0 +1,278 @@
+// Pong — you on the left paddle, the computer on the right. First to 7 wins.
+//
+// Shows held-key input, a simple opponent AI, a rally counter and serve logic.
+use game.*
+use std.io.println
+
+const PONG_W: Int = 80
+const PONG_H: Int = 24
+const PONG_STEP: Int = 33
+const PONG_BG: Int = 0x0a0c16
+const PONG_TARGET: Int = 7
+
+/// The whole game state.
+pub struct PongState {
+    pub py: Float,
+    pub ay: Float,
+    pub bx: Float,
+    pub by: Float,
+    pub vx: Float,
+    pub vy: Float,
+    pub speed: Float,
+    pub score_p: Int,
+    pub score_a: Int,
+    pub rally: Int,
+    pub best_rally: Int,
+    pub serving: Bool,
+    pub serve_to: Int,
+    pub over: Bool,
+    pub paused: Bool,
+    pub hits: Int,
+    pub acc_ms: Int,
+    pub rng: Rng,
+    pub particles: Particles,
+    /// Key mask of the previous browser frame, for press/release edges.
+    pub keys_prev: Int,
+}
+
+/// A fresh game seeded with `seed`.
+pub fn pong_new(seed: Int) -> PongState {
+    var s = PongState {
+        keys_prev: 0,
+        py: 9.5,
+        ay: 9.5,
+        bx: 39.5,
+        by: 11.5,
+        vx: 0.0,
+        vy: 0.0,
+        speed: 24.0,
+        score_p: 0,
+        score_a: 0,
+        rally: 0,
+        best_rally: 0,
+        serving: true,
+        serve_to: 1,
+        over: false,
+        paused: false,
+        hits: 0,
+        acc_ms: 0,
+        rng: Rng::from_seed(seed),
+        particles: Particles::new(seed + 5),
+    }
+    pong_serve(s, 1)
+    return s
+}
+
+/// Places the ball in the middle for a serve toward `dir` (-1 left, 1 right).
+fn pong_serve(inout s: PongState, dir: Int) {
+    s.serving = true
+    s.serve_to = dir
+    s.bx = 39.5
+    s.by = 11.5
+    s.vx = 0.0
+    s.vy = 0.0
+    s.rally = 0
+    s.speed = 24.0
+}
+
+fn pong_release(inout s: PongState) {
+    s.serving = false
+    let ang = s.rng.float_range(-0.45, 0.45)
+    s.vx = cos_f(ang) * s.speed * s.serve_to.to_float()
+    s.vy = sin_f(ang) * s.speed
+}
+
+fn pong_reset(inout s: PongState) {
+    s.score_p = 0
+    s.score_a = 0
+    s.over = false
+    s.paused = false
+    s.hits = 0
+    s.particles.clear()
+    pong_serve(s, 1)
+}
+
+fn pong_point(inout s: PongState, to_player: Bool) {
+    if to_player { s.score_p = s.score_p + 1 } else { s.score_a = s.score_a + 1 }
+    if s.rally > s.best_rally { s.best_rally = s.rally }
+    if s.score_p >= PONG_TARGET || s.score_a >= PONG_TARGET {
+        s.over = true
+    }
+    pong_serve(s, if to_player { 1 } else { -1 })
+}
+
+/// Moves the ball by one substep and resolves paddle and wall collisions.
+fn pong_move_ball(inout s: PongState, dt: Float) {
+    s.bx = s.bx + s.vx * dt
+    s.by = s.by + s.vy * dt
+    if s.by < 1.0 {
+        s.by = 1.0
+        s.vy = abs_f(s.vy)
+        s.particles.burst(s.bx + 0.5, 1.5, 5, 12.0, 0.25, Color::rgb(120, 150, 220))
+    }
+    if s.by > 22.0 {
+        s.by = 22.0
+        s.vy = -abs_f(s.vy)
+        s.particles.burst(s.bx + 0.5, 22.5, 5, 12.0, 0.25, Color::rgb(120, 150, 220))
+    }
+    // Left paddle (player) at x = 2.
+    if s.vx < 0.0 && s.bx <= 3.0 && s.bx >= 1.0 && s.by + 1.0 >= s.py && s.by <= s.py + 5.0 {
+        s.bx = 3.0
+        let rel = clamp((s.by + 0.5 - (s.py + 2.5)) / 2.5, -1.0, 1.0)
+        s.speed = min_f(s.speed + 1.2, 54.0)
+        let ang = rel * 0.9
+        s.vx = cos_f(ang) * s.speed
+        s.vy = sin_f(ang) * s.speed
+        s.rally = s.rally + 1
+        s.hits = s.hits + 1
+        s.particles.burst(3.0, s.by + 0.5, 6, 18.0, 0.3, Color::rgb(120, 230, 180))
+    }
+    // Right paddle (computer) at x = 77.
+    if s.vx > 0.0 && s.bx + 1.0 >= 77.0 && s.bx + 1.0 <= 79.0 && s.by + 1.0 >= s.ay && s.by <= s.ay + 5.0 {
+        s.bx = 76.0
+        let rel = clamp((s.by + 0.5 - (s.ay + 2.5)) / 2.5, -1.0, 1.0)
+        s.speed = min_f(s.speed + 1.2, 54.0)
+        let ang = rel * 0.9
+        s.vx = -cos_f(ang) * s.speed
+        s.vy = sin_f(ang) * s.speed
+        s.rally = s.rally + 1
+        s.particles.burst(76.0, s.by + 0.5, 6, 18.0, 0.3, Color::rgb(255, 170, 120))
+    }
+    if s.bx < -1.0 {
+        pong_point(s, false)
+    } else if s.bx > 80.0 {
+        pong_point(s, true)
+    }
+}
+
+/// One logic step.
+pub fn pong_step(inout s: PongState, input: Input, dt: Int) -> Bool {
+    if input.is_pressed(KEY_Q) || input.is_pressed(KEY_ESCAPE) { return false }
+    if dt > 0 { s.particles.update(dt.to_float() / 1000.0) }
+    if s.over {
+        if input.is_pressed(KEY_R) || input.is_pressed(KEY_ENTER) || input.is_pressed(KEY_SPACE) {
+            pong_reset(s)
+        }
+        return true
+    }
+    if input.is_pressed(KEY_P) { s.paused = !s.paused }
+    if s.paused { return true }
+    let dtf = dt.to_float() / 1000.0
+    s.py = clamp(s.py + input.axis_y().to_float() * 62.0 * dtf, 1.0, 18.0)
+    // Computer paddle: predicts where the ball crosses its column, with a
+    // little error so it can be beaten, and only moves so fast.
+    var target = 9.5
+    if s.vx > 0.0 {
+        let t = (76.0 - s.bx) / s.vx
+        target = s.by + s.vy * t + 2.5
+    } else {
+        target = 9.5 + (s.by - 11.5) * 0.35
+    }
+    let want = clamp(target, 3.5, 20.5)
+    let max_step = (26.0 + s.score_p.to_float() * 2.0) * dtf
+    s.ay = s.ay + clamp(want - (s.ay + 2.5), -max_step, max_step)
+    s.ay = clamp(s.ay, 1.0, 18.0)
+    if s.serving {
+        if input.is_pressed(KEY_SPACE) || input.is_pressed(KEY_ENTER) {
+            pong_release(s)
+        }
+        if s.serving { return true }
+    }
+    if dt > 0 {
+        let sub = 4
+        let h = dtf / sub.to_float()
+        var k = 0
+        while k < sub && !s.over {
+            pong_move_ball(s, h)
+            k = k + 1
+        }
+    }
+    return true
+}
+
+/// Draws the static layer: the frame and the dashed net.
+pub fn pong_backdrop(inout c: Canvas) {
+    c.frame_rect(0, 0, PONG_W, PONG_H, Color::rgb(54, 84, 140))
+    var y = 2
+    while y < 22 {
+        c.box(39, y, 2, 1, Color::rgb(60, 80, 120), "|")
+        y = y + 2
+    }
+}
+
+/// Draws the whole frame.
+pub fn pong_draw(s: PongState, inout c: Canvas) {
+    c.box(2, s.py.round().to_int(), 1, 5, Color::rgb(110, 230, 170), "|")
+    c.box(77, s.ay.round().to_int(), 1, 5, Color::rgb(255, 150, 110), "|")
+    c.box(s.bx.round().to_int(), s.by.round().to_int(), 1, 1, Color::rgb(255, 250, 220), "O")
+    s.particles.draw(c)
+    c.text_scaled(30, 2, "{s.score_p}", Color::rgb(140, 240, 190), 2)
+    c.text_scaled(47, 2, "{s.score_a}", Color::rgb(255, 170, 130), 2)
+    c.text(4, 23, "YOU {s.score_p}  CPU {s.score_a}  RALLY {s.rally}  BEST {s.best_rally}", Color::rgb(170, 200, 255))
+    c.text(54, 23, "Q QUIT  P PAUSE  R RESET", Color::rgb(96, 116, 158))
+    if s.serving && !s.over && !s.paused {
+        c.text_centered(14, "PRESS SPACE TO SERVE", Color::rgb(255, 225, 140))
+    }
+    if s.paused { c.text_centered(11, "PAUSED", Color::rgb(255, 220, 120)) }
+    if s.over {
+        if s.score_p > s.score_a {
+            c.text_centered(10, "YOU WIN", Color::rgb(140, 255, 170))
+        } else {
+            c.text_centered(10, "CPU WINS", Color::rgb(255, 120, 120))
+        }
+        c.text_centered(12, "PRESS R OR SPACE TO PLAY AGAIN", Color::rgb(225, 225, 225))
+    }
+}
+
+/// Runs the game on the backend chosen by `opts`.
+pub fn pong_run(opts: Options) {
+    if print_help(opts, "Pong - Cantle example game", "controls: up/down or W/S move, space serve, P pause, R restart, Q quit") { return }
+    let seed = seed_from(opts)
+    var s = pong_new(seed)
+    let kind = backend_kind_of(opts.backend)
+    var canvas = Canvas::for_backend(kind, PONG_W, PONG_H, Color::hex(PONG_BG))
+    canvas.clear()
+    pong_backdrop(canvas)
+    canvas.freeze()
+    let upd = |input: Input, dt: Int| pong_step(s, input, dt)
+    let ren = || {
+        canvas.clear()
+        pong_draw(s, canvas)
+        return canvas
+    }
+    let bk = run_game(opts, PONG_W, PONG_H, Color::hex(PONG_BG), upd, ren)
+    report_summary(opts, bk, "game=pong you={s.score_p} cpu={s.score_a} rally={s.rally} hits={s.hits} over={s.over}")
+}
+
+/// Web player: a fresh game state.
+pub fn pong_web_new(seed: Int) -> PongState {
+    return pong_new(seed)
+}
+
+/// Web player: one browser frame.
+pub fn pong_web_frame(inout s: PongState, keys: String, dt_ms: Int) {
+    // `keys_prev` carries the previous frame's mask so a held key is a press
+    // edge only once, exactly like the terminal backend.
+    var input = Input::with_prev(s.keys_prev, key_mask(keys))
+    s.keys_prev = input.held
+    s.acc_ms = s.acc_ms + dt_ms
+    if s.acc_ms < PONG_STEP {
+        pong_step(s, input, 0)
+    } else {
+        var steps = 0
+        while s.acc_ms >= PONG_STEP && steps < 4 {
+            s.acc_ms = s.acc_ms - PONG_STEP
+            pong_step(s, input, PONG_STEP)
+            input.clear_edges()
+            steps = steps + 1
+        }
+    }
+    var c = Canvas::web(PONG_W, PONG_H, Color::hex(PONG_BG))
+    c.clear()
+    pong_backdrop(c)
+    c.freeze()
+    pong_draw(s, c)
+    std.io.print(c.encode())
+}
+
+fn main() { pong_run(Options::parse(std.env.args())) }
