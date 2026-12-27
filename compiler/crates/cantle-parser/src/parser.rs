@@ -1594,7 +1594,10 @@ impl<'a> Parser<'a> {
                         let t = self.bump();
                         kids.push(Element::Token(t));
                         base = self.fin(NodeKind::ExprTupleIndex, start, kids);
-                    } else if self.at(Ident) {
+                    } else if self.at(Ident)
+                        || (self.kind().is_keyword()
+                            && !matches!(self.kind(), KwTrue | KwFalse | KwSelf))
+                    {
                         let t = self.bump();
                         kids.push(Element::Token(t));
                         base = self.fin(NodeKind::ExprField, start, kids);

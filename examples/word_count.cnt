@@ -1,0 +1,73 @@
+// Word frequency counter: reads text from stdin, prints the words in alphabetical
+// order together with how often each one appears.
+//
+// Try it with:
+//   printf "the quick brown fox jumps over the lazy dog" | cantle run word_count.cnt
+//
+// Shows: `std.io.read_to_string`, `std.env.args`, Map (insert / get / keys),
+// sorting a list, `StringBuilder`, char predicates, and format specifiers.
+use std.io.println
+use std.io.read_to_string
+use std.env.args
+
+// Lowercases a raw token and keeps only its alphanumeric characters,
+// so "Dog," and "dog" are counted as the same word.
+fn clean_word(raw: String) -> String {
+    let lower = raw.trim().to_lowercase()
+    let chars = lower.chars()
+    let empty = StringBuilder::new()
+    var out = empty
+    for c in chars {
+        if c.is_alphanumeric() {
+            out.push_char(c)
+        }
+    }
+    out.build()
+}
+
+fn main() {
+    let text = match read_to_string() {
+        Ok(t) => t
+        Err(e) => {
+            println("word_count: could not read stdin: {e}")
+            return
+        }
+    }
+    let extra = args()
+    let empty = Map::new()
+    var counts = empty
+    var total = 0
+    for raw in text.split_whitespace() {
+        let word = clean_word(raw)
+        if word.is_empty() {
+            continue
+        }
+        let seen = counts.get(word).unwrap_or(0)
+        counts.insert(word, seen + 1)
+        total = total + 1
+    }
+    if total == 0 {
+        println("word_count: no input on stdin")
+        println("usage: pipe text into stdin, e.g. echo hello world | cantle run word_count.cnt")
+        return
+    }
+    let keys = counts.keys()
+    var sorted = keys
+    sorted.sort()
+    let width = 0
+    var widest = width
+    for word in sorted {
+        if word.len() > widest {
+            widest = word.len()
+        }
+    }
+    println("words: {total}, distinct: {sorted.len()}")
+    for word in sorted {
+        let n = counts.get(word).unwrap_or(0)
+        let spaces = " ".repeat(widest - word.len())
+        println("{word}{spaces} | {n:>3}")
+    }
+    if !extra.is_empty() {
+        println("extra args: {extra.join(", ")}")
+    }
+}

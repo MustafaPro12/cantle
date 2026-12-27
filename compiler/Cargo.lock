@@ -7,6 +7,7 @@ name = "cantle-cli"
 version = "0.1.0"
 dependencies = [
  "cantle-diag",
+ "cantle-interp",
  "cantle-lexer",
  "cantle-parser",
 ]
@@ -14,6 +15,15 @@ dependencies = [
 [[package]]
 name = "cantle-diag"
 version = "0.1.0"
+
+[[package]]
+name = "cantle-interp"
+version = "0.1.0"
+dependencies = [
+ "cantle-diag",
+ "cantle-lexer",
+ "cantle-parser",
+]
 
 [[package]]
 name = "cantle-lexer"

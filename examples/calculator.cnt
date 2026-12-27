@@ -1,0 +1,221 @@
+// A small arithmetic expression evaluator: tokenizer + recursive-descent parser.
+//
+// Grammar:
+//   expr    := term (('+' | '-') term)*
+//   term    := factor (('*' | '/') factor)*
+//   factor  := number | '-' factor | '(' expr ')'
+//
+// With no arguments it evaluates a few built-in demo expressions.
+// With arguments it evaluates the expression given on the command line:
+//   cantle run calculator.cnt -- 2 * (3 + 4) - 5 / 2
+//
+// Shows: enums, `match` on Option/enum, `impl` methods with `inout self`,
+// `?` on Result, StringBuilder, char predicates, and `std.env.args`.
+use std.io.println
+use std.env.args
+
+enum Token {
+    Num(Float),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    LParen,
+    RParen
+}
+
+fn token_name(t: Token) -> String {
+    match t {
+        Token::Num(v) => "number {v}"
+        Token::Plus => "+"
+        Token::Minus => "-"
+        Token::Star => "*"
+        Token::Slash => "/"
+        Token::LParen => "("
+        Token::RParen => ")"
+    }
+}
+
+fn tokenize(src: String) -> Result<List<Token>, String> {
+    let chars = src.chars()
+    let empty = List::new()
+    var tokens = empty
+    var i = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c.is_whitespace() {
+            i = i + 1
+            continue
+        }
+        if c.is_digit() || c == '.' {
+            let digits = StringBuilder::new()
+            var buf = digits
+            var seen_dot = false
+            while i < chars.len() {
+                let d = chars[i]
+                if d.is_digit() {
+                    buf.push_char(d)
+                    i = i + 1
+                } else if d == '.' && !seen_dot {
+                    seen_dot = true
+                    buf.push_char(d)
+                    i = i + 1
+                } else {
+                    break
+                }
+            }
+            let text = buf.build()
+            match text.parse_float() {
+                Some(v) => tokens.push(Token::Num(v))
+                None => return Err("invalid number `{text}`")
+            }
+            continue
+        }
+        match c {
+            '+' => tokens.push(Token::Plus)
+            '-' => tokens.push(Token::Minus)
+            '*' => tokens.push(Token::Star)
+            '/' => tokens.push(Token::Slash)
+            '(' => tokens.push(Token::LParen)
+            ')' => tokens.push(Token::RParen)
+            _ => return Err("unexpected character `{c}` at position {i}")
+        }
+        i = i + 1
+    }
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: List<Token>,
+    pos: Int
+}
+
+impl Parser {
+    fn new(tokens: List<Token>) -> Parser {
+        Parser { tokens: tokens, pos: 0 }
+    }
+
+    fn peek(self) -> Option<Token> {
+        if self.pos < self.tokens.len() {
+            Some(self.tokens[self.pos])
+        } else {
+            None
+        }
+    }
+
+    fn next(inout self) -> Option<Token> {
+        let t = self.peek()
+        if t.is_some() {
+            self.pos = self.pos + 1
+        }
+        t
+    }
+
+    fn parse_expr(inout self) -> Result<Float, String> {
+        var left = self.parse_term()?
+        loop {
+            let next = self.peek()
+            match next {
+                Some(Token::Plus) => {
+                    self.next()
+                    let right = self.parse_term()?
+                    left = left + right
+                }
+                Some(Token::Minus) => {
+                    self.next()
+                    let right = self.parse_term()?
+                    left = left - right
+                }
+                _ => break
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_term(inout self) -> Result<Float, String> {
+        var left = self.parse_factor()?
+        loop {
+            let next = self.peek()
+            match next {
+                Some(Token::Star) => {
+                    self.next()
+                    let right = self.parse_factor()?
+                    left = left * right
+                }
+                Some(Token::Slash) => {
+                    self.next()
+                    let right = self.parse_factor()?
+                    if right == 0.0 {
+                        return Err("division by zero")
+                    }
+                    left = left / right
+                }
+                _ => break
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_factor(inout self) -> Result<Float, String> {
+        let next = self.next()
+        match next {
+            Some(Token::Num(v)) => Ok(v)
+            Some(Token::Minus) => {
+                let v = self.parse_factor()?
+                Ok(-v)
+            }
+            Some(Token::LParen) => {
+                let v = self.parse_expr()?
+                match self.next() {
+                    Some(Token::RParen) => Ok(v)
+                    Some(other) => Err("expected `)` but found {token_name(other)}")
+                    None => Err("expected `)` but the expression ended")
+                }
+            }
+            Some(other) => Err("unexpected {token_name(other)}")
+            None => Err("unexpected end of expression")
+        }
+    }
+}
+
+fn evaluate(src: String) -> Result<Float, String> {
+    let tokens = tokenize(src)?
+    if tokens.is_empty() {
+        return Err("empty expression")
+    }
+    let parser = Parser::new(tokens)
+    var p = parser
+    let value = p.parse_expr()?
+    match p.peek() {
+        Some(t) => Err("unexpected trailing {token_name(t)}")
+        None => Ok(value)
+    }
+}
+
+fn run_one(expr: String) {
+    match evaluate(expr) {
+        Ok(v) => println("{expr} = {v}"),
+        Err(e) => println("{expr} -> error: {e}")
+    }
+}
+
+fn main() {
+    let extra = args()
+    if extra.is_empty() {
+        let empty = List::new()
+        var demos = empty
+        demos.push("1 + 2 * 3")
+        demos.push("(1 + 2) * 3")
+        demos.push("2 * (3 + 4) - 5 / 2")
+        demos.push("10 / 4")
+        demos.push("-3 * -4 + 1")
+        demos.push("8 / (3 - 3)")
+        demos.push("2 + * 3")
+        demos.push("(1 + 2")
+        for expr in demos {
+            run_one(expr)
+        }
+    } else {
+        run_one(extra.join(" "))
+    }
+}

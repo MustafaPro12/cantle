@@ -1,0 +1,149 @@
+// Matrices as lists of lists of Int: build, multiply, transpose, and print.
+//
+// Shows: nested lists, `List.push`, indexing `m[i][j]`, nested loops, Result
+// for dimension checks, and value-semantics copies (a list is copied on write).
+use std.io.println
+
+fn zeros(rows: Int, cols: Int) -> List<List<Int>> {
+    let empty = List::new()
+    var out = empty
+    for _ in 0..<rows {
+        let inner_empty = List::new()
+        var row = inner_empty
+        for _ in 0..<cols {
+            row.push(0)
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn identity(n: Int) -> List<List<Int>> {
+    let m = zeros(n, n)
+    var out = m
+    for i in 0..<n {
+        var row = out[i]
+        row[i] = 1
+        out[i] = row
+    }
+    out
+}
+
+fn transpose(m: List<List<Int>>) -> List<List<Int>> {
+    if m.is_empty() {
+        return m
+    }
+    let cols = m[0].len()
+    let out = zeros(cols, m.len())
+    var result = out
+    for i in 0..<m.len() {
+        for j in 0..<cols {
+            result[j][i] = m[i][j]
+        }
+    }
+    result
+}
+
+fn multiply(a: List<List<Int>>, b: List<List<Int>>) -> Result<List<List<Int>>, String> {
+    if a.is_empty() || b.is_empty() {
+        return Err("cannot multiply an empty matrix")
+    }
+    let rows = a.len()
+    let inner = a[0].len()
+    let b_rows = b.len()
+    let cols = b[0].len()
+    for row in a {
+        if row.len() != inner {
+            return Err("left matrix has ragged rows")
+        }
+    }
+    for row in b {
+        if row.len() != cols {
+            return Err("right matrix has ragged rows")
+        }
+    }
+    if inner != b_rows {
+        return Err("dimension mismatch: {rows}x{inner} cannot multiply {b_rows}x{cols}")
+    }
+    let out = zeros(rows, cols)
+    var result = out
+    for i in 0..<rows {
+        for j in 0..<cols {
+            var sum = 0
+            for k in 0..<inner {
+                sum = sum + a[i][k] * b[k][j]
+            }
+            result[i][j] = sum
+        }
+    }
+    Ok(result)
+}
+
+fn format_row(row: List<Int>, width: Int) -> String {
+    let empty = StringBuilder::new()
+    var sb = empty
+    sb.push("[")
+    var first = true
+    for v in row {
+        if !first {
+            sb.push(", ")
+        }
+        let text = v.to_string()
+        let pad = width - text.len()
+        sb.push(" ".repeat(pad))
+        sb.push(text)
+        first = false
+    }
+    sb.push("]")
+    sb.build()
+}
+
+fn print_matrix(label: String, m: List<List<Int>>) {
+    println("{label}:")
+    var width = 1
+    for row in m {
+        for v in row {
+            if v.to_string().len() > width {
+                width = v.to_string().len()
+            }
+        }
+    }
+    for row in m {
+        println("  {format_row(row, width)}")
+    }
+}
+
+fn main() {
+    let a_empty = List::new()
+    var a = a_empty
+    a.push([1, 2, 3])
+    a.push([4, 5, 6])
+    let b_empty = List::new()
+    var b = b_empty
+    b.push([7, 8])
+    b.push([9, 10])
+    b.push([11, 12])
+    print_matrix("A", a)
+    print_matrix("B", b)
+    match multiply(a, b) {
+        Ok(ab) => {
+            print_matrix("A * B", ab)
+            print_matrix("transpose(A * B)", transpose(ab))
+            let t = transpose(ab)
+            match multiply(ab, t) {
+                Ok(square) => print_matrix("(A * B) * transpose(A * B)", square)
+                Err(e) => println("unexpected error: {e}")
+            }
+        }
+        Err(e) => println("multiply failed: {e}")
+    }
+    match multiply(a, a) {
+        Ok(_) => println("A * A unexpectedly succeeded")
+        Err(e) => println("A * A failed as expected: {e}")
+    }
+    print_matrix("identity(3)", identity(3))
+    let before = a[0][1]
+    var copy = a
+    copy[0][1] = 99
+    println("value semantics: a[0][1] = {before}, copy[0][1] = {copy[0][1]}")
+}

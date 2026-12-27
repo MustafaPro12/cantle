@@ -1,0 +1,28 @@
+//! Cantle interpreter: a tree-walking evaluator for the Cantle 0.1 CST.
+//!
+//! This crate executes programs produced by `cantle-parser` without any
+//! compiler backend. It is a dynamic prototype: values are owned and GC-free,
+//! collections use copy-on-write `Rc`, and `Shared`/`Weak` use `Rc` explicitly.
+//!
+//! Entry points:
+//! - [`Interpreter::run_main`] runs a program's `main` function.
+//! - [`Interpreter::eval_fragment`] evaluates a statement fragment (`cantle eval`).
+//! - [`Interpreter::run_tests`] runs every `test "name" { ... }` block.
+
+pub mod builtins;
+pub mod error;
+pub mod format;
+pub mod interp;
+pub mod methods;
+pub mod pattern;
+pub mod program;
+pub mod value;
+
+pub use error::{ErrorKind, RtError, RunError, Signal};
+pub use format::{format_with_spec, parse_spec, FormatSpec};
+pub use interp::{ArgSpec, Interpreter, MethodOut, Place, TestOutcome};
+pub use program::{Program, TestBlock};
+pub use value::{
+    format_float, show, show_nested, value_cmp, value_eq, Binding, ClosureVal, EnumPayload,
+    EnumVal, FnDef, FnVal, IterState, ParamDef, ParamMode, RangeVal, StructVal, Value,
+};

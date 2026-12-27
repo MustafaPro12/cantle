@@ -1,0 +1,15 @@
+// Benchmark: tight numeric loop (iteration, integer arithmetic, range).
+//
+// Build the optimized CLI and time it:
+//   cargo build --release
+//   time ./target/release/cantle run bench/loop.cnt
+//
+// Expected output: sum = 2999998
+use std.io.println
+fn main() {
+    var sum = 0
+    for i in 1..=1000000 {
+        sum = sum + i % 7
+    }
+    println("sum = {sum}")
+}

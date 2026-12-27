@@ -1,0 +1,23 @@
+// FizzBuzz for 1..=100, written in Cantle 0.1.
+//
+// Shows: functions with explicit types, `if` as an expression,
+// `for n in 1..=100`, string interpolation, and a String-returning helper.
+use std.io.println
+
+fn fizzbuzz(n: Int) -> String {
+    if n % 15 == 0 {
+        "FizzBuzz"
+    } else if n % 3 == 0 {
+        "Fizz"
+    } else if n % 5 == 0 {
+        "Buzz"
+    } else {
+        n.to_string()
+    }
+}
+
+fn main() {
+    for n in 1..=100 {
+        println(fizzbuzz(n))
+    }
+}

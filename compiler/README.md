@@ -1,404 +1,687 @@
-# Cantle derleyicisi — 0.1 "Kıvılcım" iskeleti
+# Cantle compiler and interpreter — 0.1 "Kıvılcım"
 
-Bu klasör Cantle dilinin derleyicisidir. 0.1 sürümü bir **iskelettir**: kaynağı belirteçlere
-ayıran sözlük çözümleyici, hata kurtarmalı özyinelemeli ayrıştırıcı, Türkçe tanılar ve bunları
-kullanan `cantle` komut satırı aracı burada. Anlam çözümleme (ad çözümleme, tür denetimi,
-ödünç/ömür denetimi, efekt denetimi), ara düzey IR ve kod üretimi henüz yoktur; `cantle check`
-yalnızca sözlük ve sözdizimi denetler.
+This directory holds the Cantle toolchain: a lexer, a parser with error recovery, diagnostics,
+a tree-walking interpreter and the `cantle` command line tool. **Cantle programs run today**:
+`cantle run examples/fizzbuzz.cnt` executes the parser tree directly with owned, garbage-collection-free
+values, and `cantle eval` / `cantle test` evaluate expressions and `test "name" { ... }` blocks.
 
-Rust ile yazılmıştır (çalışma alanı sürümü 0.1.0, edition 2021, en düşük Rust 1.75). Dış
-bağımlılık yalnızca `unicode-ident`'tir (Unicode tanımlayıcı kuralları); başka crate yoktur.
+The static front end (name resolution, type checking, borrow and effect checking) and code generation
+do not exist yet. `cantle-interp` is a *dynamic prototype*: type annotations are parsed and ignored,
+and every rule that a future compiler would check statically (mutability, `inout`/`sink` passing,
+pattern coverage, types of operands) is checked at run time with an English diagnostic that points at
+the source line and column. `cantle check`, `cantle parse` and `cantle lex` are unchanged from the
+0.1 skeleton and still only do lexical and syntax analysis.
 
-## Tek bakışta
+Written in Rust (workspace version 0.1.0, edition 2021, minimum Rust 1.75). The only external
+dependency is `unicode-ident` (Unicode identifier rules); there are no others.
 
-| Bileşen | Durum |
+## At a glance
+
+| Component | Status |
 |---|---|
-| Sözlük çözümleme (`cantle-lexer`) | Var — dil referansı §2'nin tamamı: yorumlar, dizgiler, ham dizgiler, enterpolasyon, sayılar, etiketler, satır sonu kuralları |
-| Ayrıştırma (`cantle-parser`) | Var — öğe/deyim/ifade/desen/tür gramerinin tamamı, hata kurtarma, derinlik ve tanı sınırı |
-| Tanılar (`cantle-diag`) | Var — Türkçe, insan okunur ve JSON biçimi, `E00xx` kodları |
-| Komut satırı (`cantle-cli`) | Var — `lex`, `parse [--json]`, `check [--json]`, `--version`, `--help` |
-| Uyum testi | 106/106 referans bloğu tanısız (bkz. [CONFORMANCE.md](CONFORMANCE.md)) |
-| Ad çözümleme, tür denetimi, ödünç denetimi, efekt denetimi | **Yok** (0.2+) |
-| HIR / MIR / optimizasyon / LLVM kod üretimi / çalışma zamanı | **Yok** (0.2+) |
-| LSP, biçimlendirici, REPL, paket yöneticisi | **Yok** (0.2–0.3) |
+| Lexer (`cantle-lexer`) | Done — the whole language reference §2: comments, strings, raw strings, interpolation, numbers, labels, newline rules |
+| Parser (`cantle-parser`) | Done — the full item/statement/expression/pattern/type grammar, error recovery, depth and diagnostic limits |
+| Diagnostics (`cantle-diag`) | Done — Turkish human-readable and JSON output, `E00xx` codes |
+| Interpreter (`cantle-interp`) | Done (0.1 dynamic prototype) — the 0.1 language: values, memory-model semantics, stdlib builtins, panics |
+| Command line (`cantle-cli`) | Done — `lex`, `parse`, `check`, `run`, `eval`, `test`, `--version`, `--help` |
+| Conformance suite | 106/106 reference blocks without diagnostics (see [CONFORMANCE.md](CONFORMANCE.md)) |
+| Name resolution, type checking, borrow checking, effect checking | **Not yet** (0.2+) |
+| HIR / MIR / optimizations / LLVM code generation / runtime | **Not yet** (0.2+) |
+| LSP, formatter, REPL, package manager | **Not yet** (0.2–0.3) |
 
-## Hızlı başlangıç
+## Quick start
 
 ```sh
 cd compiler
 cargo build --release
-./target/release/cantle check ../examples/merhaba.cnt
-# examples/merhaba.cnt: hata yok
-./target/release/cantle check ../examples/tur.cnt
-# examples/tur.cnt: hata yok
-cargo test
+
+./target/release/cantle run ../examples/fizzbuzz.cnt
+./target/release/cantle run ../examples/fibonacci.cnt
+echo "the quick brown fox jumps over the lazy dog" | ./target/release/cantle run ../examples/word_count.cnt
+./target/release/cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
+
+./target/release/cantle eval "1 + 2 * 3"          # prints 7
+./target/release/cantle test tests/language.cnt   # 17 passed, 0 failed
+./target/release/cantle test                      # same, from the compiler directory
+
+cargo test                                        # 159 tests
 ```
 
-`examples/merhaba.cnt` ve `examples/tur.cnt`, depo kökündeki `README.md`'nin "Cantle 60
-saniyede" bölümündeki iki örneğin birebir kopyasıdır (bkz. [`../examples/`](../examples/)).
+`examples/merhaba.cnt` and `examples/tur.cnt` are the two snippets from the "Learn Cantle in 60
+seconds" section of the repository README (blank lines removed, comments in the house style) and
+still check and run unchanged.
 
-## Depo düzeni
+## Repository layout
 
 ```
 compiler/
-├─ Cargo.toml                 # çalışma alanı (workspace) bildirimi
-├─ README.md                  # bu dosya
-├─ CONFORMANCE.md             # uyum raporu ve bilinçli sapmalar
+├─ Cargo.toml                 # workspace manifest
+├─ README.md                  # this file
+├─ CONFORMANCE.md             # conformance report and deliberate deviations
+├─ bench/
+│  ├─ fib.cnt                 # benchmark: naive recursive fib(30) (call-heavy)
+│  └─ loop.cnt                # benchmark: one million loop iterations
+├─ tests/
+│  └─ language.cnt            # 17 `test` blocks covering the 0.1 language
 └─ crates/
-   ├─ cantle-diag/            # konum (span), satır dizini, tanı, biçimlendirme
+   ├─ cantle-diag/            # spans, line index, diagnostics, rendering
    │  └─ src/lib.rs
-   ├─ cantle-lexer/           # belirteçleştirme
+   ├─ cantle-lexer/           # tokenizer
    │  └─ src/lib.rs
-   ├─ cantle-parser/          # ayrıştırıcı + ağaç
+   ├─ cantle-parser/          # parser + tree
    │  ├─ src/lib.rs           # parse(), parse_fragment()
-   │  ├─ src/ast.rs           # NodeKind, Node, Element, Tree, döküm (metin + JSON)
-   │  ├─ src/parser.rs        # özyinelemeli inişli ayrıştırıcı
+   │  ├─ src/ast.rs           # NodeKind, Node, Element, Tree, dumps (text + JSON)
+   │  ├─ src/parser.rs        # recursive-descent parser
    │  └─ tests/
-   │     ├─ conformance.rs    # referans belgedeki 106 blok
-   │     └─ fuzz.rs           # bozulmuş kaynaklarla çökme testi
-   └─ cantle-cli/             # `cantle` ikilisi
+   │     ├─ conformance.rs    # 106 blocks of the reference document
+   │     └─ fuzz.rs           # damaged sources must never crash the parser
+   ├─ cantle-interp/          # tree-walking interpreter
+   │  ├─ src/lib.rs           # public API and re-exports
+   │  ├─ src/error.rs         # RtError, ErrorKind, Signal, RunError, exit codes
+   │  ├─ src/value.rs         # Value, Show, equality, ordering
+   │  ├─ src/format.rs        # format specifications for interpolation
+   │  ├─ src/program.rs       # Program: item index built from the tree
+   │  ├─ src/pattern.rs       # pattern matching and destructuring
+   │  ├─ src/interp.rs        # evaluator: statements, expressions, calls, places
+   │  ├─ src/builtins.rs      # std.* functions, constants, constructors
+   │  ├─ src/methods.rs       # built-in methods of every type
+   │  └─ tests/interp.rs      # 38 interpreter tests
+   └─ cantle-cli/             # the `cantle` binary
       ├─ src/main.rs
-      └─ tests/cli.rs         # uçtan uca komut satırı testleri
+      └─ tests/
+         ├─ cli.rs             # 21 end-to-end tests of lex/parse/check
+         └─ run.rs             # 35 end-to-end tests of run/eval/test + robustness
 ```
 
-## Mimari
+## Architecture
 
 ```
-kaynak (.cnt)
+source (.cnt)
    │
    ▼
-cantle-lexer ──► belirteçler (NL belirteçleri dahil) + sözlük tanıları + yorumlar
+cantle-lexer ──► tokens (including NL) + lexical diagnostics + comments
    │
    ▼
-cantle-parser ──► ağaç (düğümler + belirteç yaprakları, her biri konumlu) + sözdizimi tanıları
+cantle-parser ─► tree (nodes + token leaves, each with a span) + syntax diagnostics
+   │
+   ├──► cantle-diag ──► human-readable or JSON diagnostics
+   │
+   └──► cantle-interp
+            Program::build ──► item index (functions, structs, enums, impls, consts, uses, tests)
+            Interpreter     ──► runs `main`, evaluates a fragment, or runs `test` blocks
    │
    ▼
-cantle-diag ────► insan okunur ya da JSON tanı çıktısı
-   │
-   ▼
-cantle-cli ─────► lex / parse / check
+cantle-cli ─────► lex / parse / check / run / eval / test
 ```
 
-### Crate haritası
+### Crates
 
-| Crate | Sorumluluk | Bağımlılık | Test |
+| Crate | Responsibility | Depends on | Tests |
 |---|---|---|---:|
-| `cantle-diag` | `Span`, `LineIndex` (LF/CRLF/CR, 1 tabanlı satır/sütun), `Severity` (`hata`/`uyarı`/`lint`), `Diagnostic` (kod, konum, ileti, etiket, yardım, notlar), `Renderer` (insan + JSON), `json_string`, `sort_diagnostics` | yok | 7 birim |
-| `cantle-lexer` | `lex(src)` / `lex_at(src, taban)`: `TokenKind` (94 tür), `Token`, dizgi enterpolasyonu (`StringPart::Text` / `Interp` + isteğe bağlı `FormatSpec`), yorumlar (`//`, `///`, `//!`, iç içe `/* */`), satır sonu kuralları | `cantle-diag`, `unicode-ident` | 27 birim |
-| `cantle-parser` | `parse(src, dosya)` ve `parse_fragment(src, dosya)`; `ast.rs` içinde `NodeKind` (114 düğüm türü), `Node`, `Element`, `Tree`; `Parser` (özyinelemeli iniş + ikili işleçlerde öncelik tırmanması, hata kurtarma, `MAX_DEPTH = 128`, `MAX_DIAGNOSTICS = 64`) | `cantle-diag`, `cantle-lexer` | 23 birim + 3 uyum + 5 fuzz |
-| `cantle-cli` | `cantle` ikilisi: komut satırı ayrıştırma, dosya/stdin okuma, çıktı biçimleri, çıkış kodları | üçü de | 21 uçtan uca |
+| `cantle-diag` | `Span`, `LineIndex` (LF/CRLF/CR, 1-based line/column), `Severity`, `Diagnostic` (code, span, message, label, help, notes), `Renderer` (human + JSON), `json_string`, `sort_diagnostics` | — | 7 unit |
+| `cantle-lexer` | `lex(src)` / `lex_at(src, base)`: `TokenKind`, `Token`, string interpolation (`StringPart::Text` / `Interp` + optional `FormatSpec`), comments (`//`, `///`, `//!`, nested `/* */`), newline rules | `cantle-diag`, `unicode-ident` | 27 unit |
+| `cantle-parser` | `parse(src, file)` and `parse_fragment(src, file)`; `ast.rs` with `NodeKind`, `Node`, `Element`, `Tree`; recursive-descent parser with precedence climbing, error recovery, `MAX_DEPTH = 128`, `MAX_DIAGNOSTICS = 64` | `cantle-diag`, `cantle-lexer` | 23 unit + 3 conformance + 5 fuzz |
+| `cantle-interp` | `Program` (item index), `Interpreter` (`run_main`, `eval_fragment`, `run_tests`, `render_error`, `warnings`), values, builtins, methods, format specs, runtime errors and panics | `cantle-diag`, `cantle-lexer`, `cantle-parser` | 38 integration |
+| `cantle-cli` | the `cantle` binary: argument parsing, file/stdin input, output formats, exit codes | all of the above | 21 + 35 end-to-end |
 
-Toplam: **86 test** (`cargo test`).
+### How the interpreter works
 
-### Akış
+- **No separate AST.** `Program::build(&tree.root, src)` walks the parser tree once and indexes
+  functions, structs, enums (plus a variant-name index), `impl` methods and associated functions,
+  `const` items, `use` declarations and `test`/`bench` blocks. Inline `mod` blocks are flattened into
+  the same namespace. Evaluation walks the same tree; nothing is lowered or compiled.
+- **Values** are a plain Rust enum (`Value`): `Unit`, `Null`, `Bool`, `Int` (i64), `Float` (f64),
+  `Char`, `Str` (`Rc<str>`), `StrBuilder` (`StringBuilder`), `List` (`Rc<Vec<Value>>`), `Map`
+  (`Rc<Vec<(Value, Value)>>`, insertion order, linear lookup), `Set` (`Rc<Vec<Value>>`), `Tuple`,
+  `Range`, `Struct` (`Rc<StructVal>`), `Enum`, `Closure`, `Fn`, `Builtin`, `Iterator`, `Option` and
+  `Result` (both `Enum` values), `Boxed` (`Rc<Value>`), `Shared` (`Rc<RefCell<Value>>`), `Weak`
+  (`Weak<RefCell<Value>>`), and `Moved` (the tombstone left behind by a `sink` argument). There is no
+  garbage collector: memory is freed by `Rc` reference counting.
+- **Scopes** are stacks of `(name, Binding)` where a `Binding` is an `Rc<RefCell<Value>>` plus a
+  `mutable` flag. Variables are heap cells so that closures can capture them and `inout` can write
+  back through a temporary cell. Globals live in a map.
+- **Places.** Assignments, `inout` arguments and `&`-taking resolve an expression to a `Place`
+  (a variable slot, struct/enum field, list/tuple/box index, map key). Reading a place clones the
+  value; writing a place goes through copy-on-write (`Rc::make_mut`), so unrelated copies are never
+  mutated.
+- **Control flow** uses an internal `Signal` (`Return`, `Break(label, value)`, `Continue(label)`,
+  `Exit(code)`, `Throw(RtError)`). `break` with a value gives `loop`/`for`/`while` an expression
+  value.
+- **Errors** are `RtError { kind, message, span }` with `ErrorKind::{Error, Panic, Expect,
+  Unsupported(code)}`. `exit_code()` is 70 for `Panic` and 1 otherwise. `render_error` prints
+  `error: ...` / `panic: ...` / `error[E05xx]: ...`, then `  --> file:line:col`, the source line and
+  a caret.
+- **Stack.** The CLI runs interpreter commands on a worker thread with a 128 MiB stack, and the
+  interpreter enforces `MAX_CALL_DEPTH = 1000` nested Cantle calls (a clean "maximum call depth of
+  1000 exceeded (possible infinite recursion)" error). Deep recursion therefore never aborts the
+  process, and a debug build (which needs tens of kilobytes of host stack per call) behaves the
+  same as a release build.
 
-1. `cantle-lexer::lex` kaynağı UTF-8 olarak tarar; BOM'u atlar; belirteçleri, yorumları ve
-   sözlük tanılarını döndürür. Belirteç konumları bayt cinsindendir (kaynağın tamamına göre
-   mutlak); `cantle-diag::LineIndex` bunları satır/sütuna çevirir.
-2. `cantle-parser::parse` aynı kaynağı yeniden sözlükler (ayrı bir sözlük çağrısı gerekmez),
-   belirteçlerden ağacı kurar ve sözlük + sözdizimi tanılarını birleştirip belirlenimli
-   sıraya (konum, sonra kod) koyar. `parse_fragment` aynı işi bir **deyim bloğu** köküyle
-   yapar (dosyanın gövdesi gibi).
-3. `cantle-cli` sonucu insan okunur ya da `--json` biçiminde yazar; hata tanısı varsa çıkış
-   kodu 1'dir.
-
-## Komut satırı aracı `cantle`
+## The `cantle` command line
 
 ```
-KULLANIM
-    cantle <komut> [--json] <dosya>
+USAGE
+    cantle <command> [--json] <file>
+    cantle run <file.cnt> [-- args...]
+    cantle eval "<source>"
+    cantle test [file.cnt|dir]
 
-KOMUTLAR
-    lex <dosya>      Kaynağı belirteçlere ayırır ve belirteçleri listeler
-    parse <dosya>    Kaynağı ayrıştırır ve sözdizimi ağacını döker
-    check <dosya>    Sözlüksel ve sözdizimsel tanıları raporlar
-    help             Yardımı yazdırır
-    version          Sürümü yazdırır
+COMMANDS
+    lex <file>       Tokenize the source and list the tokens
+    parse <file>     Parse the source and dump the syntax tree
+    check <file>     Report lexical and syntax diagnostics
+    run <file>       Run the program with the tree-walking interpreter
+    eval "<source>"  Evaluate a source fragment and print the value of the last expression
+    test [file|dir]  Run `test "name" { ... }` blocks and report pass/fail
+    help             Print the help text
+    version          Print the version
 
-SEÇENEKLER
-    --json           Çıktıyı tek bir JSON belgesi olarak stdout'a yazar
-    -h, --help       Yardımı yazdırır
-    -V, --version    Sürümü yazdırır
+OPTIONS
+    --json           Write the output as a single JSON document to stdout (lex/parse/check)
+    -h, --help       Print help (also per command: `cantle run --help`)
+    -V, --version    Print the version
 ```
 
-- Dosya olarak `-` verilirse kaynak standart girdiden okunur (raporda `<stdin>` görünür).
-- `help`/`yardım`, `version`/`sürüm` Türkçe takma adları da çalışır.
-- Komutlar tek seferde tek dosya alır.
+A file of `-` reads the source from standard input (shown as `<stdin>` in diagnostics).
+`help`/`yardım` and `version`/`sürüm` also work as command words. The old commands take one file at a
+time; `cantle test` accepts a file or a directory (searched recursively for `.cnt` files) and
+defaults to `tests/` in the current directory.
 
-### Çıkış kodları
-
-| Kod | Anlamı |
-|---:|---|
-| 0 | Başarılı; hata tanısı yok |
-| 1 | Kaynakta en az bir hata tanısı var |
-| 2 | Kullanım hatası (bilinmeyen komut/seçenek, eksik/fazla argüman) ya da dosya okunamadı |
-
-İnsan okunur kipte **sonuç** (belirteç listesi, ağaç dökümü, `... : hata yok` satırı)
-stdout'a, **tanılar** stderr'e gider. `--json` kipinde tek bir JSON belgesi stdout'a yazılır;
-tanılar da o belgenin içindedir.
-
-### Örnekler
+### `cantle run`
 
 ```console
-$ cantle --version
-cantle 0.1.0 — Cantle derleyici iskeleti (sözlük + ayrıştırma; anlam çözümlemesi henüz yok)
-
-$ cantle check examples/merhaba.cnt
-examples/merhaba.cnt: hata yok
-
-$ cantle check examples/merhaba.cnt --json
-{"dosya":"examples/merhaba.cnt","tanılar":[],"hata":0,"uyarı":0}
-
-$ cantle lex examples/merhaba.cnt | head -4
-   2:1   use          use
-   2:5   ident        std
-   2:8   .            .
-   2:9   ident        io
-
-$ cantle parse examples/merhaba.cnt | head -6
-(program
-  (use_item use:"use"
-    (use_path ident:"std" .:"." ident:"io" .:"." ident:"print"))
-  (fn_item fn:"fn" ident:"main"
-    (params (:"(" ):")")
-    (block {:"{"
+$ cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
+2 * (3 + 4) - 5 / 2 = 11.5
 ```
 
-Hatalı bir dosyada:
+- Runs `fn main()`. A program without `main` does nothing (exit 0); a program whose `main` returns
+  a value ignores it.
+- Everything after `--` is passed to the program; `std.env.args()` returns it as a `List<String>`.
+- Warnings collected while indexing the program (for example an `actor` item) are printed to stderr
+  as `warning: ...`.
+- Syntax errors are rendered in the `error[Exxxx]: ...` layout with the file, line, column and a
+  caret; the message text of a *syntax* diagnostic is still the parser's Turkish message (see
+  [Known limitations](#known-limitations)).
 
 ```console
-$ printf 'fn main() {\n    let a = 1;\n    let b = 2 let c = 3\n    if a < b < c {\n        print("x")\n}\n' > /tmp/bozuk.cnt
-$ cantle check /tmp/bozuk.cnt
-hata[E0012]: `;` Cantle'da deyim ayırıcı değildir; deyimleri satır sonuyla ayırın
-  --> /tmp/bozuk.cnt:2:14
-   |
- 2 |     let a = 1;
-   |              ^ bu noktalı virgülü kaldırın
-   |
-hata[E0030]: aynı satırda birden çok deyim yazılamaz; her deyimi yeni satıra alın
-  --> /tmp/bozuk.cnt:3:15
-   |
- 3 |     let b = 2 let c = 3
-   |               ^^^
-   |
-hata[E0027]: karşılaştırma işleçleri zincirlenemez
-  --> /tmp/bozuk.cnt:4:14
-   |
- 4 |     if a < b < c {
-   |              ^ ikinci karşılaştırma burada
-   |
-yardım: `a < b < c` yerine `a < b && b < c` yazın
-hata[E0021]: `}` bekleniyordu; blok kapanmamış
-  --> /tmp/bozuk.cnt:7:1
-   |
- 7 | 
-   | ^
-   |
-/tmp/bozuk.cnt: 4 hata
+$ cat oob.cnt
+fn main() {
+    let xs = [1, 2]
+    let y = xs[10]
+}
+$ cantle run oob.cnt
+panic: index out of bounds: the length is 2 but the index is 10
+  --> oob.cnt:3:16
+  |
+3 |     let y = xs[10]
+  |                ^^
+$ echo $?
+70
+```
+
+A plain runtime error (exit 1) looks the same but starts with `error:`:
+
+```console
+$ cat bad.cnt
+fn main() {
+    let x = 1 + "a"
+}
+$ cantle run bad.cnt
+error: operator `+` cannot be applied to `Int` and `String`
+  --> bad.cnt:2:13
+  |
+2 |     let x = 1 + "a"
+  |             ^^^^^^^
 $ echo $?
 1
 ```
 
-### JSON biçimleri
+### `cantle eval`
 
-| Komut | Belge |
+Evaluates a source fragment (a sequence of statements, the value of the last expression is printed)
+or, when the source is a complete program, runs its `main`. `print`, `println` and `eprintln` are
+available without an import. The pseudo file name in diagnostics is `<eval>`.
+
+```console
+$ cantle eval "1 + 2 * 3"
+7
+$ cantle eval '"hello"'
+"hello"
+$ cantle eval "'a'"
+'a'
+$ cantle eval "[1, 2, 3]"
+[1, 2, 3]
+$ cantle eval $'let x = 5\nx * 2'
+10
+$ cantle eval "let x = 5"      # a statement: nothing is printed
+$ cantle eval "1 / 0"
+panic: attempt to divide by zero
+  --> <eval>:1:1
+  |
+1 | 1 / 0
+  | ^^^^^
+$ echo $?
+70
+```
+
+Strings and chars are printed in their quoted form at the top level of `eval` (so the output shows
+the type); inside a container they are quoted too; `println` prints strings and chars raw.
+
+### `cantle test`
+
+```console
+$ cantle test tests/language.cnt
+test integer arithmetic and precedence ... ok
+test integer and float conversions ... ok
+...
+test assert and assert_eq helpers ... ok
+
+17 passed, 0 failed
+$ echo $?
+0
+```
+
+A failing test prints `... FAILED` followed by the indented failure message (assertion values, the
+panic message, or the `expect` message, each with `file:line:column`):
+
+```console
+$ cantle test failing.cnt
+test passes ... ok
+test wrong sum ... FAILED
+    assertion failed: left == right
+      left:  2
+      right: 3 (failing.cnt:6:5)
+test boom ... FAILED
+    kaboom (failing.cnt:9:5)
+test expect fails ... FAILED
+    one is not two (failing.cnt:12:5)
+
+1 passed, 3 failed
+$ echo $?
+1
+```
+
+Each test block runs in a fresh interpreter state (globals defined by the program are re-created
+for each test). A file with syntax errors is reported as `FAILED (syntax errors)` on stderr, is
+counted in the stderr summary `K file(s) failed to parse or could not be read`, and makes the exit
+code 1. `assert` is a prelude builtin; `assert_eq` comes from `use std.test.assert_eq`.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Success: no diagnostics, the program finished, or all tests passed |
+| 1 | A syntax error, a runtime error (`error: ...`), a failing test, an `expect` outside a test, or an unsupported construct (`error[E05xx]: ...`) |
+| 2 | Usage error (unknown command/option, missing or extra argument) or a file that cannot be read |
+| 3–255 | The code passed to `std.process.exit(n)` / `std.env.exit(n)`, clamped to 0–255 |
+| 70 | A panic: `panic("...")`, a failed `assert` or `assert_eq`, `unwrap()` on `None`/`Err`, index out of bounds, division by zero, integer overflow, an invalid `?`, ... |
+
+In the human-readable mode of `lex`/`parse`/`check`, the **result** goes to stdout and the
+**diagnostics** to stderr. `--json` writes one JSON document to stdout that contains both.
+
+### JSON formats (`lex`, `parse`, `check`)
+
+| Command | Document |
 |---|---|
 | `lex --json` | `{"dosya": "...", "belirteçler": [{"tur", "metin", "baş", "son", "satır", "sütun"}], "tanılar": [...]}` |
 | `parse --json` | `{"dosya": "...", "ağaç": {"tur": "program", "baş", "son", "çocuklar": [...]}, "tanılar": [...]}` |
 | `check --json` | `{"dosya": "...", "tanılar": [...], "hata": N, "uyarı": M}` |
 
-Ağaçtaki her düğüm `{"tur": "<düğüm türü>", "baş": <bayt>, "son": <bayt>, "çocuklar": [...]}`,
-her belirteç yaprağı `{"tur": "belirteç", "değer": "<kaynak metni>", "baş": <bayt>, "son": <bayt>}`
-biçimindedir. Tanı nesnesi:
+Each tree node is `{"tur": "<node kind>", "baş": <byte>, "son": <byte>, "çocuklar": [...]}` and each
+token leaf is `{"tur": "belirteç", "değer": "<source text>", "baş": <byte>, "son": <byte>}`. A
+diagnostic object is:
 
 ```json
 {"kod":"E0012","önem":"hata","mesaj":"...","dosya":"...","satır":2,"sütun":14,"yardım":null,"notlar":[]}
 ```
 
-`önem` değerleri `hata`, `uyarı`, `lint`'tir; 0.1'de yalnız `hata` üretilir. `yardım` ve
-`notlar` boşsa `null` / `[]` olur. Konumlar (`baş`, `son`) 0 tabanlı bayt ofsetidir; `satır`
-ve `sütun` 1 tabanlıdır ve sütun karakter (Unicode skaler) sayısıdır.
+`önem` is `hata`, `uyarı` or `lint` (0.1 only produces `hata`). `baş`/`son` are 0-based byte
+offsets; `satır` and `sütun` are 1-based and the column counts characters (Unicode scalars).
 
-## Tanı kodları
+## Cantle 0.1 as implemented
 
-Kod şeması dil referansı §17'deki aileye uyar: `E00xx` = sözlük ve ayrıştırma. 0.1 yalnız
-`E00xx` ailesini kullanır; `E01xx` (sürüm/öznitelik/ABI), `E02xx` (tür), `E03xx` (ödünç),
-`E04xx` (desen/tahsis), `E05xx` (tensor biçimi), `E09xx` (arayüz) sonraki sürümlerindir.
+The interpreter implements the 0.1 language of the reference. Type annotations are parsed and
+ignored at run time (they do not restrict values); everything else below is executed.
 
-### Sözlük tanıları (`cantle-lexer`)
+### Items and declarations
 
-| Kod | Anlamı |
+| Item | Behaviour |
 |---|---|
-| `E0001` | Tanınmayan karakter |
-| `E0002` | Geçersiz boşluk karakteri (boşluk ve sekme dışında, ör. U+00A0) |
-| `E0003` | Dizgi değişmezi kapanmadı |
-| `E0004` | Kaçış dizisi eksik (`\` sonrası karakter yok) |
-| `E0005` | Karakter değişmezi kapanmadı (`'a'`) |
-| `E0006` | Blok yorumu kapanmadı (`/* ... */`) |
-| `E0007` | Geçersiz ondalık sayı soneki (geçerli: `f32`, `f64`) |
-| `E0008` | Ham dizgi biçimi hatalı (`r"..."` ya da `r###"..."###`) |
-| `E0009` | Tanımlayıcı 255 skalerdan uzun |
-| `E0010` | Kaynakta NUL (U+0000) |
-| `E0011` | Dizgi enterpolasyonunda tek `}` (`}}` yazılmalı) |
+| `fn name(params) -> T { ... }` | Function. A file contains items only (no top-level statements); use `cantle eval` for a statement fragment. |
+| `struct Name { field: T, ... }` | Struct with named fields, constructed as `Name { field: value, ... }` or positionally `Name(value, ...)`. Field order is declaration order. |
+| `enum Name { A, B(T), C(x: T, y: U), }` | Unit, positional and named variants; constructed as `Name::A`, `Name::B(v)`, `Name::C { x: 1, y: 2 }`. An unqualified variant name works when it is unambiguous. |
+| `impl Name { fn m(self) ... fn n(inout self) ... fn make() -> Name ... }` | Methods (first parameter `self`/`inout self`/`sink self`) and associated functions. `impl Trait for Type` registers the methods on `Type`. `Self` inside the block refers to the type. |
+| `const NAME: T = expr` | Evaluated on first use in the current interpreter state. |
+| `use path.to.item [as alias]`, `use path.to.*` | Resolves `std.*` functions and constants, and brings program functions into scope by their last path segment. |
+| `mod name { ... }` | Inline module: its items are flattened into the file's single namespace. |
+| `test "name" { ... }`, `bench "name" { ... }` | Collected by `cantle test`; `bench` blocks are parsed and stored but not timed yet. |
+| `type Alias = T`, `interface I { ... }`, `extern "c" { ... }` | Accepted and ignored (type aliases are erased, interfaces have no dynamic dispatch yet). |
+| `actor Name { ... }` | Not executed; a warning is printed on stderr. |
 
-### Sözdizimi tanıları (`cantle-parser`)
+### Statements
 
-| Kod | Anlamı |
+`let` / `var` bindings (with destructuring patterns), assignment (`x = v`, `x += v`, `x -= v`, `x *= v`,
+`x /= v`, `x %= v`, field/index/`*ptr` targets, chained targets such as `a.b[0].c = v`), expression
+statements, `if`/`if let`, `while`, `while let pattern = expr`, `loop`, `for pattern in iterable`, `match` as a
+statement, `return [value]`, `break [label] [value]`, `continue [label]`, `expect cond [, "message"]`
+(tests only), and blocks. Statements are separated by newlines, never by `;` (`;` is a syntax
+error, E0012). `if`, `match`, `loop` and blocks are expressions too.
+
+### Expressions and operators
+
+- Literals: integers (decimal, `0x`, `0o`, `0b`, `_` separators; a literal that does not fit in
+  64-bit signed is an error), floats (`1.5`, `1e-3`, `f32`/`f64` suffixes), strings with escapes and
+  `{expr}` interpolation, raw strings `r"..."` / `r###"..."###`, chars `'a'`, booleans, `()`.
+- Arithmetic `+ - * / %` with precedence, unary `-` and `!` (and `~` on integers), bitwise
+  `& | ^ << >>`, comparisons `== != < <= > >=` (not chainable), short-circuit `&& ||`, ranges
+  `a..<b` (exclusive) and `a..=b` (inclusive; open-ended ranges are rejected with E0502).
+  `+` is **not** defined for `String` or `List` — use interpolation or `StringBuilder` for text and
+  `.extend(...)` for lists; this is a deliberate Cantle rule, not a limitation.
+- Integer arithmetic is checked: overflow, `MIN / -1`, division or remainder by zero and a shift
+  amount outside `0..64` are panics. Float division by zero yields `inf`/`-inf`/`NaN`.
+- Calls `f(a, b)`, named arguments `f(x: 1, y: 2)`, method calls `v.m(a)`, associated calls
+  `Type::f(a)`, turbofish `f::<T>(a)` (the type arguments are ignored), indexing `a[i]`, field
+  access `a.b`, tuple index `t.0`, `?` on `Option`/`Result`, `&expr`/`*expr` (a `&` is accepted
+  where a place is expected; `*` on a `Box`/`Shared` dereferences it), closures
+  `|a, b| expr` / `|x| { ... }` (they capture variable *slots*, so they see later updates and can
+  modify captured `var`s), and `if`/`match`/block expressions.
+- There is no `??` operator; use `match` or `unwrap_or`.
+
+### Pattern matching
+
+`match` checks patterns in order and reports a non-exhaustive match as a runtime error; arms may
+have guards (`pat if cond => ...`), or-patterns (`1 | 2`), literals, negative integers, ranges
+(`0..=9`), wildcards `_`, bindings, tuples, lists with a rest (`[first, ..rest]`), struct patterns
+(`Point { x, y }`, `Point { x, .. }`), enum patterns (`Some(v)`, `Shape::Circle(r)`), and a binding
+`name @ pattern`. `let`/`for`/`if let`/`while let`/function parameters use the same pattern
+machinery; a non-matching `let`/parameter is a runtime error. `match` arms with a block body may
+omit the comma.
+
+### Functions, parameters and methods
+
+Parameters can be read-only (`x: T`), `inout x: T`, or `sink x: T`; the argument may carry the same
+mode at the call site (`f(inout a)` is accepted, `f(a)` also works for an `inout` parameter if `a`
+is a mutable place). Missing, extra, duplicate or unknown named arguments are runtime errors that
+name the function. Recursion, mutual recursion and higher-order functions work; the call depth is
+limited to 1000. `fn` values (named functions, associated functions, closures) can be stored in
+variables, passed and returned. Method calls look for: a built-in method of the value's type, a
+method from an `impl` block of that type, then a field holding a function.
+
+### Strings, chars and format specifications
+
+Strings are immutable UTF-8 `Rc<str>`; `StringBuilder` is the mutable buffer
+(`StringBuilder::new()`, `.push_str(s)` / `.push(s)`, `.push_char(c)`, `.build()`; `+` does not
+concatenate strings). Indexing a string by position is an error that suggests `.chars()` or
+`.slice(start, end)`; `s.char_at(i)` returns `Option<Char>`.
+
+Interpolation format specs follow `[[fill]align][sign][#][0][width][.precision][type]`:
+
+| Part | Values |
 |---|---|
-| `E0012` | `;` deyim/öğe ayırıcı değil (satır sonu kullanın) |
-| `E0020` | Beklenmeyen belirteç (ör. eşleşmeyen `}`) |
-| `E0021` | Belirli bir belirteç bekleniyordu (`)`, `,`, `{`, `}`, ad, ...) |
-| `E0022` | İfade bekleniyordu |
-| `E0023` | Desen bekleniyordu |
-| `E0024` | Tür bekleniyordu |
-| `E0025` | Öğe bekleniyordu (üst düzeyde deyim yazılmış olabilir) |
-| `E0026` | Deyim bekleniyordu |
-| `E0027` | Karşılaştırma işleçleri zincirlenemez (`a < b < c`) |
-| `E0028` | İç içe geçme çok derin (özyineleme sınırı) ya da çok fazla hata; ayrıştırma durduruldu |
-| `E0030` | Aynı satırda birden çok deyim/öğe |
+| fill + align | `x<`, `x>`, `x^` (any fill char) or `<`, `>`, `^` |
+| sign | `+`, `-`, ` ` |
+| `#` | alternate form: `0x`, `0X`, `0b`, `0o` prefixes for integers |
+| `0` | zero padding |
+| width | minimum width in characters (a literal number only; `{x:<{w}}` is not supported) |
+| `.precision` | floats: digits after the point; strings/chars: maximum characters; integers: minimum digits |
+| type | integers: `x`, `X`, `b`, `o`; floats: `e`, `E`, `%` (default `.2`), otherwise decimal; other values: default `Show` |
 
-Her tanıda kod, konum, Türkçe ileti ve çoğunlukla bir etiket ya da `yardım:` satırı bulunur.
-`E0028` iki durumda çıkar: iç içe geçme 128 seviyeyi aşarsa (yığın taşmasına karşı) ve tanı
-sayısı 64'ü aşarsa (tek bir "çok fazla hata" tanısı eklenir, ayrıştırma durur).
+`{{` and `}}` are literal braces. Examples: `"{3.14159:.2}"` → `3.14`, `"{255:#X}"` → `0XFF`,
+`"{42:>6}"` → `    42`, `"{42:*^6}"` → `**42**`, `"{7:03}"` → `007`, `"{5:+}"` → `+5`,
+`"{0.25:%}"` → `25.00%`.
 
-## Sözlük kuralları (özet)
+### Show, equality and ordering
 
-- **Kodlama:** UTF-8; baştaki BOM atlanır.
-- **Tanımlayıcılar:** Unicode `XID_Start` / `XID_Continue` (+ `_`), en fazla 255 skaler. Türkçe
-  harfler (`ğ`, `ş`, `ü`, `ç`, `ö`, `ı`, `İ`) geçerlidir.
-- **Yorumlar:** `//` satır sonuna kadar, `///` doküman yorumu, `//!` modül dokümanı, `/* ... */`
-  blok yorumu (iç içe geçebilir). Yorumlar belirteç akışına girmez; `lex` sonucunda ayrı
-  `comments` listesinde döner.
-- **Sayılar:** ondalık, `0x` onaltılık, `0o` sekizlik, `0b` ikilik; `_` ayırıcı; ondalık
-  kesirli (`3.14`, `1e-3`) ve `f32`/`f64` sonekleri. `3.9.to_int()` gibi bir metot çağrısı
-  ondalık sayı olarak okunur (en uzun eşleşme).
-- **Dizgiler:** `"..."` kaçış dizileri ve `{ifade}` enterpolasyonu; `{{` / `}}` gerçek süslü
-  parantez; enterpolasyon içinde isteğe bağlı biçim belirteci (`{x:.2}`). Ham dizgiler
-  `r"..."` ve `r###"..."###` (0–255 `#`, enterpolasyon yok).
-- **Karakterler ve etiketler:** `'a'`, `'\n'`; `'dis:` döngü etiketi.
-- **Satır sonları:** `NL` belirteci deyimleri ayırır. Şu durumlarda bastırılır: `(...)` ve
-  `[...]` içinde (ama o aralıkta bir `{ ... }` bloğu varsa blok içinde bastırılmaz); süreklilik
-  belirteçlerinden sonra (`+ - * / % == != < <= > >= && || & | ^ << >> , : -> => = += ... . :: ( [ @ in if match let var return with else ..< ..= .. |`); `.` veya `else`
-  belirtecinden önce; `{` sonrası ve `}` öncesi. Ardışık satır sonları tek `NL`'dir.
-- **İki bilinçli istisna:** `?` ve `use mod.*` içindeki `*` satırı sürdürmez (referansın kendi
-  örnekleri böyle gerektirir). Ayrıntı ve gerekçe: [CONFORMANCE.md](CONFORMANCE.md).
+`show(v)` is the textual form used by `println`, interpolation and `eval`: strings, chars and
+`StringBuilder` are printed raw at the top level, everything else uses its `Show` form: `()`,
+`null`, `true`, `1`, `1.0` (floats always keep a `.0`), `'a'` (quoted), `"text"` (quoted and
+escaped), `[1, 2, 3]`, `{1: "a"}` for maps, `{1, 2}` for sets, `(1, "x")` for tuples,
+`Point { x: 1, y: 2 }`, `Some(5)`, `Ok(1)`, `Err("bad")`, `Circle(r: 1.0)`, `0..<10` (ranges keep their syntax),
+`<fn name>`, `<closure>`, `<builtin name>`, `Shared(5)`, `Box(7)`. `==` compares values
+structurally (lists, maps, sets, tuples, structs and enums by content); `<` and friends are defined
+for numbers, chars, strings and bools; `v.compare(other)` / `v.eq(other)` return an ordering /
+`Bool` for other values.
 
-## Ayrıştırıcı
+### Iterators and ranges
 
-- **Yöntem:** özyinelemeli iniş; ikili işleçler öncelik tırmanmasıyla tek bir işlevde
-  çözülür. Öncelik (gevşekten sıkıya): `||` → `&&` → karşılaştırmalar (zincirlenemez) → `|` →
-  `^` → `&` → `<< >>` → `+ -` → `* / %`; en dışta aralıklar (`..<`, `..=`), en içte tekli
-  işleçler (`! - + ~ * & await`) ve son ek işlemleri (`.alan`, `.0`, `::<T>`, `::ad`, `(...)`,
-  `[...]`, `?`, sonda kapanış bloğu).
-- **Ağaç:** `cantle_parser::ast` içindeki `Tree`/`Node`/`Element`. Her düğümün bir `NodeKind`'ı
-  ve bir `Span`'ı vardır; yapraklar kaynak belirteçleridir (`Element::Token`). Ağaç **kayıpsız
-  değildir**: yorumlar ve satır sonları ağaçta yer almaz (yorumlar `lex` sonucunda kalır).
-- **Döküm:** `Tree::dump(src)` s-expressions biçiminde okunaklı metin, `Tree::dump_json(src)`
-  JSON üretir. `cantle parse` bunları yazdırır.
-- **Hata kurtarma:** beklenmeyen belirteçte ayrıştırıcı satır sonuna, virgüle ya da kapanış
-  ayracına kadar atlar, `error` düğümü bırakır ve devam eder. Eşleşmeyen `}` üst düzeyde
-  `E0020` verir; eksik kapanış `E0021` verir. Panik yoktur, `todo!()`/`unimplemented!()` yoktur.
-- **Sınırlar:** iç içe geçme 128 seviyede (`E0028`), tanı sayısı 64'te (son bir `E0028` ile)
-  durur; böylece bozuk girdi yığını taşırmaz.
-- **İleriye dönük sözdizimi:** `actor`, `async`/`await`, `par for ... reduce`, `region`,
-  `any`, `impl` kısıtları, `with` efekt yan tümceleri, `@gpu`, `@noalloc`, `grad`, `extern "c"`
-  blokları gibi 0.2+ özellikler **tanı üretmeden** ayrıştırılır; anlamları denetlenmez.
-- **Bağlamsal anahtar sözcükler:** `mut`, `null`, `borrow`, `inout`, `sink`, `as`, `test`,
-  `bench`, `expect` sözlükte tanımlayıcıdır; ayrıştırıcı bunları yalnız beklediği yerde özel
-  olarak yorumlar.
+A range `a..<b` / `a..=b` and every `.iter()` return an `Iterator` value; `for x in iterable`
+accepts a range, a list, a map (iterates `(key, value)` pairs), a set, a string (iterates chars),
+an iterator, or anything with an `.iter()` method. Iterator adapters (`map`, `filter`, `enumerate`,
+`zip`, `chain`, `take`, `skip`, `rev`) return new iterators over an eager snapshot of the current
+elements; consumers are `collect`, `to_list`, `sum`, `fold`, `reduce`, `count`, `any`, `all`,
+`find`, `position`, `for_each`, `min`, `max`, `last`, `nth`, `collect_string` and `next`. Calling an
+adapter on a `List` directly (for example `xs.map(|x| x * 2)`) is the same as `.iter().map(...)`
+followed by `collect`, so it returns a `List`. Ranges also have `start`, `end`, `contains`, `len`,
+`is_empty`, `to_list`, `rev`, `iter`.
 
-## Testler
+## Memory model in the interpreter
+
+Cantle's memory model is value-based with copy-on-write and explicit ownership transfer. The
+interpreter implements the observable rules:
+
+- **Value semantics.** Assigning a struct, list, map, set, tuple or enum copies the value; mutating
+  the copy never changes the original. Internally the copy shares an `Rc` until one side is written,
+  at which point `Rc::make_mut` clones the data (copy-on-write). `Shared` is the only type with
+  reference identity.
+- **`let` and `var`.** A `var` binding (or field/index of one) can be assigned; assigning to a `let`
+  binding, or calling an `inout` method on a `let` value, is a runtime error ("cannot assign to
+  immutable binding"). `inout self` methods on a `var` receiver write the receiver back; on a
+  temporary or `let` receiver they fail with the same error.
+- **`inout` parameters** must be given a place (variable, field, element, map key, `*box`); the
+  callee gets a temporary cell and the value is written back when the call returns, including
+  through a chain of `inout` calls. `inout` on a literal or an arbitrary expression is a runtime
+  error ("inout argument must be a place").
+- **`sink` parameters** take ownership: after `f(sink s)` is called with a variable, that variable
+  is *moved*. Reading a moved variable is a runtime error ("use of moved value `x`"); a `var`
+  becomes usable again once it is assigned a new value, a `let` stays moved. Moving out of a `let`
+  is allowed (the value leaves the binding). `sink self` methods consume the receiver. `drop(x)`
+  consumes a variable the same way.
+- **`Box<T>`** is an owned heap box (`Box::new(v)`, `.get()` / `.deref()`, `*b` to read, and field
+  or index writes through the box); copying a `Box` copies its contents (value semantics), so a
+  boxed value is still a value.
+- **`Shared<T>` / `Weak<T>`** are the reference-counted shared cells: `Shared::new(v)`,
+  `Shared::downgrade(s)` → `Weak<T>`, `w.upgrade()` → `Option<Shared<T>>` (`None` once all strong
+  handles are gone), `.get()` / `.deref()` to read, `.clone()` for another handle,
+  `.strong_count()`. Fields of a `Shared` cannot be assigned through the handle ("cannot mutate
+  field of a `Shared` value"); a `Shared` value has reference identity, so two handles see the same
+  cell. Cycles between `Shared` values are not collected (there is no GC; use `Weak` to break
+  cycles).
+- **No GC, no finalizers.** Every value is freed when its last `Rc` drops. `Rc<str>`, `Rc<Vec<_>>`
+  and `Rc<RefCell<_>>` are the only shared allocations; everything else is owned.
+
+## Standard library
+
+### Functions
+
+| Group | Names |
+|---|---|
+| `std.io` | `print(...)`, `println(...)`, `eprintln(...)` (any number of arguments, concatenated with `show`), `read_line() -> Option<String>`, `read_to_string() -> Result<String, String>`, `read_file(path) -> Result<String, String>`, `write_file(path, text) -> Result<(), String>` |
+| `std.fs` | `read_string`, `read_to_string`, `write_string`, `exists` |
+| `std.env` | `args() -> List<String>`, `var(name) -> Option<String>`, `cwd() -> String`, `exit(code)` |
+| `std.process` | `exit(code)` (unwinds to the CLI, exit code clamped to 0–255) |
+| `std.math` | `sqrt`, `abs`, `min`, `max`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `floor`, `ceil`, `round`, `trunc`, `ln`, `log10`, `log2`, `exp`, `clamp` |
+| `std.time` | `now_ms() -> Int`, `now_ns() -> Int` (since the Unix epoch) |
+| `std.core` (prelude) | `panic(message)`, `assert(cond)`, `todo()`, `unreachable()`, `drop(value)` — usable without an import |
+| `std.test` | `assert(cond)`, `assert_eq(actual, expected)` (prints left/right on failure) |
+| constructors | `List::new()`, `List::filled(value, count)`, `List::from(list_or_iter)`, `Map::new()`, `Set::new()`, `Set::from(list_or_iter)`, `StringBuilder::new()`, `StringBuilder::from(text)`, `String::new()`, `String::from(text)`, `Box::new(v)`, `Shared::new(v)`, `Shared::downgrade(s)`, `Weak::upgrade(w)`, `Array::filled(value, count)`, `Option::Some(v)`, `Option::None`, `Result::Ok(v)`, `Result::Err(e)`, `Char::from_code(code)`, `Int::from(x)`, `Float::from(x)`, `Int::parse(text)`, `Float::parse(text)`, `Iterator::empty()` |
+| constants | `std.math.PI`, `TAU`, `E`, `INF`/`INFINITY`, `NAN`, `MAX_INT`, `MIN_INT`; `Int::MAX`, `Int::MIN`; `Float::INFINITY`, `NAN`, `EPSILON`, `MAX`, `MIN` |
+
+`print`/`println`/`eprintln` are also available without an import in `cantle eval`.
+
+### Methods
+
+| Type | Methods |
+|---|---|
+| `String` | `len`, `byte_len`, `char_count`, `is_empty`, `to_uppercase`/`to_upper`, `to_lowercase`/`to_lower`, `trim`, `trim_start`/`trim_left`, `trim_end`/`trim_right`, `contains`, `starts_with`, `ends_with`, `find`, `rfind`, `split`, `split_whitespace`, `lines`, `replace`, `repeat`, `chars`, `bytes`, `parse_int`, `parse_float`, `slice(start, end)`, `char_at(i)`, `to_string`, `clone`, `to_view` |
+| `Char` | `to_string`, `code`, `is_ascii`, `is_alphabetic`/`is_alpha`, `is_numeric`/`is_digit`, `is_alphanumeric`/`is_alnum`, `is_whitespace`, `is_uppercase`, `is_lowercase`, `to_uppercase`/`to_upper`, `to_lowercase`/`to_lower`, `clone` |
+| `Int` | `abs`, `pow`, `min`, `max`, `clamp`, `to_string`, `to_float`/`as_float`, `to_int`/`as_int`, `to_char`, `is_even`, `is_odd`, `signum`, `clone` |
+| `Float` | `abs`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `trunc`, `min`, `max`, `clamp`, `to_string`, `to_int`/`as_int`, `to_float`/`as_float`, `is_nan`, `is_infinite`/`is_inf`, `is_finite`, `signum`, `sin`, `cos`, `tan`, `ln`, `log10`, `log2`, `exp`, `clone` |
+| `Bool` | `to_string`, `clone` |
+| `List` | `len`, `is_empty`, `push`/`append_item`, `pop`, `first`, `last`, `get(i)`, `insert(i, v)`, `remove(i)`, `clear`, `contains`, `index_of`, `swap(i, j)`, `reverse`, `sort`, `sort_by(f)`, `slice(start, end)`, `extend(other)`, `join(sep)`, `sum`, `min`, `max`, `to_list`, `clone`, and the iterator adapters `map`, `filter`, `fold`, `reduce`, `any`, `all`, `count`, `find`, `enumerate`, `zip`, `take`, `skip`, `rev`, `flatten`, `iter` |
+| `Map` | `len`, `is_empty`, `insert(k, v)`, `get(k) -> Option<V>`, `remove(k) -> Option<V>`, `contains_key`/`has_key`, `keys`, `values`, `entries`/`items`, `clear`, `extend(other)`, `iter`, `clone` |
+| `Set` | `len`, `is_empty`, `insert`, `contains`, `remove`, `clear`, `union`, `intersection`, `difference`, `iter`, `clone` |
+| `Range` | `start`, `end`, `contains`, `len`, `is_empty`, `to_list`, `rev`, `iter` |
+| `Iterator` | `next`, `map`, `filter`, `enumerate`, `zip`, `chain`, `take`, `skip`, `rev`, `collect`/`to_list`, `sum`, `fold`, `reduce`, `count`, `any`, `all`, `find`, `position`, `for_each`, `min`, `max`, `last`, `nth`, `collect_string` |
+| `Option` | `is_some`, `is_none`, `unwrap`, `expect(msg)`, `unwrap_or(v)`, `unwrap_or_else(f)`, `unwrap_or_default`, `map`, `and_then`, `or`, `filter`, `ok_or(e)`, `as_ref`, `to_list`, `clone` |
+| `Result` | `is_ok`, `is_err`, `unwrap`, `unwrap_err`, `expect(msg)`, `unwrap_or(v)`, `unwrap_or_else(f)`, `map`, `map_err`, `and_then`, `ok`, `err`, `context(msg)`, `clone` |
+| `StringBuilder` | `push_str`/`push`/`append`, `push_char`, `len`, `is_empty`, `clear`, `build`/`finish`, `to_string`, `clone` |
+| `Box` | `get`/`deref`, `clone` |
+| `Shared` | `get`/`deref`, `strong_count`, `clone` |
+| `Weak` | `upgrade`, `strong_count`, `clone` |
+| any | `to_string`, `clone`, `eq`, `compare` |
+
+### Tests and unsupported constructs
+
+`cantle test` runs `test "name" { ... }` blocks. Inside a test body `assert`, `assert_eq` (after
+`use std.test.assert_eq`), `expect cond, "message"` and `panic("message")` report failures with
+`file:line:column`.
+
+Constructs that are parsed but not implemented in the interpreter stop with an `E05xx` diagnostic
+(exit code 1):
+
+| Code | Construct | Message |
+|---|---|---|
+| E0502 | `region r { ... }` | `` `region` blocks (manual memory regions) `` |
+| E0502 | `'label: expr` on a non-loop expression | labels on non-loop expressions |
+| E0502 | `par for ...` | `` `par for` parallel loops `` |
+| E0502 | open-ended range `a..` | open-ended ranges (write both bounds, e.g. `0..<n`) |
+| E0502 | `.Variant` enum shorthand | enum shorthand `.{}` (write the qualified variant `Enum::{}` instead) |
+| E0502 | other expression kinds not handled | expression `<node kind>` |
+| E0503 | destructuring an `inout` parameter | destructuring an `inout` parameter |
+
+## Tests
 
 ```sh
-cargo test                 # 86 test
-cargo test -p cantle-parser --test conformance -- --nocapture   # uyum: 106/106
-cargo test -p cantle-parser --test fuzz -- --nocapture          # fuzz: N bozulmuş kaynak
+cargo test                                                # 159 tests
+cargo test -p cantle-parser --test conformance -- --nocapture   # conformance: 106/106
+cargo test -p cantle-parser --test fuzz -- --nocapture          # parser fuzz: N damaged sources
+cargo test -p cantle-cli --test run -- --nocapture              # run/eval/test + robustness
+./target/release/cantle test tests/language.cnt           # 17 Cantle test blocks
 ```
 
-| Test kümesi | Ne dener | Sayı |
+| Test suite | What it checks | Count |
 |---|---|---:|
-| `cantle-diag` birim | Konum/satır/sütun hesabı (LF, CRLF, CR, Unicode), tanı sıralama, insan ve JSON biçimi, kaçışlar | 7 |
-| `cantle-lexer` birim | Her belirteç türü, sayılar, dizgiler, enterpolasyon, ham dizgiler, yorumlar, satır sonu bastırma kuralları, sözlük tanıları, mutlak konumlar | 27 |
-| `cantle-parser` birim | Öncelik, `>>` bölme, yapı değişmezi/koşul ayrımı, `if let`, sonda kapanış, `?`, enterpolasyon konumları, hata kurtarma, derinlik sınırı, ileriye dönük sözdizimi, döküm/JSON | 23 |
-| `cantle-parser` uyum | Referans belgedeki 106 ```` ```cnt ```` bloğu (86 tam program + 20 gövde parçası), `examples/*.cnt` | 3 |
-| `cantle-parser` fuzz | Tohumlu üreteçle bozulmuş 3120 kaynak (13 tohum × 240) + 400 belirteç çorbası + 200 ayraç seli + 8×3 aşırı derin yapı: panik yok, konumlar sınır içinde, tanı sayısı sınırlı | 5 |
-| `cantle-cli` uçtan uca | Sürüm/yardım, çıkış kodları, `lex`/`parse`/`check` insan ve JSON çıktısı, stdin, hata tanıları, geçersiz JSON üretmemek | 21 |
+| `cantle-diag` unit | span/line/column arithmetic (LF, CRLF, CR, Unicode), diagnostic ordering, human and JSON output, escapes | 7 |
+| `cantle-lexer` unit | every token kind, numbers, strings, interpolation, raw strings, comments, newline suppression rules, lexical diagnostics, absolute spans | 27 |
+| `cantle-parser` unit | precedence, `>>` splitting, struct literal vs condition, `if let`, trailing closures, `?`, interpolation spans, error recovery, depth limit, forward-looking syntax, dumps/JSON | 23 |
+| `cantle-parser` conformance | the 106 ` ```cnt ` blocks of the reference (86 whole programs + 20 body fragments), `examples/*.cnt` | 3 |
+| `cantle-parser` fuzz | 3120 seeded damaged sources + 400 token soups + 200 bracket floods + over-deep nesting: no panic, spans in bounds, bounded diagnostics | 5 |
+| `cantle-interp` integration | arithmetic and precedence, checked overflow, bitwise operators, conversions, strings/chars/interpolation specs, builders, lists/maps/sets, value semantics and copy-on-write, `inout` write-back, `sink` moves and use-after-move, `Shared`/`Weak`/`Box`, closures, recursion and higher-order functions, enums and patterns, `?` and `Option`/`Result`, loops and labels, iterators, panics and exit codes, error rendering with file/line/column, `test` blocks, E05xx codes | 38 |
+| `cantle-cli` end-to-end (`cli.rs`) | version/help, exit codes, `lex`/`parse`/`check` human and JSON output, stdin, syntax diagnostics, valid JSON | 21 |
+| `cantle-cli` end-to-end (`run.rs`) | exact output of all six examples plus `merhaba.cnt`/`tur.cnt`, stdin word count, program arguments, `run -`, runtime error and panic diagnostics and exit codes 0/1/2/70, `eval` printing, `test` pass/fail/default directory, unchanged `check`/`parse`/`lex`, and robustness: ~240 damaged variants of the examples, 80 random token soups and garbage input for every command never abort the process (no `panicked at`, no stack overflow, exit code always 0/1/2/70) | 35 |
+| `tests/language.cnt` | 17 Cantle `test` blocks: arithmetic, conversions, float formatting, strings/chars/interpolation, lists, maps/sets, structs/enums/patterns, closures, `inout`/`sink`, `Option`/`Result`/`?`, iterators, panics, `assert`/`assert_eq` | 17 blocks |
 
-Fuzz testi deterministiktir (tohumlu LCG); her çalıştırmada aynı girdileri üretir ve ayrı
-bir crate gerektirmez (`cargo fuzz` ağırlığına gerek yoktur).
+All fuzz-style tests are deterministic (seeded generators) and need no extra crates.
 
-## Bilinen sınırlar
+## Performance and benchmarks
 
-- **Yalnız sözdizimi:** `cantle check` sözlük + ayrıştırma yapar. Ad çözümleme, tür denetimi,
-  ödünç/ömür denetimi, efekt denetimi, `@noalloc` doğrulaması, `@must_use` denetimi, tanımlı
-  olmayan ad, yinelenen tanım, erişilebilirlik (`pub`) gibi denetimler yoktur.
-- **Uyarı ve lint yok:** 0.1 hiç `uyarı` ya da `lint` tanısı üretmez; `W0xxx` ve `L0xxx`
-  aileleri boştur.
-- **Sürüm/öznitelik denetimi yok:** ileriye dönük anahtar sözcükler ve bilinmeyen öznitelikler
-  `E01xx` ile reddedilmez; sessizce kabul edilir.
-- **Tek dosya:** `use` yolları çözülmez, `mod` gövdeleri ayrı dosyadan okunmaz; modül grafiği,
-  paket yöneticisi ve `cantle.toml` yoktur.
-- **Ağaç kayıpsız değil:** yorumlar ve satır sonları ağaçta yoktur; biçimlendirici (fmt) bu
-  ağaçtan yeniden üretim yapamaz, kayıpsız CST (rowan tarzı) sonraki işlerdendir.
-- **Biçimlendirme araçları yok:** `fmt`, `lint`, `lsp`, `dbg`, `repl`, `test` koşucusu, `doc`,
-  `--explain` ve renkli çıktı yoktur (renk, terminal algılama ve `--no-color` 0.2'de).
-- **Tanı kodları taslak:** §17'ye göre kodlar 0.1 yayınında sabitlenir; bu iskelette
-  `E0001`–`E0012`, `E0020`–`E0028`, `E0030` kullanılır.
-- **Kapsam dışı bırakılan dil özellikleri:** makro, derleme zamanı `const fn`, `grad(grad(f))`,
-  çoklu geri dönüş, VBİ yok; bunlar zaten dil tasarımında 0.2+ fazındadır.
-- **Platform:** yalnız Linux/macOS/Windows masaüstünde CLI olarak denenmiştir; wasm hedefi yok.
+Measured on the development container (Linux x86_64, `cargo build --release`, release profile
+`opt-level = 3`), wall-clock time of the whole process including startup:
 
-## Yol haritası
+| Benchmark | Output | Release | Debug |
+|---|---|---:|---:|
+| `bench/fib.cnt` — naive recursive `fib(30)` (2.7 million calls) | `fib(30) = 832040` | **~3.5 s** (3.50–4.00 s across runs) | ~62 s |
+| `bench/loop.cnt` — one million `for` iterations with `sum = sum + i % 7` | `sum = 2999998` | **0.6–1.0 s** (0.61 s idle, 0.80–1.05 s under load) | not measured |
 
-Plan §13.2 (ardışık düzen) ve §20 (depo yapısı) sırasıyla sonraki crate'ler. Bu iskelette
-kurulan `cantle-diag` (planda `cantle-diagnostics`), `cantle-lexer`, `cantle-parser` ve
-`cantle-cli` o listenin ilk halkalarıdır.
+```sh
+cargo build --release
+time ./target/release/cantle run bench/fib.cnt
+time ./target/release/cantle run bench/loop.cnt
+```
 
-| Sıra | Crate | Sorumluluk | Sürüm |
+Optimizations that produced these numbers (all in the interpreter, no changes to the language):
+blocks are evaluated without allocating a `Vec` of statements; `for` over a range iterates lazily
+without materializing a list, and `for` over a list iterates in place without cloning it; a plain
+identifier path (`x`) is resolved with a fast path that does not build a `Vec<String>` (also used by
+the callee resolver and `place_of`); argument binding does not allocate per-argument token vectors.
+`fib(30)` went from 5.05 s to about 3.5 s and a simple one-million-iteration loop from 1.00 s to
+about 0.5 s (that loop has since been extended with `% 7` in `bench/loop.cnt`, which is the 0.6–1.0 s
+above). The container is shared, so wall-clock numbers move by ±20% between runs.
+
+The interpreter is a tree-walking prototype: it is fast enough for examples, tests and small tools,
+and it is not in the same class as compiled code. Performance work for 0.2+ moves execution to the
+planned MIR/codegen pipeline; the interpreter will remain for the REPL and `const fn`.
+
+## Known limitations
+
+- **Dynamic prototype, not a compiler.** There is no name resolution, type checking, borrow or
+  effect checking before execution: `cantle check` still only reports lexical and syntax
+  diagnostics, and every other error is a *runtime* error (exit 1) or panic (exit 70) found while
+  running the program. A program can run for a while before a type error appears in a branch that
+  is finally taken. Type annotations are parsed and ignored; `interface` dispatch, `actor`s, `async`/
+  `await`, `with` effect clauses, attributes and `extern` blocks are not executed (they parse, and
+  some produce a warning or an E05xx error).
+- **No static borrow checker.** `inout`/`sink`/mutability rules are enforced dynamically at the
+  moment of the call or assignment. Moving out of a field or element of a `let` aggregate is not
+  tracked as a move (only variables are); use-after-move is reported for variables.
+- **`let` move state.** A `let` variable that has been passed to a `sink` parameter stays moved;
+  a `var` becomes usable again after it is assigned. There is no flow-sensitive analysis that could
+  accept a `let` re-bound in another branch.
+- **No GC.** `Shared` cycles leak; `Weak` is the way to break them. `region` blocks and `Weak`
+  lifetime checking are future work (E0502).
+- **Syntax diagnostics are Turkish.** The interpreter's own diagnostics (runtime errors, panics,
+  E05xx, `run`/`eval`/`test` messages, help for those commands) are English. Syntax errors come from
+  the 0.1 parser, whose messages, labels and help text are still Turkish (only the
+  `error[Exxxx]:` prefix and the `file:line:column` frame are language-neutral). Translating the
+  lexer/parser messages is a separate task that changes the existing `cantle check` output and its
+  86 tests.
+- **Single file, single namespace.** `use` resolves `std.*` items and program functions; there is no
+  module graph, no package manager and no `cantle.toml`. Inline `mod` blocks are flattened.
+- **No optimizer.** Constant folding, inlining and dead-code elimination are absent; `const` items
+  are evaluated lazily at run time.
+- **Data structure costs.** `Map` and `Set` are insertion-ordered vectors with linear lookup (good
+  for small collections, O(n) for large ones); `Iterator` adapters snapshot the current elements;
+  strings are immutable and `+` does not concatenate.
+- **Call depth 1000.** Deep recursion beyond that is a clean runtime error rather than a stack
+  overflow; there is no tail-call optimization.
+- **`bench` blocks and `--json` for `run`/`eval`/`test`** are not implemented. `cantle test` prints
+  plain text only. Format specs do not support dynamic width/precision (`{x:<{w}}`).
+- **Tree is lossy.** Comments and newlines are not in the tree, so no formatter can be built from it
+  yet; `fmt`, `lint`, `lsp`, `dbg`, `repl`, `doc` and colour output do not exist.
+- **Platform.** Developed and tested on Linux x86_64; the code uses only `std` and should build on
+  other desktop platforms, but it has not been tested there, and there is no wasm target.
+
+## Roadmap
+
+| Step | Crate | Responsibility | Version |
 |---:|---|---|---|
-| 1 | `cantle-syntax` | Tipli AST, kayıpsız CST (rowan tarzı), ağaç sorguları | 0.1–0.2 |
-| 2 | `cantle-hir` | Ad çözümleme, modül/paket grafiği, desugaring, tanım haritası (def map) | 0.2 |
-| 3 | `cantle-types` | Çift yönlü yerel çıkarım, generikler, arayüzler, coherence, const generics | 0.2 |
-| 4 | `cantle-borrow` | Ödünç/ömür çıkarımı ve denetimi, bölge (region) denetimi, `@noalloc` analizi | 0.2 |
-| 5 | `cantle-effects` | Efekt çıkarımı ve denetimi (`async`, `grad`, `io`, `with`) | 0.2–0.3 |
-| 6 | `cantle-mir` | SSA tabanlı orta düzey IR, drop elaboration, monomorfizasyon | 0.2 |
-| 7 | `cantle-opt` | MIR optimizasyonları, sınır denetimi eleme, kaçış analizi | 0.2 |
-| 8 | `cantle-const-eval` | `const fn`, dizi/tensör boyutları, derleme zamanı değerlendirme | 0.2 |
-| 9 | `cantle-codegen-llvm` | LLVM IR üretimi, debug bilgisi (DWARF/PDB), LTO, PGO | 0.1–0.2 |
-| 10 | `cantle-codegen-cranelift` | Hızlı debug derlemesi, REPL/JIT | 0.2–0.3 |
-| 11 | `cantle-codegen-gpu` | SPIR-V (0.4), CUDA/HIP (0.5) | 0.4+ |
-| 12 | `cantle-interp` | Yorumlayıcı (REPL, `const fn` için) | 0.2–0.3 |
-| 13 | `cantle-db` | Sorgu tabanlı artımlı derleme (salsa), `parse(file)`, `type_of(fn)`, `mir_of(fn)` | 0.2 |
-| 14 | `cantle-lsp` | Dil sunucusu: tanılama, tamamlama, tanıma gitme, biçimlendirme | 0.2–0.3 |
-| 15 | `cantle-fmt` / `cantle-lint` | Biçimlendirici (`cantle fmt`), lint (`cantle lint`) | 0.2 |
-| 16 | `cantle-doc` / `cantle-test` / `cantle-bench` | `///` doküman üretimi, `test`/`bench` koşucusu | 0.2–0.3 |
-| 17 | `cantle-bindgen` / `cantle-abi` | C/C++/Rust/Python/JS köprüleri, C ABI, `@repr(c)`, sembol görünürlüğü | 0.2–0.4 |
+| 1 | `cantle-syntax` | typed AST, lossless CST, tree queries | 0.1–0.2 |
+| 2 | `cantle-hir` | name resolution, module/package graph, desugaring | 0.2 |
+| 3 | `cantle-types` | bidirectional local inference, generics, interfaces, coherence | 0.2 |
+| 4 | `cantle-borrow` | borrow/lifetime inference and checking, region checking, `@noalloc` analysis | 0.2 |
+| 5 | `cantle-effects` | effect inference and checking (`async`, `grad`, `io`, `with`) | 0.2–0.3 |
+| 6 | `cantle-mir` | SSA-based mid-level IR, drop elaboration, monomorphization | 0.2 |
+| 7 | `cantle-opt` | MIR optimizations, bounds-check elimination, escape analysis | 0.2 |
+| 8 | `cantle-const-eval` | `const fn`, array/tensor sizes, compile-time evaluation | 0.2 |
+| 9 | `cantle-codegen-llvm` | LLVM IR, debug info, LTO, PGO | 0.1–0.2 |
+| 10 | `cantle-codegen-cranelift` | fast debug builds, REPL/JIT | 0.2–0.3 |
+| 11 | `cantle-codegen-gpu` | SPIR-V, CUDA/HIP | 0.4+ |
+| 12 | `cantle-interp` | interpreter (REPL, `const fn`); the 0.1 prototype exists | 0.2–0.3 |
+| 13 | `cantle-db` | query-based incremental compilation (salsa) | 0.2 |
+| 14 | `cantle-lsp` | language server | 0.2–0.3 |
+| 15 | `cantle-fmt` / `cantle-lint` | formatter, lint | 0.2 |
+| 16 | `cantle-doc` / `cantle-test` / `cantle-bench` | `///` docs, `test`/`bench` runner | 0.2–0.3 |
+| 17 | `cantle-bindgen` / `cantle-abi` | C/C++/Rust/Python/JS bridges, C ABI, `@repr(c)` | 0.2–0.4 |
 
-Bu iskeletin hemen ardından yapılacak işler, sırasıyla:
+Immediate next steps: English messages in the lexer and parser (`E01xx` family for forward-looking
+keywords), a `cantle-hir` name-resolution pass that the interpreter can reuse for early errors,
+golden diagnostic tests, colour output, and replacing the interpreter's dynamic checks with the
+static front end as each crate lands.
 
-1. `cantle-syntax`: tipli AST ve kayıpsız CST; ağaç düğümlerini `cantle-ast` gibi tek bir
-   katmanda toplamak.
-2. `E01xx` ailesi: ileriye dönük anahtar sözcükler için "bu sürümde desteklenmiyor"
-   tanıları, bilinmeyen öznitelik denetimi, `extern "..."` ABI adı denetimi.
-3. `cantle-hir`: ad çözümleme ve modül grafiği (ilk gerçek anlam denetimi).
-4. Tanı altyapısı: golden (tanı) testleri, `--explain`, renkli çıktı, `--no-color`.
-5. Fuzz hedefleri (`cargo fuzz`) ve sürekli tümleştirme; 24 saatlik fuzz koşusu hedefi
-   (plan §19.1 çıkış kriteri).
-6. `cantle-fmt` ve `cantle-lsp` iskeletleri; biçimlendiricinin ilk sürümü kayıpsız CST'ye
-   dayanır.
+## Documentation
 
-## Belgeler
+- Language reference, grammar and open questions: [`../docs/`](../docs/)
+- Conformance report and deliberate deviations: [CONFORMANCE.md](CONFORMANCE.md)
+- Examples: [`../examples/`](../examples/) — `fizzbuzz.cnt`, `fibonacci.cnt`, `word_count.cnt`,
+  `shapes.cnt`, `matrix.cnt`, `calculator.cnt`, `merhaba.cnt`, `tur.cnt`
 
-- Dil referansı: [`../docs/reference/Cantle-Dil-Referansi.md`](../docs/reference/Cantle-Dil-Referansi.md)
-- Dilbilgisi (EBNF): [`../docs/reference/grammar.ebnf`](../docs/reference/grammar.ebnf)
-- Proje planı: [`../docs/plan/Cantle-Proje-Plani.md`](../docs/plan/Cantle-Proje-Plani.md)
-- Uyum raporu ve sapmalar: [CONFORMANCE.md](CONFORMANCE.md)
-- Açık sorular ve kararlar: [`../docs/reference/Acik-Sorular-Kararlari.md`](../docs/reference/Acik-Sorular-Kararlari.md)
+## Contributing
 
-## Katkı
-
-Kod Türkçe yorumlanmıştır ve tanı metinleri Türkçedir; yeni bir tanı eklerken kodu §17
-ailesine uydurun, `yardım:` satırını yazın ve `CONFORMANCE.md` ile bu README'deki tabloyu
-güncelleyin. Ayrıştırıcıda yeni bir sözdizimi eklerken önce
-`docs/reference/grammar.ebnf`'i güncelleyin; davranış bilinçli olarak gramerden farklıysa
-`CONFORMANCE.md` "Referanstan bilinçli sapmalar" bölümüne bir madde ekleyin.
+New code in `cantle-interp`, `cantle-cli` and the examples is written in English, with English
+comments and English diagnostics; the existing lexer and parser messages are Turkish and are kept
+as they are until the translation task lands. New runtime diagnostics should start with a lower-case
+message, name the value types involved, and carry the span of the offending expression.
+`tests/language.cnt` is the place to add a language-level regression test; `crates/cantle-interp/tests/interp.rs`
+for interpreter internals; `crates/cantle-cli/tests/run.rs` for command line behaviour. If you add a
+syntax form to the parser, update the grammar in `../docs/` first, and if the behaviour deliberately
+differs from the reference, add an entry to [CONFORMANCE.md](CONFORMANCE.md).

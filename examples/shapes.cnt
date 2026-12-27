@@ -1,0 +1,110 @@
+// Shapes: enum payloads, pattern matching, Result for validation, and float math.
+//
+// Shows: enums with named payload fields, `match` with destructuring, `Result`
+// with the `?` operator, string errors, and `std.math` functions.
+use std.io.println
+use std.math.sqrt
+use std.math.PI
+
+enum Shape {
+    Circle(r: Float),
+    Rect(w: Float, h: Float),
+    Triangle(a: Float, b: Float, c: Float)
+}
+
+fn check_positive(name: String, v: Float) -> Result<Float, String> {
+    if v <= 0.0 {
+        Err("{name} must be positive, got {v}")
+    } else {
+        Ok(v)
+    }
+}
+
+// Heron's formula, after checking the triangle inequality.
+fn triangle_area(a: Float, b: Float, c: Float) -> Result<Float, String> {
+    let x = check_positive("side a", a)?
+    let y = check_positive("side b", b)?
+    let z = check_positive("side c", c)?
+    if x + y <= z || x + z <= y || y + z <= x {
+        Err("sides {x}, {y}, {z} do not form a triangle")
+    } else {
+        let s = (x + y + z) / 2.0
+        Ok(sqrt(s * (s - x) * (s - y) * (s - z)))
+    }
+}
+
+fn area(shape: Shape) -> Result<Float, String> {
+    match shape {
+        Shape::Circle(r) => {
+            let rad = check_positive("radius", r)?
+            Ok(PI * rad * rad)
+        }
+        Shape::Rect(w, h) => {
+            let width = check_positive("width", w)?
+            let height = check_positive("height", h)?
+            Ok(width * height)
+        }
+        Shape::Triangle(a, b, c) => triangle_area(a, b, c)
+    }
+}
+
+fn perimeter(shape: Shape) -> Result<Float, String> {
+    match shape {
+        Shape::Circle(r) => {
+            let rad = check_positive("radius", r)?
+            Ok(2.0 * PI * rad)
+        }
+        Shape::Rect(w, h) => {
+            let width = check_positive("width", w)?
+            let height = check_positive("height", h)?
+            Ok(2.0 * (width + height))
+        }
+        Shape::Triangle(a, b, c) => {
+            let x = check_positive("side a", a)?
+            let y = check_positive("side b", b)?
+            let z = check_positive("side c", c)?
+            if x + y <= z || x + z <= y || y + z <= x {
+                Err("sides {x}, {y}, {z} do not form a triangle")
+            } else {
+                Ok(x + y + z)
+            }
+        }
+    }
+}
+
+fn describe(shape: Shape) -> String {
+    match shape {
+        Shape::Circle(r) => "circle(r={r})"
+        Shape::Rect(w, h) => "rect({w} x {h})"
+        Shape::Triangle(a, b, c) => "triangle({a}, {b}, {c})"
+    }
+}
+
+fn main() {
+    let empty = List::new()
+    var shapes = empty
+    shapes.push(Shape::Circle(r: 1.0))
+    shapes.push(Shape::Rect(w: 3.0, h: 4.0))
+    shapes.push(Shape::Triangle(a: 3.0, b: 4.0, c: 5.0))
+    shapes.push(Shape::Rect(w: 0.0, h: 2.0))
+    shapes.push(Shape::Triangle(a: 1.0, b: 1.0, c: 10.0))
+    let zero = 0.0
+    var total_area = zero
+    var valid = 0
+    for shape in shapes {
+        let name = describe(shape)
+        match area(shape) {
+            Ok(a) => {
+                match perimeter(shape) {
+                    Ok(p) => println("{name}: area = {a:.3}, perimeter = {p:.3}")
+                    Err(e) => println("{name}: perimeter error: {e}")
+                }
+                total_area = total_area + a
+                valid = valid + 1
+            }
+            Err(e) => println("{name}: invalid shape: {e}")
+        }
+    }
+    println("valid shapes: {valid} of {shapes.len()}")
+    println("total area: {total_area:.3}")
+}

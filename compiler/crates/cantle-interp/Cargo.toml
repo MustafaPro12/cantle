@@ -1,0 +1,11 @@
+[package]
+name = "cantle-interp"
+description = "Cantle 0.1 tree-walking interpreter (dynamic prototype of the language semantics)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cantle-diag = { workspace = true }
+cantle-lexer = { workspace = true }
+cantle-parser = { workspace = true }

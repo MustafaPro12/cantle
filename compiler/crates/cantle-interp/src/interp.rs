@@ -1,0 +1,3906 @@
+//! Tree-walking evaluator for the Cantle 0.1 CST.
+//!
+//! The interpreter is a dynamic prototype: it executes the existing parser
+//! tree directly, with owned GC-free values, copy-on-write collections and
+//! runtime checks for mutability, `inout`/`sink` passing and pattern matching.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use cantle_diag::{LineIndex, Span};
+use cantle_lexer::{StringPart, Token, TokenKind};
+use cantle_parser::{Element, Node, NodeKind, Tree};
+
+use crate::builtins::{builtin_const, is_builtin_fn, prelude_builtin};
+use crate::error::{EvalResult, RtError, RunError, Signal};
+use crate::format::format_with_spec;
+use crate::program::{
+    first_ident_token, first_node, first_token, is_type_node, node_after_token, parse_fn_def,
+    plain_single_path,
+    pat_path_segs, pattern_simple_name, string_token_value, type_node_name, EnumDef, Program,
+    StructDef, TestBlock, VariantKind,
+};
+use crate::value::*;
+/// Maximum number of nested Cantle function calls. Deeper recursion is
+/// reported as a runtime error instead of exhausting the host stack.
+pub const MAX_CALL_DEPTH: usize = 1000;
+/// A place expression: something assignable or passable as `inout`.
+#[derive(Clone, Debug)]
+pub enum Place {
+    Slot {
+        slot: Rc<RefCell<Value>>,
+        mutable: bool,
+        name: Rc<str>,
+        span: Option<Span>,
+    },
+    Field {
+        base: Box<Place>,
+        field: Rc<str>,
+        span: Option<Span>,
+    },
+    Index {
+        base: Box<Place>,
+        index: usize,
+        span: Option<Span>,
+    },
+    TupleIndex {
+        base: Box<Place>,
+        index: usize,
+        span: Option<Span>,
+    },
+    MapKey {
+        base: Box<Place>,
+        key: Value,
+        span: Option<Span>,
+    },
+}
+
+/// Outcome of one `for` loop iteration.
+enum ForStep {
+    /// Keep looping.
+    Next,
+    /// `break` matched this loop; the payload is the loop's value.
+    Stop(Value),
+}
+
+impl Place {
+    pub fn read(&self) -> Result<Value, RtError> {
+        match self {
+            Place::Slot { slot, name, .. } => {
+                let v = slot.borrow().clone();
+                if matches!(v, Value::Moved) {
+                    return Err(RtError::error(
+                        format!("use of moved value `{}`", name),
+                        None,
+                    ));
+                }
+                Ok(v)
+            }
+            Place::Field { base, field, span } => {
+                let b = base.read()?;
+                match b.deref_ref() {
+                    Value::Struct(s) => s
+                        .fields
+                        .iter()
+                        .find(|(n, _)| &**n == &**field)
+                        .map(|(_, v)| v.clone())
+                        .ok_or_else(|| {
+                            RtError::error(
+                                format!("type `{}` has no field `{}`", s.name, field),
+                                *span,
+                            )
+                        }),
+                    Value::Enum(e) => match &e.payload {
+                        EnumPayload::Struct(fields) => fields
+                            .iter()
+                            .find(|(n, _)| &**n == &**field)
+                            .map(|(_, v)| v.clone())
+                            .ok_or_else(|| {
+                                RtError::error(
+                                    format!(
+                                        "enum `{}` variant `{}` has no field `{}`",
+                                        e.enum_name, e.variant, field
+                                    ),
+                                    *span,
+                                )
+                            }),
+                        _ => Err(RtError::error(
+                            format!(
+                                "enum `{}` variant `{}` has no named fields",
+                                e.enum_name, e.variant
+                            ),
+                            *span,
+                        )),
+                    },
+                    other => Err(RtError::error(
+                        format!("no field `{}` on type `{}`", field, other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+            Place::Index { base, index, span } => {
+                let b = base.read()?;
+                match b.deref_ref() {
+                    Value::List(items) => items.get(*index).cloned().ok_or_else(|| {
+                        RtError::panic(
+                            format!(
+                                "index out of bounds: the length is {} but the index is {}",
+                                items.len(),
+                                index
+                            ),
+                            *span,
+                        )
+                    }),
+                    Value::Tuple(items) => items.get(*index).cloned().ok_or_else(|| {
+                        RtError::panic(
+                            format!(
+                                "tuple index out of bounds: the length is {} but the index is {}",
+                                items.len(),
+                                index
+                            ),
+                            *span,
+                        )
+                    }),
+                    other => Err(RtError::error(
+                        format!("cannot index a value of type `{}`", other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+            Place::TupleIndex { base, index, span } => {
+                let b = base.read()?;
+                match b.deref_ref() {
+                    Value::Tuple(items) => items.get(*index).cloned().ok_or_else(|| {
+                        RtError::panic(
+                            format!(
+                                "tuple index out of bounds: the length is {} but the index is {}",
+                                items.len(),
+                                index
+                            ),
+                            *span,
+                        )
+                    }),
+                    other => Err(RtError::error(
+                        format!(
+                            "tuple index access on a value of type `{}`",
+                            other.type_name()
+                        ),
+                        *span,
+                    )),
+                }
+            }
+            Place::MapKey { base, key, span } => {
+                let b = base.read()?;
+                match b.deref_ref() {
+                    Value::Map(entries) => entries
+                        .iter()
+                        .find(|(k, _)| value_eq(k, key))
+                        .map(|(_, v)| v.clone())
+                        .ok_or_else(|| {
+                            RtError::error(
+                                format!("key not found in map: {}", show(key)),
+                                *span,
+                            )
+                        }),
+                    other => Err(RtError::error(
+                        format!("cannot index a value of type `{}`", other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+        }
+    }
+
+    pub fn write(&self, value: Value) -> Result<(), RtError> {
+        match self {
+            Place::Slot {
+                slot,
+                mutable,
+                name,
+                span,
+            } => {
+                if !*mutable {
+                    return Err(RtError::error(
+                        format!("cannot assign to immutable binding `{}`", name),
+                        *span,
+                    ));
+                }
+                *slot.borrow_mut() = value;
+                Ok(())
+            }
+            Place::Field { base, field, span } => {
+                let b = base.read()?;
+                match b {
+                    Value::Struct(mut rc) => {
+                        set_struct_field(Rc::make_mut(&mut rc), field, value, *span)?;
+                        base.write(Value::Struct(rc))
+                    }
+                    Value::Boxed(inner) => {
+                        let mut inner_v = (*inner).clone();
+                        set_field_on_value(&mut inner_v, field, value, *span)?;
+                        base.write(Value::Boxed(Rc::new(inner_v)))
+                    }
+                    Value::Shared(_) => Err(RtError::error(
+                        format!("cannot mutate field `{}` of a `Shared` value", field),
+                        *span,
+                    )),
+                    Value::Enum(mut rc) => {
+                        let e = Rc::make_mut(&mut rc);
+                        match &mut e.payload {
+                            EnumPayload::Struct(fields) => {
+                                if let Some(entry) = fields.iter_mut().find(|(n, _)| &**n == &**field)
+                                {
+                                    entry.1 = value;
+                                } else {
+                                    return Err(RtError::error(
+                                        format!(
+                                            "enum `{}` variant `{}` has no field `{}`",
+                                            e.enum_name, e.variant, field
+                                        ),
+                                        *span,
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(RtError::error(
+                                    format!(
+                                        "enum `{}` variant `{}` has no named fields",
+                                        e.enum_name, e.variant
+                                    ),
+                                    *span,
+                                ))
+                            }
+                        }
+                        base.write(Value::Enum(rc))
+                    }
+                    other => Err(RtError::error(
+                        format!("no field `{}` on type `{}`", field, other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+            Place::Index { base, index, span } => {
+                let b = base.read()?;
+                match b {
+                    Value::List(mut rc) => {
+                        if *index >= rc.len() {
+                            return Err(RtError::panic(
+                                format!(
+                                    "index out of bounds: the length is {} but the index is {}",
+                                    rc.len(),
+                                    index
+                                ),
+                                *span,
+                            ));
+                        }
+                        Rc::make_mut(&mut rc)[*index] = value;
+                        base.write(Value::List(rc))
+                    }
+                    Value::Tuple(mut rc) => {
+                        if *index >= rc.len() {
+                            return Err(RtError::panic(
+                                format!(
+                                    "tuple index out of bounds: the length is {} but the index is {}",
+                                    rc.len(),
+                                    index
+                                ),
+                                *span,
+                            ));
+                        }
+                        Rc::make_mut(&mut rc)[*index] = value;
+                        base.write(Value::Tuple(rc))
+                    }
+                    Value::Boxed(inner) => {
+                        let mut inner_v = (*inner).clone();
+                        index_write_value(&mut inner_v, *index, value, *span)?;
+                        base.write(Value::Boxed(Rc::new(inner_v)))
+                    }
+                    other => Err(RtError::error(
+                        format!("cannot index a value of type `{}`", other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+            Place::TupleIndex { base, index, span } => {
+                let b = base.read()?;
+                match b {
+                    Value::Tuple(mut rc) => {
+                        if *index >= rc.len() {
+                            return Err(RtError::panic(
+                                format!(
+                                    "tuple index out of bounds: the length is {} but the index is {}",
+                                    rc.len(),
+                                    index
+                                ),
+                                *span,
+                            ));
+                        }
+                        Rc::make_mut(&mut rc)[*index] = value;
+                        base.write(Value::Tuple(rc))
+                    }
+                    other => Err(RtError::error(
+                        format!(
+                            "tuple index access on a value of type `{}`",
+                            other.type_name()
+                        ),
+                        *span,
+                    )),
+                }
+            }
+            Place::MapKey { base, key, span } => {
+                let b = base.read()?;
+                match b {
+                    Value::Map(mut rc) => {
+                        let entries = Rc::make_mut(&mut rc);
+                        if let Some(entry) = entries.iter_mut().find(|(k, _)| value_eq(k, key)) {
+                            entry.1 = value;
+                        } else {
+                            entries.push((key.clone(), value));
+                        }
+                        base.write(Value::Map(rc))
+                    }
+                    other => Err(RtError::error(
+                        format!("cannot index a value of type `{}`", other.type_name()),
+                        *span,
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Marks this place as moved-out, as a `sink` argument does. Unlike
+    /// `write`, this is allowed for immutable (`let`) bindings too: the value
+    /// has left the binding, so it cannot be read again. A `var` binding
+    /// becomes usable again once it is assigned a new value.
+    pub fn mark_moved(&self) {
+        match self {
+            Place::Slot { slot, .. } => {
+                *slot.borrow_mut() = Value::Moved;
+            }
+            other => {
+                let _ = other.write(Value::Moved);
+            }
+        }
+    }
+}
+
+fn set_struct_field(
+    s: &mut StructVal,
+    field: &str,
+    value: Value,
+    span: Option<Span>,
+) -> Result<(), RtError> {
+    if let Some(entry) = s.fields.iter_mut().find(|(n, _)| &**n == field) {
+        entry.1 = value;
+        Ok(())
+    } else {
+        Err(RtError::error(
+            format!("type `{}` has no field `{}`", s.name, field),
+            span,
+        ))
+    }
+}
+
+fn set_field_on_value(
+    v: &mut Value,
+    field: &str,
+    value: Value,
+    span: Option<Span>,
+) -> Result<(), RtError> {
+    match v {
+        Value::Struct(rc) => set_struct_field(Rc::make_mut(rc), field, value, span),
+        Value::Boxed(inner) => {
+            let mut inner_v = (**inner).clone();
+            set_field_on_value(&mut inner_v, field, value, span)?;
+            *inner = Rc::new(inner_v);
+            Ok(())
+        }
+        Value::Shared(_) => Err(RtError::error(
+            format!("cannot mutate field `{}` of a `Shared` value", field),
+            span,
+        )),
+        other => Err(RtError::error(
+            format!("no field `{}` on type `{}`", field, other.type_name()),
+            span,
+        )),
+    }
+}
+
+fn index_write_value(
+    v: &mut Value,
+    index: usize,
+    value: Value,
+    span: Option<Span>,
+) -> Result<(), RtError> {
+    match v {
+        Value::List(rc) => {
+            let items = Rc::make_mut(rc);
+            if index >= items.len() {
+                return Err(RtError::panic(
+                    format!(
+                        "index out of bounds: the length is {} but the index is {}",
+                        items.len(),
+                        index
+                    ),
+                    span,
+                ));
+            }
+            items[index] = value;
+            Ok(())
+        }
+        Value::Tuple(rc) => {
+            let items = Rc::make_mut(rc);
+            if index >= items.len() {
+                return Err(RtError::panic(
+                    format!(
+                        "tuple index out of bounds: the length is {} but the index is {}",
+                        items.len(),
+                        index
+                    ),
+                    span,
+                ));
+            }
+            items[index] = value;
+            Ok(())
+        }
+        Value::Boxed(inner) => {
+            let mut inner_v = (**inner).clone();
+            index_write_value(&mut inner_v, index, value, span)?;
+            *inner = Rc::new(inner_v);
+            Ok(())
+        }
+        other => Err(RtError::error(
+            format!("cannot index a value of type `{}`", other.type_name()),
+            span,
+        )),
+    }
+}
+
+/// Source-level argument: an expression node (or a trailing block) and an
+/// optional named-argument label.
+pub struct ArgSpec<'a> {
+    pub name: Option<String>,
+    pub node: &'a Node,
+    pub is_block: bool,
+}
+
+enum SelfArg {
+    Value(Value),
+    Place(Place),
+    Sink { place: Option<Place>, value: Value },
+}
+
+enum Callee {
+    User {
+        def: Rc<FnDef>,
+        self_type: Option<Rc<str>>,
+    },
+    Closure(Rc<ClosureVal>),
+    Builtin(Rc<str>),
+    Variant {
+        enum_name: Rc<str>,
+        variant: Rc<str>,
+    },
+    Struct(Rc<StructDef>),
+}
+
+/// Result of a built-in method call: the returned value and, for mutating
+/// methods, the updated receiver to write back into its place.
+pub struct MethodOut {
+    pub value: Value,
+    pub updated_recv: Option<Value>,
+}
+
+/// Outcome of a single `test` block.
+#[derive(Clone, Debug)]
+pub struct TestOutcome {
+    pub name: String,
+    pub failure: Option<String>,
+}
+
+/// The tree-walking interpreter.
+pub struct Interpreter {
+    pub prog: Rc<Program>,
+    pub source: Rc<str>,
+    pub file: String,
+    pub args: Vec<String>,
+    pub(crate) scopes: Vec<Vec<(Rc<str>, Binding)>>,
+    pub(crate) globals: HashMap<String, Binding>,
+    current_self_type: Vec<Rc<str>>,
+    fn_depth: usize,
+    prelude_io: bool,
+    consts_ready: bool,
+    line_index: LineIndex,
+}
+
+impl Interpreter {
+    pub fn new(
+        prog: Rc<Program>,
+        file: &str,
+        source: Rc<str>,
+        args: Vec<String>,
+    ) -> Interpreter {
+        let line_index = LineIndex::new(&source);
+        Interpreter {
+            prog,
+            source,
+            file: file.to_string(),
+            args,
+            scopes: Vec::new(),
+            globals: HashMap::new(),
+            current_self_type: Vec::new(),
+            fn_depth: 0,
+            prelude_io: false,
+            consts_ready: false,
+            line_index,
+        }
+    }
+
+    /// Makes `print` and `println` available without an import (used by `eval`).
+    pub fn with_io_prelude(mut self) -> Interpreter {
+        self.prelude_io = true;
+        self
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.prog.warnings
+    }
+
+    /// Renders a runtime diagnostic in English with `file:line:column`.
+    pub fn render_error(&self, err: &RtError) -> String {
+        let mut out = String::new();
+        match err.code() {
+            Some(code) => out.push_str(&format!("{}[{}]: {}\n", err.label(), code, err.message)),
+            None => out.push_str(&format!("{}: {}\n", err.label(), err.message)),
+        }
+        if let Some(span) = err.span {
+            let (line, col) = self.line_index.line_col(&self.source, span.start);
+            out.push_str(&format!("  --> {}:{}:{}\n", self.file, line, col));
+            let text = self.line_index.line_text(&self.source, line - 1);
+            let line_str = line.to_string();
+            let pad = " ".repeat(line_str.len());
+            out.push_str(&format!("{} |\n", pad));
+            out.push_str(&format!("{} | {}\n", line_str, text));
+            let start_col = self
+                .line_index
+                .line_col(&self.source, self.line_index.line_start(line - 1))
+                .1;
+            let caret_col = col.saturating_sub(start_col);
+            let width = {
+                let (_, end_col) = self
+                    .line_index
+                    .line_col(&self.source, span.end.min(self.source.len()));
+                let end_line = self.line_index.line_of(span.end.min(self.source.len()));
+                if end_line == line - 1 && end_col > col {
+                    end_col - col
+                } else {
+                    1
+                }
+            };
+            let caret = "^".repeat(width.max(1));
+            out.push_str(&format!(
+                "{} | {}{}\n",
+                pad,
+                " ".repeat(caret_col),
+                caret
+            ));
+        }
+        out
+    }
+
+    /// Evaluates all `const` items once.
+    pub fn init_consts(&mut self) -> Result<(), RtError> {
+        if self.consts_ready {
+            return Ok(());
+        }
+        self.consts_ready = true;
+        let consts: Vec<(Rc<str>, Rc<Node>, Span)> = self.prog.consts.clone();
+        for (name, expr, span) in consts {
+            let saved_scopes = std::mem::take(&mut self.scopes);
+            let value = match self.eval_expr(&expr) {
+                Ok(v) => v,
+                Err(sig) => {
+                    self.scopes = saved_scopes;
+                    return Err(sig.into_runtime_error());
+                }
+            };
+            self.scopes = saved_scopes;
+            self.globals
+                .insert(name.to_string(), Binding::new(value, false));
+            let _ = span;
+        }
+        Ok(())
+    }
+
+    /// Runs the program's `main` function.
+    pub fn run_main(&mut self) -> Result<(), RunError> {
+        self.init_consts().map_err(RunError::Runtime)?;
+        let main = self.prog.fns.get("main").cloned();
+        let Some(main) = main else {
+            return Err(RunError::Runtime(RtError::error(
+                "no `main` function found",
+                None,
+            )));
+        };
+        if !main.params.is_empty() {
+            return Err(RunError::Runtime(RtError::error(
+                "`main` must not take parameters; use `std.env.args()` for command-line arguments",
+                Some(main.span),
+            )));
+        }
+        match self.call_user_fn_values(&main, None, None, Vec::new(), main.span) {
+            Ok(_) => Ok(()),
+            Err(sig) => Err(RunError::from_signal(sig)),
+        }
+    }
+
+    /// Runs all `test` blocks in isolated interpreter states.
+    pub fn run_tests(&self) -> Vec<TestOutcome> {
+        let mut out = Vec::new();
+        for tb in &self.prog.tests {
+            out.push(self.run_one_test(tb));
+        }
+        out
+    }
+
+    fn run_one_test(&self, tb: &TestBlock) -> TestOutcome {
+        let mut interp = Interpreter::new(
+            self.prog.clone(),
+            &self.file,
+            self.source.clone(),
+            self.args.clone(),
+        );
+        interp.prelude_io = self.prelude_io;
+        let result = (|| -> Result<(), RtError> {
+            interp.init_consts()?;
+            match interp.eval_block(&tb.block) {
+                Ok(_) => Ok(()),
+                Err(Signal::Exit(code)) => Err(RtError::error(
+                    format!("test called `exit({})`", code),
+                    Some(tb.span),
+                )),
+                Err(sig) => Err(sig.into_runtime_error()),
+            }
+        })();
+        let failure = match result {
+            Ok(()) => None,
+            Err(e) => {
+                let (line, col) = match e.span {
+                    Some(sp) => {
+                        let (l, c) = interp.line_index.line_col(&interp.source, sp.start);
+                        (Some(l), Some(c))
+                    }
+                    None => (None, None),
+                };
+                let mut msg = e.message.clone();
+                if let (Some(l), Some(c)) = (line, col) {
+                    msg = format!("{} ({}:{}:{})", msg, self.file, l, c);
+                }
+                Some(msg)
+            }
+        };
+        TestOutcome {
+            name: tb.name.clone(),
+            failure,
+        }
+    }
+
+    /// Evaluates a statement fragment (`parse_fragment`) and returns the value
+    /// of the last expression statement, if any.
+    pub fn eval_fragment(&mut self, tree: &Tree) -> Result<Option<Value>, RunError> {
+        self.init_consts().map_err(RunError::Runtime)?;
+        self.scopes.push(Vec::new());
+        let result = (|| -> Result<Option<Value>, Signal> {
+            let stmts: Vec<&Node> = tree.root.children.iter().filter_map(|e| e.as_node()).collect();
+            let mut last_value = None;
+            for (i, st) in stmts.iter().enumerate() {
+                let is_last = i + 1 == stmts.len();
+                if is_last && st.kind == NodeKind::ExprStmt {
+                    let expr = first_node(st)
+                        .ok_or_else(|| Signal::error("empty expression statement", Some(st.span)))?;
+                    last_value = Some(self.eval_expr(expr)?);
+                } else {
+                    self.eval_stmt(st)?;
+                }
+            }
+            Ok(last_value)
+        })();
+        self.scopes.pop();
+        result.map_err(RunError::from_signal)
+    }
+
+    // ------------------------------------------------------------------
+    // Environment helpers
+    // ------------------------------------------------------------------
+
+    pub(crate) fn lookup_binding(&self, name: &str) -> Option<Binding> {
+        for scope in self.scopes.iter().rev() {
+            for (n, b) in scope.iter().rev() {
+                if &**n == name {
+                    return Some(b.clone());
+                }
+            }
+        }
+        self.globals.get(name).cloned()
+    }
+
+    fn is_local_binding(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            for (n, _) in scope.iter().rev() {
+                if &**n == name {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn define(&mut self, name: Rc<str>, value: Value, mutable: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push((name, Binding::new(value, mutable)));
+        } else {
+            self.globals
+                .insert(name.to_string(), Binding::new(value, mutable));
+        }
+    }
+
+    pub(crate) fn install_binds(&mut self, binds: Vec<(Rc<str>, Value)>, mutable: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            for (n, v) in binds {
+                scope.push((n, Binding::new(v, mutable)));
+            }
+        } else {
+            for (n, v) in binds {
+                self.globals.insert(n.to_string(), Binding::new(v, mutable));
+            }
+        }
+    }
+
+    fn current_type(&self) -> Option<Rc<str>> {
+        self.current_self_type.last().cloned()
+    }
+
+    // ------------------------------------------------------------------
+    // Statements and blocks
+    // ------------------------------------------------------------------
+
+    pub(crate) fn eval_block(&mut self, block: &Node) -> EvalResult {
+        self.scopes.push(Vec::new());
+        let r = self.eval_block_inner(block);
+        self.scopes.pop();
+        r
+    }
+
+    fn eval_block_inner(&mut self, block: &Node) -> EvalResult {
+        // Count statements first so the hot path does not allocate a `Vec`.
+        let total = block.children.iter().filter(|e| e.as_node().is_some()).count();
+        if total == 0 {
+            return Ok(Value::Unit);
+        }
+        let mut index = 0usize;
+        for e in block.children.iter() {
+            let Some(st) = e.as_node() else { continue };
+            index += 1;
+            if index == total {
+                if st.kind == NodeKind::ExprStmt {
+                    let expr = first_node(st)
+                        .ok_or_else(|| Signal::error("empty expression statement", Some(st.span)))?;
+                    return self.eval_expr(expr);
+                }
+                return self.eval_stmt(st);
+            }
+            self.eval_stmt(st)?;
+        }
+        Ok(Value::Unit)
+    }
+
+    pub(crate) fn eval_stmt(&mut self, stmt: &Node) -> EvalResult {
+        let src = self.source.clone();
+        match stmt.kind {
+            NodeKind::LetStmt => {
+                let mutable = stmt
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src) == "var")
+                    .unwrap_or(false);
+                let pattern = stmt
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_node())
+                    .find(|n| is_pattern_node(n.kind))
+                    .ok_or_else(|| Signal::error("binding pattern expected", Some(stmt.span)))?;
+                let init = node_after_token(stmt, &src, "=").ok_or_else(|| {
+                    Signal::error(
+                        "a `let`/`var` binding must have an initializer in Cantle 0.1",
+                        Some(stmt.span),
+                    )
+                })?;
+                let value = self.eval_expr(init)?;
+                let mut binds = Vec::new();
+                if !self.match_pattern(pattern, &value, &mut binds)? {
+                    return Err(Signal::error(
+                        format!("pattern does not match value {}", show_nested(&value)),
+                        Some(pattern.span),
+                    ));
+                }
+                self.install_binds(binds, mutable);
+                Ok(Value::Unit)
+            }
+            NodeKind::AssignStmt => {
+                let nodes: Vec<&Node> = stmt.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.len() < 2 {
+                    return Err(Signal::error("malformed assignment", Some(stmt.span)));
+                }
+                let lhs = nodes[0];
+                let rhs = nodes[1];
+                let op = stmt
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_else(|| "=".to_string());
+                let place = self.place_of(lhs)?.ok_or_else(|| {
+                    Signal::error(
+                        "left-hand side of an assignment must be a variable, field, or index",
+                        Some(lhs.span),
+                    )
+                })?;
+                let new_value = if op == "=" {
+                    self.eval_expr(rhs)?
+                } else {
+                    let op_base = &op[..op.len().saturating_sub(1)];
+                    let cur = place.read().map_err(Signal::Throw)?;
+                    let val = self.eval_expr(rhs)?;
+                    self.apply_binop(op_base, cur, val, stmt.span)?
+                };
+                place.write(new_value).map_err(Signal::Throw)?;
+                Ok(Value::Unit)
+            }
+            NodeKind::ExpectStmt => {
+                let nodes: Vec<&Node> = stmt.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.is_empty() {
+                    return Err(Signal::error("`expect` requires a condition", Some(stmt.span)));
+                }
+                let cond = self.eval_expr(nodes[0])?;
+                let ok = cond.as_bool().ok_or_else(|| {
+                    Signal::error(
+                        format!(
+                            "`expect` condition must be Bool, found `{}`",
+                            cond.type_name()
+                        ),
+                        Some(nodes[0].span),
+                    )
+                })?;
+                if ok {
+                    return Ok(Value::Unit);
+                }
+                let msg = if nodes.len() > 1 {
+                    let m = self.eval_expr(nodes[1])?;
+                    match m {
+                        Value::Str(s) => s.to_string(),
+                        other => show(&other),
+                    }
+                } else {
+                    "expectation failed".to_string()
+                };
+                Err(Signal::Throw(RtError::expect(msg, Some(stmt.span))))
+            }
+            NodeKind::ExprStmt => {
+                let expr = first_node(stmt)
+                    .ok_or_else(|| Signal::error("empty expression statement", Some(stmt.span)))?;
+                self.eval_expr(expr)
+            }
+            _ => Err(Signal::error(
+                format!("unexpected statement node `{}`", stmt.kind.name()),
+                Some(stmt.span),
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions
+    // ------------------------------------------------------------------
+
+    pub(crate) fn eval_expr(&mut self, node: &Node) -> EvalResult {
+        let src = self.source.clone();
+        match node.kind {
+            NodeKind::LitInt | NodeKind::LitFloat | NodeKind::LitStr | NodeKind::LitRawStr
+            | NodeKind::LitChar | NodeKind::LitBool | NodeKind::LitNull => {
+                self.eval_literal(node, &src)
+            }
+            NodeKind::ExprPath => {
+                // Fast path: a plain name is almost always a local variable.
+                if let Some(name) = plain_single_path(node, &src) {
+                    if let Some(b) = self.lookup_binding(name) {
+                        let v = b.read();
+                        if matches!(v, Value::Moved) {
+                            return Err(Signal::error(
+                                format!("use of moved value `{}`", name),
+                                Some(node.span),
+                            ));
+                        }
+                        return Ok(v);
+                    }
+                }
+                let Some(segs) = self.flatten_path(node) else {
+                    return Err(Signal::error("malformed path expression", Some(node.span)));
+                };
+                if segs.len() == 1 {
+                    let name = &segs[0];
+                    if let Some(b) = self.lookup_binding(name) {
+                        let v = b.read();
+                        if matches!(v, Value::Moved) {
+                            return Err(Signal::error(
+                                format!("use of moved value `{}`", name),
+                                Some(node.span),
+                            ));
+                        }
+                        return Ok(v);
+                    }
+                }
+                self.resolve_path_value(&segs, Some(node.span))
+            }
+            NodeKind::ExprSelf => {
+                let text = first_token(node).map(|t| t.text(&src).to_string()).unwrap_or_default();
+                if text == "Self" {
+                    return Err(Signal::error(
+                        "`Self` is a type, not a value; use `Self::...` or a constructor",
+                        Some(node.span),
+                    ));
+                }
+                if let Some(b) = self.lookup_binding("self") {
+                    let v = b.read();
+                    if matches!(v, Value::Moved) {
+                        return Err(Signal::error("use of moved value `self`", Some(node.span)));
+                    }
+                    return Ok(v);
+                }
+                Err(Signal::error(
+                    "`self` is only available inside a method",
+                    Some(node.span),
+                ))
+            }
+            NodeKind::ExprField => {
+                if let Some(segs) = self.flatten_path(node) {
+                    if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
+                        return self.resolve_path_value(&segs, Some(node.span));
+                    }
+                }
+                let base = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed field access", Some(node.span)))?;
+                let base_val = self.eval_expr(base)?;
+                let field = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
+                    .map(|t| t.text(&src).to_string())
+                    .ok_or_else(|| Signal::error("field name expected", Some(node.span)))?;
+                self.field_get(&base_val, &field, node.span)
+            }
+            NodeKind::ExprPathAccess | NodeKind::ExprTurbofish => {
+                if let Some(segs) = self.flatten_path(node) {
+                    if segs.first().map(|s| s == "self").unwrap_or(false) {
+                        return Err(Signal::error(
+                            "invalid path starting with `self`",
+                            Some(node.span),
+                        ));
+                    }
+                    return self.resolve_path_value(&segs, Some(node.span));
+                }
+                Err(Signal::error(
+                    "unsupported qualified path expression",
+                    Some(node.span),
+                ))
+            }
+            NodeKind::ExprCall => self.eval_call(node),
+            NodeKind::ExprTupleIndex => {
+                let base = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed tuple index", Some(node.span)))?;
+                let idx_tok = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::IntLit)
+                    .ok_or_else(|| Signal::error("tuple index expected", Some(node.span)))?;
+                let idx = parse_int_token(idx_tok.text(&src), idx_tok.span)?;
+                if idx < 0 {
+                    return Err(Signal::panic(
+                        format!("tuple index out of bounds: the index is {}", idx),
+                        Some(node.span),
+                    ));
+                }
+                let base_val = self.eval_expr(base)?;
+                match base_val.deref_ref() {
+                    Value::Tuple(items) => items.get(idx as usize).cloned().ok_or_else(|| {
+                        Signal::panic(
+                            format!(
+                                "tuple index out of bounds: the length is {} but the index is {}",
+                                items.len(),
+                                idx
+                            ),
+                            Some(node.span),
+                        )
+                    }),
+                    other => Err(Signal::error(
+                        format!(
+                            "tuple index access on a value of type `{}`",
+                            other.type_name()
+                        ),
+                        Some(node.span),
+                    )),
+                }
+            }
+            NodeKind::ExprIndex => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.is_empty() {
+                    return Err(Signal::error("malformed index expression", Some(node.span)));
+                }
+                let mut cur = self.eval_expr(nodes[0])?;
+                for idx_node in &nodes[1..] {
+                    let idx = self.eval_expr(idx_node)?;
+                    cur = self.index_read(&cur, &idx, idx_node.span)?;
+                }
+                Ok(cur)
+            }
+            NodeKind::ExprTry => {
+                if self.fn_depth == 0 {
+                    return Err(Signal::error(
+                        "`?` can only be used inside a function or closure",
+                        Some(node.span),
+                    ));
+                }
+                let expr = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed `?` expression", Some(node.span)))?;
+                let val = self.eval_expr(expr)?;
+                match val.as_enum() {
+                    Some(e) if &*e.enum_name == "Option" => match &e.payload {
+                        EnumPayload::Tuple(items) if &*e.variant == "Some" => Ok(items
+                            .first()
+                            .cloned()
+                            .unwrap_or(Value::Unit)),
+                        _ if &*e.variant == "None" => Err(Signal::Return(Value::none())),
+                        _ => Err(Signal::error(
+                            "`?` applied to a malformed Option value",
+                            Some(node.span),
+                        )),
+                    },
+                    Some(e) if &*e.enum_name == "Result" => match &e.payload {
+                        EnumPayload::Tuple(items) if &*e.variant == "Ok" => Ok(items
+                            .first()
+                            .cloned()
+                            .unwrap_or(Value::Unit)),
+                        _ if &*e.variant == "Err" => Err(Signal::Return(val.clone())),
+                        _ => Err(Signal::error(
+                            "`?` applied to a malformed Result value",
+                            Some(node.span),
+                        )),
+                    },
+                    _ => Err(Signal::error(
+                        format!(
+                            "`?` requires an Option or Result, found `{}`",
+                            val.type_name()
+                        ),
+                        Some(node.span),
+                    )),
+                }
+            }
+            NodeKind::ExprStructLit => self.eval_struct_lit(node),
+            NodeKind::ExprArray => {
+                let mut items = Vec::new();
+                for el in node.children.iter().filter_map(|e| e.as_node()) {
+                    items.push(self.eval_expr(el)?);
+                }
+                Ok(Value::list(items))
+            }
+            NodeKind::ExprArrayRepeat => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.len() < 2 {
+                    return Err(Signal::error("malformed array repeat", Some(node.span)));
+                }
+                let v = self.eval_expr(nodes[0])?;
+                let n = self.eval_expr(nodes[1])?;
+                let count = n.as_int().ok_or_else(|| {
+                    Signal::error("array repeat count must be an Int", Some(nodes[1].span))
+                })?;
+                if count < 0 {
+                    return Err(Signal::panic(
+                        format!("negative array repeat count {}", count),
+                        Some(node.span),
+                    ));
+                }
+                let mut items = Vec::new();
+                for _ in 0..count {
+                    items.push(v.clone());
+                }
+                Ok(Value::list(items))
+            }
+            NodeKind::ExprTuple => {
+                let mut items = Vec::new();
+                for el in node.children.iter().filter_map(|e| e.as_node()) {
+                    items.push(self.eval_expr(el)?);
+                }
+                if items.is_empty() {
+                    Ok(Value::Unit)
+                } else {
+                    Ok(Value::tuple(items))
+                }
+            }
+            NodeKind::ExprParen => {
+                let inner = first_node(node)
+                    .ok_or_else(|| Signal::error("empty parentheses", Some(node.span)))?;
+                self.eval_expr(inner)
+            }
+            NodeKind::ExprBlock => {
+                let block = node
+                    .child_node(NodeKind::Block)
+                    .ok_or_else(|| Signal::error("malformed block", Some(node.span)))?;
+                self.eval_block(block)
+            }
+            NodeKind::ExprUnsafe => {
+                let block = node
+                    .child_node(NodeKind::Block)
+                    .ok_or_else(|| Signal::error("malformed `unsafe` block", Some(node.span)))?;
+                self.eval_block(block)
+            }
+            NodeKind::ExprRegion => Err(Signal::unsupported(
+                "E0502",
+                "`region` blocks (manual memory regions)",
+                Some(node.span),
+            )),
+            NodeKind::ExprIf => self.eval_if(node),
+            NodeKind::ExprMatch => self.eval_match(node),
+            NodeKind::ExprWhile | NodeKind::ExprLoop | NodeKind::ExprFor => {
+                self.eval_loop(node, None)
+            }
+            NodeKind::ExprLabeled => {
+                let label = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Label)
+                    .map(|t| t.text(&src).trim_start_matches('\'').to_string());
+                let inner = first_node(node)
+                    .ok_or_else(|| Signal::error("labeled expression expected", Some(node.span)))?;
+                match inner.kind {
+                    NodeKind::ExprWhile | NodeKind::ExprLoop | NodeKind::ExprFor => {
+                        self.eval_loop(inner, label.as_deref())
+                    }
+                    _ => Err(Signal::unsupported(
+                        "E0502",
+                        "labels on non-loop expressions",
+                        Some(node.span),
+                    )),
+                }
+            }
+            NodeKind::ExprParFor => Err(Signal::unsupported(
+                "E0502",
+                "`par for` parallel loops",
+                Some(node.span),
+            )),
+            NodeKind::ExprClosure => {
+                let mut params = Vec::new();
+                if let Some(cps) = node.child_node(NodeKind::ClosureParams) {
+                    for cp in cps.child_nodes(NodeKind::ClosureParam) {
+                        let pattern = cp
+                            .children
+                            .iter()
+                            .filter_map(|e| e.as_node())
+                            .find(|n| is_pattern_node(n.kind))
+                            .ok_or_else(|| {
+                                Signal::error("closure parameter pattern expected", Some(cp.span))
+                            })?;
+                        let mode = cp
+                            .children
+                            .iter()
+                            .filter_map(|e| e.as_token())
+                            .find_map(|t| match t.text(&src) {
+                                "inout" => Some(ParamMode::Inout),
+                                "sink" => Some(ParamMode::Sink),
+                                _ => None,
+                            })
+                            .unwrap_or(ParamMode::Read);
+                        params.push(ParamDef {
+                            name: pattern_simple_name(pattern, &src),
+                            pattern: Rc::new(pattern.clone()),
+                            mode,
+                        });
+                    }
+                }
+                let body = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_node())
+                    .filter(|n| n.kind != NodeKind::ClosureParams)
+                    .last()
+                    .ok_or_else(|| Signal::error("closure body expected", Some(node.span)))?;
+                Ok(Value::Closure(Rc::new(ClosureVal {
+                    params,
+                    body: Rc::new(body.clone()),
+                    captured: self.scopes.clone(),
+                    span: node.span,
+                })))
+            }
+            NodeKind::ExprReturn => {
+                if self.fn_depth == 0 {
+                    return Err(Signal::error(
+                        "`return` can only be used inside a function or closure",
+                        Some(node.span),
+                    ));
+                }
+                let value = match first_node(node) {
+                    Some(e) => self.eval_expr(e)?,
+                    None => Value::Unit,
+                };
+                Err(Signal::Return(value))
+            }
+            NodeKind::ExprBreak => {
+                let label = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Label)
+                    .map(|t| t.text(&src).trim_start_matches('\'').to_string());
+                let value = match first_node(node) {
+                    Some(e) => Some(self.eval_expr(e)?),
+                    None => None,
+                };
+                Err(Signal::Break(label, value))
+            }
+            NodeKind::ExprContinue => {
+                let label = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Label)
+                    .map(|t| t.text(&src).trim_start_matches('\'').to_string());
+                Err(Signal::Continue(label))
+            }
+            NodeKind::ExprBinary => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.len() < 2 {
+                    return Err(Signal::error("malformed binary expression", Some(node.span)));
+                }
+                let op = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_default();
+                if op == "&&" || op == "||" {
+                    let lhs = self.eval_expr(nodes[0])?;
+                    let lb = lhs.as_bool().ok_or_else(|| {
+                        Signal::error(
+                            format!(
+                                "operator `{}` requires Bool operands, found `{}`",
+                                op,
+                                lhs.type_name()
+                            ),
+                            Some(nodes[0].span),
+                        )
+                    })?;
+                    if op == "&&" && !lb {
+                        return Ok(Value::Bool(false));
+                    }
+                    if op == "||" && lb {
+                        return Ok(Value::Bool(true));
+                    }
+                    let rhs = self.eval_expr(nodes[1])?;
+                    let rb = rhs.as_bool().ok_or_else(|| {
+                        Signal::error(
+                            format!(
+                                "operator `{}` requires Bool operands, found `{}`",
+                                op,
+                                rhs.type_name()
+                            ),
+                            Some(nodes[1].span),
+                        )
+                    })?;
+                    return Ok(Value::Bool(rb));
+                }
+                let lhs = self.eval_expr(nodes[0])?;
+                let rhs = self.eval_expr(nodes[1])?;
+                self.apply_binop(&op, lhs, rhs, node.span)
+            }
+            NodeKind::ExprUnary => {
+                let op = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_default();
+                let operand = first_node(node)
+                    .ok_or_else(|| Signal::error("unary operand expected", Some(node.span)))?;
+                let val = self.eval_expr(operand)?;
+                match op.as_str() {
+                    "-" => match val {
+                        Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| {
+                            Signal::panic("attempt to negate with overflow", Some(node.span))
+                        }),
+                        Value::Float(f) => Ok(Value::Float(-f)),
+                        other => Err(Signal::error(
+                            format!("cannot negate a value of type `{}`", other.type_name()),
+                            Some(node.span),
+                        )),
+                    },
+                    "!" => match val {
+                        Value::Bool(b) => Ok(Value::Bool(!b)),
+                        other => Err(Signal::error(
+                            format!(
+                                "operator `!` requires Bool, found `{}`",
+                                other.type_name()
+                            ),
+                            Some(node.span),
+                        )),
+                    },
+                    "~" => match val {
+                        Value::Int(i) => Ok(Value::Int(!i)),
+                        other => Err(Signal::error(
+                            format!(
+                                "operator `~` requires Int, found `{}`",
+                                other.type_name()
+                            ),
+                            Some(node.span),
+                        )),
+                    },
+                    "&" => Ok(val),
+                    "*" => Ok(val.deref_owned()),
+                    other => Err(Signal::error(
+                        format!("unknown unary operator `{}`", other),
+                        Some(node.span),
+                    )),
+                }
+            }
+            NodeKind::ExprRange => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                let op = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_default();
+                if nodes.len() < 2 {
+                    return Err(Signal::unsupported(
+                        "E0502",
+                        "open-ended ranges (write both bounds, e.g. `0..<n`)",
+                        Some(node.span),
+                    ));
+                }
+                let a = self.eval_expr(nodes[0])?;
+                let b = self.eval_expr(nodes[1])?;
+                let (Some(start), Some(end)) = (a.as_int(), b.as_int()) else {
+                    return Err(Signal::error(
+                        format!(
+                            "range bounds must be Int, found `{}` and `{}`",
+                            a.type_name(),
+                            b.type_name()
+                        ),
+                        Some(node.span),
+                    ));
+                };
+                Ok(Value::Range(RangeVal {
+                    start,
+                    end,
+                    inclusive: op == "..=",
+                }))
+            }
+            NodeKind::EnumShorthand => {
+                let name = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident)
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_default();
+                Err(Signal::unsupported(
+                    "E0502",
+                    format!(
+                        "enum shorthand `.{}` (write the qualified variant `Enum::{}` instead)",
+                        name, name
+                    ),
+                    Some(node.span),
+                ))
+            }
+            NodeKind::StrInterp => {
+                // A bare interpolation node is not an expression on its own.
+                let inner = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed interpolation", Some(node.span)))?;
+                self.eval_expr(inner)
+            }
+            NodeKind::Error => Err(Signal::error(
+                "cannot evaluate a syntax error node",
+                Some(node.span),
+            )),
+            other => Err(Signal::unsupported(
+                "E0502",
+                format!("expression `{}`", other.name()),
+                Some(node.span),
+            )),
+        }
+    }
+
+    fn eval_literal(&mut self, node: &Node, src: &str) -> EvalResult {
+        match node.kind {
+            NodeKind::LitInt => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing integer literal", Some(node.span)))?;
+                Ok(Value::Int(parse_int_token(tok.text(src), tok.span)?))
+            }
+            NodeKind::LitFloat => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing float literal", Some(node.span)))?;
+                let clean: String = tok.text(src).chars().filter(|c| *c != '_').collect();
+                clean.parse::<f64>().map(Value::Float).map_err(|_| {
+                    Signal::error(
+                        format!("invalid float literal `{}`", tok.text(src)),
+                        Some(tok.span),
+                    )
+                })
+            }
+            NodeKind::LitChar => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing char literal", Some(node.span)))?;
+                Ok(Value::Char(tok.char_value.unwrap_or('\0')))
+            }
+            NodeKind::LitBool => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing bool literal", Some(node.span)))?;
+                Ok(Value::Bool(tok.text(src) == "true"))
+            }
+            NodeKind::LitNull => Ok(Value::Null),
+            NodeKind::LitStr | NodeKind::LitRawStr => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing string literal", Some(node.span)))?;
+                let interps = node.child_nodes(NodeKind::StrInterp);
+                let mut k = 0usize;
+                let mut out = String::new();
+                if let Some(parts) = &tok.parts {
+                    for part in parts {
+                        match part {
+                            StringPart::Text(t) => out.push_str(t),
+                            StringPart::Interp { format_spec, .. } => {
+                                let Some(inode) = interps.get(k) else {
+                                    return Err(Signal::error(
+                                        "malformed string interpolation",
+                                        Some(node.span),
+                                    ));
+                                };
+                                k += 1;
+                                let expr = first_node(inode).ok_or_else(|| {
+                                    Signal::error(
+                                        "malformed string interpolation",
+                                        Some(inode.span),
+                                    )
+                                })?;
+                                let val = self.eval_expr(expr)?;
+                                match format_spec {
+                                    Some(fs) => out.push_str(&format_with_spec(&val, &fs.text)),
+                                    None => out.push_str(&show(&val)),
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Value::string(out))
+            }
+            _ => Err(Signal::error("not a literal", Some(node.span))),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Field access and indexing
+    // ------------------------------------------------------------------
+
+    pub(crate) fn field_get(&self, base: &Value, field: &str, span: Span) -> EvalResult {
+        match base.deref_ref() {
+            Value::Struct(s) => s
+                .fields
+                .iter()
+                .find(|(n, _)| &**n == field)
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| {
+                    Signal::error(
+                        format!("type `{}` has no field `{}`", s.name, field),
+                        Some(span),
+                    )
+                }),
+            Value::Enum(e) => match &e.payload {
+                EnumPayload::Struct(fields) => fields
+                    .iter()
+                    .find(|(n, _)| &**n == field)
+                    .map(|(_, v)| v.clone())
+                    .ok_or_else(|| {
+                        Signal::error(
+                            format!(
+                                "enum `{}` variant `{}` has no field `{}`",
+                                e.enum_name, e.variant, field
+                            ),
+                            Some(span),
+                        )
+                    }),
+                _ => Err(Signal::error(
+                    format!(
+                        "enum `{}` variant `{}` has no named fields",
+                        e.enum_name, e.variant
+                    ),
+                    Some(span),
+                )),
+            },
+            other => Err(Signal::error(
+                format!("no field `{}` on type `{}`", field, other.type_name()),
+                Some(span),
+            )),
+        }
+    }
+
+    fn index_read(&self, base: &Value, idx: &Value, span: Span) -> EvalResult {
+        match base.deref_ref() {
+            Value::List(items) => {
+                let i = idx.as_int().ok_or_else(|| {
+                    Signal::error(
+                        format!("list index must be Int, found `{}`", idx.type_name()),
+                        Some(span),
+                    )
+                })?;
+                if i < 0 || (i as usize) >= items.len() {
+                    return Err(Signal::panic(
+                        format!(
+                            "index out of bounds: the length is {} but the index is {}",
+                            items.len(),
+                            i
+                        ),
+                        Some(span),
+                    ));
+                }
+                Ok(items[i as usize].clone())
+            }
+            Value::Tuple(items) => {
+                let i = idx.as_int().ok_or_else(|| {
+                    Signal::error(
+                        format!("tuple index must be Int, found `{}`", idx.type_name()),
+                        Some(span),
+                    )
+                })?;
+                if i < 0 || (i as usize) >= items.len() {
+                    return Err(Signal::panic(
+                        format!(
+                            "tuple index out of bounds: the length is {} but the index is {}",
+                            items.len(),
+                            i
+                        ),
+                        Some(span),
+                    ));
+                }
+                Ok(items[i as usize].clone())
+            }
+            Value::Map(entries) => entries
+                .iter()
+                .find(|(k, _)| value_eq(k, idx))
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| {
+                    Signal::error(format!("key not found in map: {}", show_nested(idx)), Some(span))
+                }),
+            Value::Str(_) => Err(Signal::error(
+                "String values cannot be indexed (UTF-8); use `.chars()` or `.slice(start, end)`",
+                Some(span),
+            )),
+            other => Err(Signal::error(
+                format!("cannot index a value of type `{}`", other.type_name()),
+                Some(span),
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Paths, calls and methods
+    // ------------------------------------------------------------------
+
+    pub(crate) fn flatten_path(&self, node: &Node) -> Option<Vec<String>> {
+        let src = self.source.clone();
+        match node.kind {
+            NodeKind::ExprPath => {
+                let mut segs = Vec::new();
+                for seg in node.child_nodes(NodeKind::PathSeg) {
+                    let name = first_ident_token(seg, &src)?;
+                    segs.push(name);
+                }
+                if segs.is_empty() {
+                    None
+                } else {
+                    Some(segs)
+                }
+            }
+            NodeKind::ExprField => {
+                let base = first_node(node)?;
+                let mut segs = self.flatten_path(base)?;
+                let name = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident)?;
+                segs.push(name.text(&src).to_string());
+                Some(segs)
+            }
+            NodeKind::ExprPathAccess => {
+                let base = first_node(node)?;
+                let mut segs = self.flatten_path(base)?;
+                let name = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident)?;
+                segs.push(name.text(&src).to_string());
+                Some(segs)
+            }
+            NodeKind::ExprSelf => {
+                let t = first_token(node)?;
+                if t.text(&src) == "Self" {
+                    Some(vec!["Self".to_string()])
+                } else {
+                    Some(vec!["self".to_string()])
+                }
+            }
+            NodeKind::ExprTurbofish => {
+                let base = first_node(node)?;
+                self.flatten_path(base)
+            }
+            NodeKind::ExprParen => {
+                let inner = first_node(node)?;
+                self.flatten_path(inner)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolve_path_value(&mut self, segs: &[String], span: Option<Span>) -> EvalResult {
+        if segs.is_empty() {
+            return Err(Signal::error("empty path", span));
+        }
+        let mut segs: Vec<String> = segs.to_vec();
+        if segs[0] == "Self" {
+            match self.current_type() {
+                Some(t) => segs[0] = t.to_string(),
+                None => {
+                    return Err(Signal::error(
+                        "`Self` is only valid inside an `impl` block",
+                        span,
+                    ))
+                }
+            }
+        }
+        let first = segs[0].clone();
+        if first == "std" {
+            let full = segs.join(".");
+            if let Some(v) = builtin_const(&full) {
+                return Ok(v);
+            }
+            if is_builtin_fn(&full) {
+                return Ok(Value::Builtin(Rc::from(full.as_str())));
+            }
+            return Err(Signal::error(
+                format!("unknown standard library item `{}`", full),
+                span,
+            ));
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            if let Some(def) = self.prog.fns.get(name) {
+                let _ = def;
+                return Ok(Value::Fn(Rc::new(FnVal {
+                    name: Rc::from(name.as_str()),
+                    self_type: None,
+                })));
+            }
+            if let Some(v) = self.variant_value_checked(name, None, span)? {
+                return Ok(v);
+            }
+            if self.prog.structs.contains_key(name) {
+                return Err(Signal::error(
+                    format!(
+                        "`{}` is a type; construct a value with `{} {{ ... }}` or `{}(...)`",
+                        name, name, name
+                    ),
+                    span,
+                ));
+            }
+            if self.prog.enums.contains_key(name) {
+                return Err(Signal::error(
+                    format!("`{}` is an enum type; use one of its variants", name),
+                    span,
+                ));
+            }
+            if let Some(v) = self.resolve_use_name(name, span)? {
+                return Ok(v);
+            }
+            if let Some(b) = prelude_builtin(name) {
+                return Ok(Value::Builtin(Rc::from(b)));
+            }
+            if self.prelude_io && (name == "print" || name == "println" || name == "eprintln") {
+                return Ok(Value::Builtin(Rc::from(format!("std.io.{}", name).as_str())));
+            }
+            return Err(Signal::error(format!("undefined name `{}`", name), span));
+        }
+        if segs.len() == 2 {
+            let (a, b) = (segs[0].clone(), segs[1].clone());
+            let qualified = format!("{}::{}", a, b);
+            if let Some(v) = builtin_const(&qualified) {
+                return Ok(v);
+            }
+            if is_builtin_fn(&qualified) {
+                return Ok(Value::Builtin(Rc::from(qualified.as_str())));
+            }
+            if self.prog.enums.contains_key(&a) {
+                if let Some(v) = self.variant_value_checked(&b, Some(&a), span)? {
+                    return Ok(v);
+                }
+                if self
+                    .prog
+                    .assoc
+                    .get(&a)
+                    .map(|m| m.contains_key(&b))
+                    .unwrap_or(false)
+                {
+                    return Ok(Value::Fn(Rc::new(FnVal {
+                        name: Rc::from(b.as_str()),
+                        self_type: Some(Rc::from(a.as_str())),
+                    })));
+                }
+                return Err(Signal::error(
+                    format!(
+                        "enum `{}` has no variant or associated function `{}`",
+                        a, b
+                    ),
+                    span,
+                ));
+            }
+            if self.prog.structs.contains_key(&a) {
+                if self
+                    .prog
+                    .assoc
+                    .get(&a)
+                    .map(|m| m.contains_key(&b))
+                    .unwrap_or(false)
+                {
+                    return Ok(Value::Fn(Rc::new(FnVal {
+                        name: Rc::from(b.as_str()),
+                        self_type: Some(Rc::from(a.as_str())),
+                    })));
+                }
+                return Err(Signal::error(
+                    format!("type `{}` has no associated function `{}`", a, b),
+                    span,
+                ));
+            }
+            return Err(Signal::error(
+                format!("undefined name `{}::{}`", a, b),
+                span,
+            ));
+        }
+        Err(Signal::error(
+            format!("undefined name `{}`", segs.join("::")),
+            span,
+        ))
+    }
+
+    fn resolve_use_name(&mut self, name: &str, span: Option<Span>) -> Result<Option<Value>, Signal> {
+        let uses = self.prog.uses.clone();
+        for u in &uses {
+            if u.glob {
+                let candidate = format!("{}.{}", u.path.join("."), name);
+                if let Some(v) = builtin_const(&candidate) {
+                    return Ok(Some(v));
+                }
+                if is_builtin_fn(&candidate) {
+                    return Ok(Some(Value::Builtin(Rc::from(candidate.as_str()))));
+                }
+                continue;
+            }
+            let effective = u.alias.clone().unwrap_or_else(|| {
+                u.path.last().cloned().unwrap_or_default()
+            });
+            if effective != name {
+                continue;
+            }
+            let target = u.path.join(".");
+            if let Some(v) = builtin_const(&target) {
+                return Ok(Some(v));
+            }
+            if is_builtin_fn(&target) {
+                return Ok(Some(Value::Builtin(Rc::from(target.as_str()))));
+            }
+            if let Some(last) = u.path.last() {
+                if self.prog.fns.contains_key(last) {
+                    return Ok(Some(Value::Fn(Rc::new(FnVal {
+                        name: Rc::from(last.as_str()),
+                        self_type: None,
+                    }))));
+                }
+            }
+            return Err(Signal::error(
+                format!("imported item `{}` is not available", target),
+                span,
+            ));
+        }
+        Ok(None)
+    }
+
+    fn variant_value_checked(
+        &mut self,
+        variant: &str,
+        qualifier: Option<&str>,
+        span: Option<Span>,
+    ) -> Result<Option<Value>, Signal> {
+        let entries = self.prog.variant_index.get(variant).cloned().unwrap_or_default();
+        let candidates: Vec<(Rc<str>, Rc<str>)> = match qualifier {
+            Some(q) => entries.into_iter().filter(|(e, _)| &**e == q).collect(),
+            None => entries,
+        };
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        if candidates.len() > 1 {
+            return Err(Signal::error(
+                format!(
+                    "ambiguous variant `{}`; qualify it as `Enum::{}`",
+                    variant, variant
+                ),
+                span,
+            ));
+        }
+        let (enum_name, var_name) = candidates[0].clone();
+        let Some(vdef) = self.prog.find_variant(&enum_name, &var_name) else {
+            return Ok(None);
+        };
+        match vdef.kind {
+            VariantKind::Unit => Ok(Some(Value::enum_value(
+                &*enum_name,
+                &*var_name,
+                EnumPayload::Unit,
+            ))),
+            VariantKind::Tuple(_) | VariantKind::Struct(_) => Err(Signal::error(
+                format!(
+                    "variant `{}::{}` requires arguments; construct it with `{}::{}(...)` or `{}::{}({{ ... }})`",
+                    enum_name, var_name, enum_name, var_name, enum_name, var_name
+                ),
+                span,
+            )),
+        }
+    }
+
+    fn resolve_callee(&mut self, callee: &Node) -> Result<Callee, Signal> {
+        // Fast path: a plain function name (`fib(n)`), no path allocation.
+        {
+            let src = self.source.clone();
+            if let Some(name) = plain_single_path(callee, &src) {
+                if let Some(b) = self.lookup_binding(name) {
+                    let v = b.read();
+                    return self.callee_from_value(v, callee.span);
+                }
+                if let Some(def) = self.prog.fns.get(name).cloned() {
+                    return Ok(Callee::User {
+                        def,
+                        self_type: None,
+                    });
+                }
+            }
+        }
+        if let Some(segs) = self.flatten_path(callee) {
+            let first_is_self = segs.first().map(|s| s == "self").unwrap_or(false);
+            if segs.len() == 1 && !first_is_self {
+                let name = &segs[0];
+                if let Some(b) = self.lookup_binding(name) {
+                    let v = b.read();
+                    return self.callee_from_value(v, callee.span);
+                }
+            }
+            if !first_is_self {
+                return self.resolve_path_callee(&segs, callee.span);
+            }
+        }
+        let val = self.eval_expr(callee)?;
+        self.callee_from_value(val, callee.span)
+    }
+
+    fn callee_from_value(&mut self, val: Value, span: Span) -> Result<Callee, Signal> {
+        match val {
+            Value::Closure(c) => Ok(Callee::Closure(c)),
+            Value::Fn(f) => {
+                if let Some(t) = &f.self_type {
+                    if let Some(def) = self
+                        .prog
+                        .assoc
+                        .get(&**t)
+                        .and_then(|m| m.get(&*f.name))
+                        .cloned()
+                    {
+                        return Ok(Callee::User {
+                            def,
+                            self_type: Some(t.clone()),
+                        });
+                    }
+                    if let Some(def) = self
+                        .prog
+                        .methods
+                        .get(&**t)
+                        .and_then(|m| m.get(&*f.name))
+                        .cloned()
+                    {
+                        return Ok(Callee::User {
+                            def,
+                            self_type: Some(t.clone()),
+                        });
+                    }
+                    return Err(Signal::error(
+                        format!("`{}::{}` is not defined", t, f.name),
+                        Some(span),
+                    ));
+                }
+                if let Some(def) = self.prog.fns.get(&*f.name).cloned() {
+                    return Ok(Callee::User {
+                        def,
+                        self_type: None,
+                    });
+                }
+                Err(Signal::error(
+                    format!("undefined function `{}`", f.name),
+                    Some(span),
+                ))
+            }
+            Value::Builtin(name) => Ok(Callee::Builtin(name)),
+            other => Err(Signal::error(
+                format!("value of type `{}` is not callable", other.type_name()),
+                Some(span),
+            )),
+        }
+    }
+
+    fn resolve_path_callee(&mut self, segs: &[String], span: Span) -> Result<Callee, Signal> {
+        let mut segs: Vec<String> = segs.to_vec();
+        if segs[0] == "Self" {
+            match self.current_type() {
+                Some(t) => segs[0] = t.to_string(),
+                None => {
+                    return Err(Signal::error(
+                        "`Self` is only valid inside an `impl` block",
+                        Some(span),
+                    ))
+                }
+            }
+        }
+        let first = segs[0].clone();
+        if first == "std" {
+            let full = segs.join(".");
+            if is_builtin_fn(&full) {
+                return Ok(Callee::Builtin(Rc::from(full.as_str())));
+            }
+            if builtin_const(&full).is_some() {
+                return Err(Signal::error(
+                    format!("`{}` is a constant, not a function", full),
+                    Some(span),
+                ));
+            }
+            return Err(Signal::error(
+                format!("unknown standard library function `{}`", full),
+                Some(span),
+            ));
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            if self.prog.fns.contains_key(name) {
+                let def = self.prog.fns.get(name).cloned().unwrap();
+                return Ok(Callee::User {
+                    def,
+                    self_type: None,
+                });
+            }
+            // use aliases
+            let uses = self.prog.uses.clone();
+            for u in &uses {
+                let matches = if u.glob {
+                    true
+                } else {
+                    u.alias.as_deref() == Some(name.as_str())
+                        || u.path.last().map(|s| s == name).unwrap_or(false)
+                };
+                if !matches {
+                    continue;
+                }
+                let target = if u.glob {
+                    format!("{}.{}", u.path.join("."), name)
+                } else {
+                    u.path.join(".")
+                };
+                if is_builtin_fn(&target) {
+                    return Ok(Callee::Builtin(Rc::from(target.as_str())));
+                }
+                if let Some(last) = target.rsplit('.').next() {
+                    if let Some(def) = self.prog.fns.get(last).cloned() {
+                        return Ok(Callee::User {
+                            def,
+                            self_type: None,
+                        });
+                    }
+                }
+            }
+            if let Some(b) = prelude_builtin(name) {
+                return Ok(Callee::Builtin(Rc::from(b)));
+            }
+            if self.prelude_io && (name == "print" || name == "println" || name == "eprintln") {
+                let full = format!("std.io.{}", name);
+                return Ok(Callee::Builtin(Rc::from(full.as_str())));
+            }
+            if self.prog.structs.contains_key(name) {
+                let def = self.prog.structs.get(name).cloned().unwrap();
+                return Ok(Callee::Struct(def));
+            }
+            if let Some(entries) = self.prog.variant_index.get(name) {
+                if entries.len() > 1 {
+                    return Err(Signal::error(
+                        format!(
+                            "ambiguous variant `{}`; qualify it as `Enum::{}`",
+                            name, name
+                        ),
+                        Some(span),
+                    ));
+                }
+                if let Some((enum_name, var_name)) = entries.first() {
+                    return Ok(Callee::Variant {
+                        enum_name: enum_name.clone(),
+                        variant: var_name.clone(),
+                    });
+                }
+            }
+            if self.prog.enums.contains_key(name) {
+                return Err(Signal::error(
+                    format!("enum `{}` is not callable; call one of its variants", name),
+                    Some(span),
+                ));
+            }
+            return Err(Signal::error(
+                format!("undefined function `{}`", name),
+                Some(span),
+            ));
+        }
+        if segs.len() == 2 {
+            let (a, b) = (segs[0].clone(), segs[1].clone());
+            let qualified = format!("{}::{}", a, b);
+            if is_builtin_fn(&qualified) {
+                return Ok(Callee::Builtin(Rc::from(qualified.as_str())));
+            }
+            if self.prog.enums.contains_key(&a) {
+                if self.prog.find_variant(&a, &b).is_some() {
+                    return Ok(Callee::Variant {
+                        enum_name: Rc::from(a.as_str()),
+                        variant: Rc::from(b.as_str()),
+                    });
+                }
+                if let Some(def) = self
+                    .prog
+                    .assoc
+                    .get(&a)
+                    .and_then(|m| m.get(&b))
+                    .cloned()
+                {
+                    return Ok(Callee::User {
+                        def,
+                        self_type: Some(Rc::from(a.as_str())),
+                    });
+                }
+                return Err(Signal::error(
+                    format!("enum `{}` has no variant or associated function `{}`", a, b),
+                    Some(span),
+                ));
+            }
+            if self.prog.structs.contains_key(&a) {
+                if let Some(def) = self
+                    .prog
+                    .assoc
+                    .get(&a)
+                    .and_then(|m| m.get(&b))
+                    .cloned()
+                {
+                    return Ok(Callee::User {
+                        def,
+                        self_type: Some(Rc::from(a.as_str())),
+                    });
+                }
+                return Err(Signal::error(
+                    format!("type `{}` has no associated function `{}`", a, b),
+                    Some(span),
+                ));
+            }
+            return Err(Signal::error(
+                format!("undefined function `{}::{}`", a, b),
+                Some(span),
+            ));
+        }
+        Err(Signal::error(
+            format!("undefined function `{}`", segs.join("::")),
+            Some(span),
+        ))
+    }
+
+    fn parse_arg_specs<'a>(&self, arg_list: &'a Node, trailing: Option<&'a Node>) -> Vec<ArgSpec<'a>> {
+        let src = self.source.clone();
+        let mut out: Vec<ArgSpec<'a>> = Vec::with_capacity(arg_list.children.len() + 1);
+        for el in arg_list.children.iter() {
+            let Some(a) = el.as_node() else { continue };
+            if a.kind != NodeKind::Arg {
+                continue;
+            }
+            let mut name = None;
+            let mut prev_ident: Option<&Token> = None;
+            let mut expr: Option<&Node> = None;
+            for c in a.children.iter() {
+                match c {
+                    Element::Token(t) => {
+                        if t.kind == TokenKind::Colon {
+                            if let Some(p) = prev_ident {
+                                name = Some(p.text(&src).to_string());
+                            }
+                        }
+                        prev_ident = if t.kind == TokenKind::Ident { Some(t) } else { None };
+                    }
+                    Element::Node(n) => expr = Some(n),
+                }
+            }
+            if let Some(expr) = expr {
+                out.push(ArgSpec {
+                    name,
+                    node: expr,
+                    is_block: false,
+                });
+            }
+        }
+        if let Some(b) = trailing {
+            out.push(ArgSpec {
+                name: None,
+                node: b,
+                is_block: true,
+            });
+        }
+        out
+    }
+
+    fn eval_arg_value(&mut self, a: &ArgSpec) -> EvalResult {
+        if a.is_block {
+            self.eval_block(a.node)
+        } else {
+            self.eval_expr(a.node)
+        }
+    }
+
+    fn eval_args_plain(&mut self, args: &[ArgSpec]) -> Result<Vec<Value>, Signal> {
+        let mut out = Vec::new();
+        for a in args {
+            out.push(self.eval_arg_value(a)?);
+        }
+        Ok(out)
+    }
+
+    fn eval_call(&mut self, node: &Node) -> EvalResult {
+        let callee = first_node(node)
+            .ok_or_else(|| Signal::error("malformed call expression", Some(node.span)))?;
+        let arg_list = node
+            .child_node(NodeKind::ArgList)
+            .ok_or_else(|| Signal::error("malformed argument list", Some(node.span)))?;
+        let trailing = node
+            .children
+            .iter()
+            .filter_map(|e| e.as_node())
+            .find(|n| n.kind == NodeKind::Block);
+        let args = self.parse_arg_specs(arg_list, trailing);
+        // Method call? (`recv.method(...)`)
+        if callee.kind == NodeKind::ExprField {
+            let is_path = match self.flatten_path(callee) {
+                Some(segs) => {
+                    !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0])
+                }
+                None => false,
+            };
+            if !is_path {
+                let base = first_node(callee)
+                    .ok_or_else(|| Signal::error("malformed method call", Some(callee.span)))?;
+                let src = self.source.clone();
+                let method = callee
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
+                    .map(|t| t.text(&src).to_string())
+                    .ok_or_else(|| Signal::error("method name expected", Some(callee.span)))?;
+                let place = self.place_of(base)?;
+                let recv = match &place {
+                    Some(p) => p.read().map_err(Signal::Throw)?,
+                    None => self.eval_expr(base)?,
+                };
+                return self.call_method(recv, place, &method, &args, node.span);
+            }
+        }
+        let target = self.resolve_callee(callee)?;
+        match target {
+            Callee::User { def, self_type } => {
+                self.call_user_fn_exprs(&def, self_type, None, &args, node.span)
+            }
+            Callee::Closure(c) => self.call_closure_exprs(&c, &args, node.span),
+            Callee::Builtin(name) => {
+                let values = self.eval_args_plain(&args)?;
+                self.builtin_call(&name, values, node.span)
+            }
+            Callee::Variant {
+                enum_name,
+                variant,
+            } => self.construct_variant(&enum_name, &variant, &args, node.span),
+            Callee::Struct(def) => self.construct_struct(&def, &args, node.span),
+        }
+    }
+
+    fn call_method(
+        &mut self,
+        recv: Value,
+        recv_place: Option<Place>,
+        name: &str,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        let type_name = recv.type_name().to_string();
+        if let Some(def) = self
+            .prog
+            .methods
+            .get(&type_name)
+            .and_then(|m| m.get(name))
+            .cloned()
+        {
+            let mode = def.self_mode.unwrap_or(ParamMode::Read);
+            let self_arg = match mode {
+                ParamMode::Read => SelfArg::Value(recv.clone()),
+                ParamMode::Inout => match recv_place.clone() {
+                    Some(p) => SelfArg::Place(p),
+                    None => {
+                        return Err(Signal::error(
+                            format!(
+                                "cannot call `inout self` method `{}` on a temporary value",
+                                name
+                            ),
+                            Some(span),
+                        ))
+                    }
+                },
+                ParamMode::Sink => SelfArg::Sink {
+                    place: recv_place.clone(),
+                    value: recv.clone(),
+                },
+            };
+            return self.call_user_fn_exprs(
+                &def,
+                Some(Rc::from(type_name.as_str())),
+                Some(self_arg),
+                args,
+                span,
+            );
+        }
+        let values = self.eval_args_plain(args)?;
+        let out = self.builtin_method(recv, name, values, span)?;
+        if let (Some(updated), Some(place)) = (out.updated_recv, recv_place) {
+            place.write(updated).map_err(Signal::Throw)?;
+        }
+        Ok(out.value)
+    }
+
+    fn bind_params(
+        &mut self,
+        params: &[ParamDef],
+        args: &[ArgSpec],
+        fn_name: &str,
+        span: Span,
+        writebacks: &mut Vec<(Rc<RefCell<Value>>, Place)>,
+        moved_places: &mut Vec<Place>,
+    ) -> Result<(), Signal> {
+        let n = params.len();
+        let mut slots: Vec<Option<&ArgSpec>> = vec![None; n];
+        let mut positional = 0usize;
+        for a in args {
+            if let Some(nm) = &a.name {
+                let idx = params
+                    .iter()
+                    .position(|p| p.name.as_deref() == Some(nm.as_str()))
+                    .ok_or_else(|| {
+                        Signal::error(
+                            format!("no parameter named `{}` in `{}`", nm, fn_name),
+                            Some(a.node.span),
+                        )
+                    })?;
+                if slots[idx].is_some() {
+                    return Err(Signal::error(
+                        format!("argument `{}` given more than once", nm),
+                        Some(a.node.span),
+                    ));
+                }
+                slots[idx] = Some(a);
+            } else {
+                while positional < n && slots[positional].is_some() {
+                    positional += 1;
+                }
+                if positional >= n {
+                    return Err(Signal::error(
+                        format!(
+                            "`{}` expects {} argument(s), but more were given",
+                            fn_name, n
+                        ),
+                        Some(span),
+                    ));
+                }
+                slots[positional] = Some(a);
+                positional += 1;
+            }
+        }
+        for i in 0..n {
+            if slots[i].is_none() {
+                let pname = params[i]
+                    .name
+                    .as_deref()
+                    .map(|s| format!(" `{}`", s))
+                    .unwrap_or_default();
+                return Err(Signal::error(
+                    format!(
+                        "missing argument for parameter{} of `{}`",
+                        pname, fn_name
+                    ),
+                    Some(span),
+                ));
+            }
+        }
+        for (i, p) in params.iter().enumerate() {
+            let a = slots[i].unwrap();
+            match p.mode {
+                ParamMode::Inout => {
+                    let inner = unwrap_borrow(a.node);
+                    let place = self.place_of(inner)?.ok_or_else(|| {
+                        Signal::error(
+                            "inout argument must be a place (a variable, field, or element)",
+                            Some(a.node.span),
+                        )
+                    })?;
+                    let v = place.read().map_err(Signal::Throw)?;
+                    let cell = Rc::new(RefCell::new(v));
+                    let Some(name) = &p.name else {
+                        return Err(Signal::unsupported(
+                            "E0503",
+                            "destructuring an `inout` parameter",
+                            Some(p.pattern.span),
+                        ));
+                    };
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .push((name.clone(), Binding { slot: cell.clone(), mutable: true }));
+                    writebacks.push((cell, place));
+                }
+                ParamMode::Sink => {
+                    let v = self.eval_arg_value(a)?;
+                    let mut binds = Vec::new();
+                    if !self.match_pattern(&p.pattern, &v, &mut binds)? {
+                        return Err(Signal::error(
+                            format!("pattern for parameter of `{}` did not match", fn_name),
+                            Some(p.pattern.span),
+                        ));
+                    }
+                    self.install_binds(binds, true);
+                    if let Ok(Some(pl)) = self.place_of(unwrap_borrow(a.node)) {
+                        moved_places.push(pl);
+                    }
+                }
+                ParamMode::Read => {
+                    let v = self.eval_arg_value(a)?;
+                    let mut binds = Vec::new();
+                    if !self.match_pattern(&p.pattern, &v, &mut binds)? {
+                        return Err(Signal::error(
+                            format!("pattern for parameter of `{}` did not match", fn_name),
+                            Some(p.pattern.span),
+                        ));
+                    }
+                    self.install_binds(binds, false);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Guards against runaway recursion. A tree-walking interpreter uses the
+    /// host stack for every Cantle call, so an accidental infinite recursion
+    /// must be reported as an ordinary runtime error instead of letting the
+    /// process overflow its stack and abort.
+    fn check_call_depth(&self, span: Span) -> Result<(), Signal> {
+        if self.fn_depth >= MAX_CALL_DEPTH {
+            return Err(Signal::error(
+                format!(
+                    "maximum call depth of {} exceeded (possible infinite recursion)",
+                    MAX_CALL_DEPTH
+                ),
+                Some(span),
+            ));
+        }
+        Ok(())
+    }
+
+    fn call_user_fn_exprs(
+        &mut self,
+        def: &Rc<FnDef>,
+        self_type: Option<Rc<str>>,
+        self_arg: Option<SelfArg>,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        self.check_call_depth(span)?;
+        self.scopes.push(Vec::new());
+        let mut writebacks: Vec<(Rc<RefCell<Value>>, Place)> = Vec::new();
+        let mut moved_places: Vec<Place> = Vec::new();
+        if let Some(sa) = self_arg {
+            match sa {
+                SelfArg::Value(v) => self.define(Rc::from("self"), v, false),
+                SelfArg::Place(p) => {
+                    let v = p.read().map_err(Signal::Throw)?;
+                    let cell = Rc::new(RefCell::new(v));
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .push((Rc::from("self"), Binding { slot: cell.clone(), mutable: true }));
+                    writebacks.push((cell, p));
+                }
+                SelfArg::Sink { place, value } => {
+                    self.define(Rc::from("self"), value, true);
+                    if let Some(p) = place {
+                        moved_places.push(p);
+                    }
+                }
+            }
+        }
+        let bind_result = self.bind_params(
+            &def.params,
+            args,
+            &def.name,
+            span,
+            &mut writebacks,
+            &mut moved_places,
+        );
+        if let Err(e) = bind_result {
+            self.scopes.pop();
+            return Err(e);
+        }
+        let body = def.body.clone();
+        if let Some(t) = &self_type {
+            self.current_self_type.push(t.clone());
+        }
+        self.fn_depth += 1;
+        let result = self.eval_block(&body);
+        self.fn_depth -= 1;
+        if self_type.is_some() {
+            self.current_self_type.pop();
+        }
+        self.scopes.pop();
+        for (cell, place) in writebacks {
+            let v = cell.borrow().clone();
+            place.write(v).map_err(Signal::Throw)?;
+        }
+        for p in moved_places {
+            p.mark_moved();
+        }
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Calls a user function with already-evaluated argument values (used by
+    /// higher-order builtins such as `map`, `filter`, `fold`, `sort_by`).
+    pub(crate) fn call_user_fn_values(
+        &mut self,
+        def: &Rc<FnDef>,
+        self_type: Option<Rc<str>>,
+        self_val: Option<Value>,
+        values: Vec<Value>,
+        span: Span,
+    ) -> EvalResult {
+        self.check_call_depth(span)?;
+        if values.len() != def.params.len() {
+            return Err(Signal::error(
+                format!(
+                    "`{}` expects {} argument(s), got {}",
+                    def.name,
+                    def.params.len(),
+                    values.len()
+                ),
+                Some(span),
+            ));
+        }
+        self.scopes.push(Vec::new());
+        if let Some(v) = self_val {
+            self.define(Rc::from("self"), v, false);
+        }
+        let mut bind_err = None;
+        for (p, v) in def.params.iter().zip(values.into_iter()) {
+            let mut binds = Vec::new();
+            match self.match_pattern(&p.pattern, &v, &mut binds) {
+                Ok(true) => self.install_binds(binds, false),
+                Ok(false) => {
+                    bind_err = Some(Signal::error(
+                        format!("pattern for parameter of `{}` did not match", def.name),
+                        Some(p.pattern.span),
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    bind_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = bind_err {
+            self.scopes.pop();
+            return Err(e);
+        }
+        let body = def.body.clone();
+        if let Some(t) = &self_type {
+            self.current_self_type.push(t.clone());
+        }
+        self.fn_depth += 1;
+        let result = self.eval_block(&body);
+        self.fn_depth -= 1;
+        if self_type.is_some() {
+            self.current_self_type.pop();
+        }
+        self.scopes.pop();
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn call_closure_exprs(
+        &mut self,
+        closure: &Rc<ClosureVal>,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        if args.len() != closure.params.len() {
+            return Err(Signal::error(
+                format!(
+                    "closure expects {} argument(s), got {}",
+                    closure.params.len(),
+                    args.len()
+                ),
+                Some(span),
+            ));
+        }
+        let mut values = Vec::new();
+        for a in args {
+            if a.name.is_some() {
+                return Err(Signal::error(
+                    "closures do not support named arguments",
+                    Some(a.node.span),
+                ));
+            }
+            values.push(self.eval_arg_value(a)?);
+        }
+        self.call_closure_values(closure, values, span)
+    }
+
+    pub(crate) fn call_closure_values(
+        &mut self,
+        closure: &Rc<ClosureVal>,
+        values: Vec<Value>,
+        span: Span,
+    ) -> EvalResult {
+        if values.len() != closure.params.len() {
+            return Err(Signal::error(
+                format!(
+                    "closure expects {} argument(s), got {}",
+                    closure.params.len(),
+                    values.len()
+                ),
+                Some(span),
+            ));
+        }
+        let saved = std::mem::replace(&mut self.scopes, closure.captured.clone());
+        self.scopes.push(Vec::new());
+        let mut bind_err = None;
+        for (p, v) in closure.params.iter().zip(values.into_iter()) {
+            let mut binds = Vec::new();
+            match self.match_pattern(&p.pattern, &v, &mut binds) {
+                Ok(true) => self.install_binds(binds, false),
+                Ok(false) => {
+                    bind_err = Some(Signal::error(
+                        "closure parameter pattern did not match",
+                        Some(p.pattern.span),
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    bind_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = bind_err {
+            self.scopes = saved;
+            return Err(e);
+        }
+        let body = closure.body.clone();
+        self.fn_depth += 1;
+        let result = self.eval_expr(&body);
+        self.fn_depth -= 1;
+        self.scopes = saved;
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Calls any callable value (closure, named function, builtin) with
+    /// positional values.
+    pub(crate) fn call_callable(&mut self, callee: Value, values: Vec<Value>, span: Span) -> EvalResult {
+        match callee {
+            Value::Closure(c) => self.call_closure_values(&c, values, span),
+            Value::Fn(f) => {
+                if let Some(t) = &f.self_type {
+                    if let Some(def) = self
+                        .prog
+                        .assoc
+                        .get(&**t)
+                        .and_then(|m| m.get(&*f.name))
+                        .cloned()
+                    {
+                        return self.call_user_fn_values(&def, Some(t.clone()), None, values, span);
+                    }
+                    if let Some(def) = self
+                        .prog
+                        .methods
+                        .get(&**t)
+                        .and_then(|m| m.get(&*f.name))
+                        .cloned()
+                    {
+                        if def.self_mode.is_some() {
+                            if values.is_empty() {
+                                return Err(Signal::error(
+                                    format!("method `{}::{}` needs a receiver", t, f.name),
+                                    Some(span),
+                                ));
+                            }
+                            let mut it = values.into_iter();
+                            let recv = it.next().unwrap();
+                            let rest: Vec<Value> = it.collect();
+                            return self.call_user_fn_values(
+                                &def,
+                                Some(t.clone()),
+                                Some(recv),
+                                rest,
+                                span,
+                            );
+                        }
+                        return self.call_user_fn_values(&def, Some(t.clone()), None, values, span);
+                    }
+                    return Err(Signal::error(
+                        format!("`{}::{}` is not defined", t, f.name),
+                        Some(span),
+                    ));
+                }
+                if let Some(def) = self.prog.fns.get(&*f.name).cloned() {
+                    return self.call_user_fn_values(&def, None, None, values, span);
+                }
+                Err(Signal::error(
+                    format!("undefined function `{}`", f.name),
+                    Some(span),
+                ))
+            }
+            Value::Builtin(name) => self.builtin_call(&name, values, span),
+            other => Err(Signal::error(
+                format!("value of type `{}` is not callable", other.type_name()),
+                Some(span),
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Constructors
+    // ------------------------------------------------------------------
+
+    fn construct_struct(
+        &mut self,
+        def: &Rc<StructDef>,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        let mut values: Vec<Option<Value>> = vec![None; def.fields.len()];
+        let mut positional = 0usize;
+        for a in args {
+            let idx = match &a.name {
+                Some(nm) => def
+                    .fields
+                    .iter()
+                    .position(|f| &*f.name == nm.as_str())
+                    .ok_or_else(|| {
+                        Signal::error(
+                            format!("struct `{}` has no field `{}`", def.name, nm),
+                            Some(a.node.span),
+                        )
+                    })?,
+                None => {
+                    while positional < def.fields.len() && values[positional].is_some() {
+                        positional += 1;
+                    }
+                    if positional >= def.fields.len() {
+                        return Err(Signal::error(
+                            format!(
+                                "struct `{}` has {} field(s), but more arguments were given",
+                                def.name,
+                                def.fields.len()
+                            ),
+                            Some(span),
+                        ));
+                    }
+                    let idx = positional;
+                    positional += 1;
+                    idx
+                }
+            };
+            if values[idx].is_some() {
+                return Err(Signal::error(
+                    format!("field `{}` given more than once", def.fields[idx].name),
+                    Some(a.node.span),
+                ));
+            }
+            values[idx] = Some(self.eval_arg_value(a)?);
+        }
+        let mut fields = Vec::new();
+        for (i, f) in def.fields.iter().enumerate() {
+            let v = match values[i].take() {
+                Some(v) => v,
+                None => match &f.default {
+                    Some(expr) => self.eval_expr(expr)?,
+                    None => {
+                        return Err(Signal::error(
+                            format!("missing field `{}` in `{}`", f.name, def.name),
+                            Some(span),
+                        ))
+                    }
+                },
+            };
+            fields.push((f.name.clone(), v));
+        }
+        Ok(Value::Struct(Rc::new(StructVal {
+            name: def.name.clone(),
+            fields,
+        })))
+    }
+
+    fn construct_variant(
+        &mut self,
+        enum_name: &str,
+        variant: &str,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        let Some(vdef) = self.prog.find_variant(enum_name, variant).cloned() else {
+            return Err(Signal::error(
+                format!("enum `{}` has no variant `{}`", enum_name, variant),
+                Some(span),
+            ));
+        };
+        match &vdef.kind {
+            VariantKind::Unit => {
+                if !args.is_empty() {
+                    return Err(Signal::error(
+                        format!(
+                            "unit variant `{}::{}` takes no arguments",
+                            enum_name, variant
+                        ),
+                        Some(span),
+                    ));
+                }
+                Ok(Value::enum_value(enum_name, variant, EnumPayload::Unit))
+            }
+            VariantKind::Tuple(labels) => {
+                let n = labels.len();
+                let mut values: Vec<Option<Value>> = vec![None; n];
+                let mut positional = 0usize;
+                for a in args {
+                    let idx = match &a.name {
+                        Some(nm) => labels
+                            .iter()
+                            .position(|l| l.as_deref() == Some(nm.as_str()))
+                            .ok_or_else(|| {
+                                Signal::error(
+                                    format!(
+                                        "variant `{}::{}` has no field named `{}`",
+                                        enum_name, variant, nm
+                                    ),
+                                    Some(a.node.span),
+                                )
+                            })?,
+                        None => {
+                            while positional < n && values[positional].is_some() {
+                                positional += 1;
+                            }
+                            if positional >= n {
+                                return Err(Signal::error(
+                                    format!(
+                                        "variant `{}::{}` takes {} argument(s)",
+                                        enum_name, variant, n
+                                    ),
+                                    Some(span),
+                                ));
+                            }
+                            let idx = positional;
+                            positional += 1;
+                            idx
+                        }
+                    };
+                    values[idx] = Some(self.eval_arg_value(a)?);
+                }
+                let mut items = Vec::new();
+                for (i, v) in values.into_iter().enumerate() {
+                    match v {
+                        Some(v) => items.push(v),
+                        None => {
+                            return Err(Signal::error(
+                                format!(
+                                    "missing argument {} for variant `{}::{}`",
+                                    i + 1,
+                                    enum_name,
+                                    variant
+                                ),
+                                Some(span),
+                            ))
+                        }
+                    }
+                }
+                Ok(Value::enum_value(enum_name, variant, EnumPayload::Tuple(items)))
+            }
+            VariantKind::Struct(names) => {
+                let mut values: Vec<Option<Value>> = vec![None; names.len()];
+                let mut positional = 0usize;
+                for a in args {
+                    let idx = match &a.name {
+                        Some(nm) => names
+                            .iter()
+                            .position(|f| &**f == nm.as_str())
+                            .ok_or_else(|| {
+                                Signal::error(
+                                    format!(
+                                        "variant `{}::{}` has no field `{}`",
+                                        enum_name, variant, nm
+                                    ),
+                                    Some(a.node.span),
+                                )
+                            })?,
+                        None => {
+                            if positional >= names.len() {
+                                return Err(Signal::error(
+                                    format!(
+                                        "variant `{}::{}` has {} field(s)",
+                                        enum_name,
+                                        variant,
+                                        names.len()
+                                    ),
+                                    Some(span),
+                                ));
+                            }
+                            let idx = positional;
+                            positional += 1;
+                            idx
+                        }
+                    };
+                    values[idx] = Some(self.eval_arg_value(a)?);
+                }
+                let mut fields = Vec::new();
+                for (i, name) in names.iter().enumerate() {
+                    match values[i].take() {
+                        Some(v) => fields.push((name.clone(), v)),
+                        None => {
+                            return Err(Signal::error(
+                                format!(
+                                    "missing field `{}` in `{}::{}`",
+                                    name, enum_name, variant
+                                ),
+                                Some(span),
+                            ))
+                        }
+                    }
+                }
+                Ok(Value::enum_value(
+                    enum_name,
+                    variant,
+                    EnumPayload::Struct(fields),
+                ))
+            }
+        }
+    }
+
+    fn eval_struct_lit(&mut self, node: &Node) -> EvalResult {
+        let src = self.source.clone();
+        let path_node = first_node(node)
+            .ok_or_else(|| Signal::error("malformed struct literal", Some(node.span)))?;
+        let segs = self
+            .flatten_path(path_node)
+            .ok_or_else(|| Signal::error("malformed struct literal path", Some(path_node.span)))?;
+        let init_nodes = node.child_nodes(NodeKind::StructLitField);
+        // Determine whether this is a struct or an enum struct variant.
+        let enum_variant: Option<(Rc<str>, Rc<str>)> = if segs.len() == 2 {
+            Some((Rc::from(segs[0].as_str()), Rc::from(segs[1].as_str())))
+        } else if segs.len() == 1 {
+            if self.prog.structs.contains_key(&segs[0]) {
+                None
+            } else if let Some(entries) = self.prog.variant_index.get(&segs[0]) {
+                if entries.len() == 1 {
+                    Some(entries[0].clone())
+                } else if entries.is_empty() {
+                    None
+                } else {
+                    return Err(Signal::error(
+                        format!(
+                            "ambiguous variant `{}`; qualify it as `Enum::{}`",
+                            segs[0], segs[0]
+                        ),
+                        Some(node.span),
+                    ));
+                }
+            } else {
+                None
+            }
+        } else {
+            return Err(Signal::error(
+                format!("invalid struct literal path `{}`", segs.join("::")),
+                Some(node.span),
+            ));
+        };
+        if let Some((enum_name, variant)) = enum_variant {
+            let Some(vdef) = self.prog.find_variant(&enum_name, &variant).cloned() else {
+                return Err(Signal::error(
+                    format!("enum `{}` has no variant `{}`", enum_name, variant),
+                    Some(node.span),
+                ));
+            };
+            let VariantKind::Struct(names) = &vdef.kind else {
+                return Err(Signal::error(
+                    format!(
+                        "variant `{}::{}` does not have named fields",
+                        enum_name, variant
+                    ),
+                    Some(node.span),
+                ));
+            };
+            let mut values: Vec<Option<Value>> = vec![None; names.len()];
+            let mut base: Option<Value> = None;
+            for f in &init_nodes {
+                if is_rest_field(f, &src) {
+                    let e = f
+                        .children
+                        .iter()
+                        .filter_map(|x| x.as_node())
+                        .last()
+                        .ok_or_else(|| {
+                            Signal::error("`..` update base expression expected", Some(f.span))
+                        })?;
+                    base = Some(self.eval_expr(e)?);
+                    continue;
+                }
+                let name = first_ident_token(f, &src)
+                    .ok_or_else(|| Signal::error("field name expected", Some(f.span)))?;
+                let idx = names
+                    .iter()
+                    .position(|n| &**n == name.as_str())
+                    .ok_or_else(|| {
+                        Signal::error(
+                            format!(
+                                "variant `{}::{}` has no field `{}`",
+                                enum_name, variant, name
+                            ),
+                            Some(f.span),
+                        )
+                    })?;
+                let v = self.eval_struct_field_value(f, &src, &name)?;
+                values[idx] = Some(v);
+            }
+            if let Some(b) = base {
+                let Value::Enum(e) = b.deref_ref() else {
+                    return Err(Signal::error(
+                        "`..` update base must be the same enum variant",
+                        Some(node.span),
+                    ));
+                };
+                if e.enum_name != enum_name || e.variant != variant {
+                    return Err(Signal::error(
+                        "`..` update base must be the same enum variant",
+                        Some(node.span),
+                    ));
+                }
+                if let EnumPayload::Struct(fields) = &e.payload {
+                    for (i, n) in names.iter().enumerate() {
+                        if values[i].is_none() {
+                            values[i] = fields
+                                .iter()
+                                .find(|(fnm, _)| fnm == n)
+                                .map(|(_, v)| v.clone());
+                        }
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            for (i, n) in names.iter().enumerate() {
+                match values[i].take() {
+                    Some(v) => fields.push((n.clone(), v)),
+                    None => {
+                        return Err(Signal::error(
+                            format!(
+                                "missing field `{}` in `{}::{}`",
+                                n, enum_name, variant
+                            ),
+                            Some(node.span),
+                        ))
+                    }
+                }
+            }
+            return Ok(Value::enum_value(
+                &enum_name,
+                &variant,
+                EnumPayload::Struct(fields),
+            ));
+        }
+        // Plain struct
+        let sname = &segs[0];
+        let Some(sdef) = self.prog.structs.get(sname).cloned() else {
+            return Err(Signal::error(
+                format!("undefined struct `{}`", sname),
+                Some(node.span),
+            ));
+        };
+        let mut values: Vec<Option<Value>> = vec![None; sdef.fields.len()];
+        let mut base: Option<Value> = None;
+        for f in &init_nodes {
+            if is_rest_field(f, &src) {
+                let e = f
+                    .children
+                    .iter()
+                    .filter_map(|x| x.as_node())
+                    .last()
+                    .ok_or_else(|| {
+                        Signal::error("`..` update base expression expected", Some(f.span))
+                    })?;
+                base = Some(self.eval_expr(e)?);
+                continue;
+            }
+            let name = first_ident_token(f, &src)
+                .ok_or_else(|| Signal::error("field name expected", Some(f.span)))?;
+            let idx = sdef
+                .fields
+                .iter()
+                .position(|fd| &*fd.name == name.as_str())
+                .ok_or_else(|| {
+                    Signal::error(
+                        format!("struct `{}` has no field `{}`", sdef.name, name),
+                        Some(f.span),
+                    )
+                })?;
+            let v = self.eval_struct_field_value(f, &src, &name)?;
+            values[idx] = Some(v);
+        }
+        if let Some(b) = base {
+            let Value::Struct(bs) = b.deref_ref() else {
+                return Err(Signal::error(
+                    "`..` update base must be a struct value",
+                    Some(node.span),
+                ));
+            };
+            if bs.name != sdef.name {
+                return Err(Signal::error(
+                    format!(
+                        "`..` update base has type `{}`, expected `{}`",
+                        bs.name, sdef.name
+                    ),
+                    Some(node.span),
+                ));
+            }
+            for (i, fd) in sdef.fields.iter().enumerate() {
+                if values[i].is_none() {
+                    values[i] = bs
+                        .fields
+                        .iter()
+                        .find(|(n, _)| n == &fd.name)
+                        .map(|(_, v)| v.clone());
+                }
+            }
+        }
+        let mut fields = Vec::new();
+        for (i, fd) in sdef.fields.iter().enumerate() {
+            let v = match values[i].take() {
+                Some(v) => v,
+                None => match &fd.default {
+                    Some(expr) => self.eval_expr(expr)?,
+                    None => {
+                        return Err(Signal::error(
+                            format!("missing field `{}` in `{}`", fd.name, sdef.name),
+                            Some(node.span),
+                        ))
+                    }
+                },
+            };
+            fields.push((fd.name.clone(), v));
+        }
+        Ok(Value::Struct(Rc::new(StructVal {
+            name: sdef.name.clone(),
+            fields,
+        })))
+    }
+
+    fn eval_struct_field_value(&mut self, f: &Node, _src: &str, name: &str) -> EvalResult {
+        if let Some(expr) = f.children.iter().filter_map(|e| e.as_node()).last() {
+            self.eval_expr(expr)
+        } else {
+            // Field shorthand: `Nokta { x, y }`.
+            match self.lookup_binding(name) {
+                Some(b) => {
+                    let v = b.read();
+                    if matches!(v, Value::Moved) {
+                        return Err(Signal::error(
+                            format!("use of moved value `{}`", name),
+                            Some(f.span),
+                        ));
+                    }
+                    Ok(v)
+                }
+                None => Err(Signal::error(
+                    format!("undefined name `{}` in field shorthand", name),
+                    Some(f.span),
+                )),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Control flow: if, match, loops
+    // ------------------------------------------------------------------
+
+    fn eval_condition(&mut self, cond: &Node) -> Result<Option<Vec<(Rc<str>, Value)>>, Signal> {
+        let src = self.source.clone();
+        let nodes: Vec<&Node> = cond.children.iter().filter_map(|e| e.as_node()).collect();
+        let has_let = cond
+            .children
+            .iter()
+            .filter_map(|e| e.as_token())
+            .any(|t| t.text(&src) == "let");
+        if has_let {
+            if nodes.len() < 2 {
+                return Err(Signal::error("malformed `if let` condition", Some(cond.span)));
+            }
+            let pat = nodes[0];
+            let expr = nodes[1];
+            let val = self.eval_expr(expr)?;
+            let mut binds = Vec::new();
+            if self.match_pattern(pat, &val, &mut binds)? {
+                Ok(Some(binds))
+            } else {
+                Ok(None)
+            }
+        } else {
+            let expr = nodes
+                .first()
+                .ok_or_else(|| Signal::error("condition expression expected", Some(cond.span)))?;
+            let val = self.eval_expr(expr)?;
+            match val.as_bool() {
+                Some(true) => Ok(Some(Vec::new())),
+                Some(false) => Ok(None),
+                None => Err(Signal::error(
+                    format!(
+                        "condition must be Bool, found `{}`",
+                        val.type_name()
+                    ),
+                    Some(expr.span),
+                )),
+            }
+        }
+    }
+
+    fn eval_if(&mut self, node: &Node) -> EvalResult {
+        let cond = node
+            .child_node(NodeKind::Condition)
+            .ok_or_else(|| Signal::error("malformed `if`", Some(node.span)))?;
+        let block = node
+            .child_node(NodeKind::Block)
+            .ok_or_else(|| Signal::error("malformed `if` block", Some(node.span)))?;
+        if let Some(binds) = self.eval_condition(cond)? {
+            self.scopes.push(Vec::new());
+            self.install_binds(binds, false);
+            let r = self.eval_block(block);
+            self.scopes.pop();
+            return r;
+        }
+        if let Some(else_branch) = node.child_node(NodeKind::ElseBranch) {
+            if let Some(inner) = first_node(else_branch) {
+                if inner.kind == NodeKind::Block {
+                    return self.eval_block(inner);
+                }
+                return self.eval_expr(inner);
+            }
+        }
+        Ok(Value::Unit)
+    }
+
+    fn eval_match(&mut self, node: &Node) -> EvalResult {
+        let src = self.source.clone();
+        let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+        if nodes.is_empty() {
+            return Err(Signal::error("malformed `match`", Some(node.span)));
+        }
+        let scrutinee = self.eval_expr(nodes[0])?;
+        for arm in node.child_nodes(NodeKind::MatchArm) {
+            let arm_nodes: Vec<&Node> = arm.children.iter().filter_map(|e| e.as_node()).collect();
+            if arm_nodes.is_empty() {
+                continue;
+            }
+            let pat = arm_nodes[0];
+            let has_guard = arm
+                .children
+                .iter()
+                .filter_map(|e| e.as_token())
+                .any(|t| t.text(&src) == "if");
+            let (guard, body) = if has_guard && arm_nodes.len() >= 3 {
+                (Some(arm_nodes[1]), arm_nodes[2])
+            } else if arm_nodes.len() >= 2 {
+                (None, arm_nodes[1])
+            } else {
+                continue;
+            };
+            let mut binds = Vec::new();
+            if !self.match_pattern(pat, &scrutinee, &mut binds)? {
+                continue;
+            }
+            if let Some(g) = guard {
+                self.scopes.push(Vec::new());
+                self.install_binds(binds.clone(), false);
+                let gv = self.eval_expr(g);
+                self.scopes.pop();
+                let gv = gv?;
+                match gv.as_bool() {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        return Err(Signal::error(
+                            format!("match guard must be Bool, found `{}`", gv.type_name()),
+                            Some(g.span),
+                        ))
+                    }
+                }
+            }
+            self.scopes.push(Vec::new());
+            self.install_binds(binds, false);
+            let r = self.eval_expr(body);
+            self.scopes.pop();
+            return r;
+        }
+        Err(Signal::error(
+            format!(
+                "non-exhaustive match: no pattern matched value {}",
+                show_nested(&scrutinee)
+            ),
+            Some(node.span),
+        ))
+    }
+
+    fn eval_loop(&mut self, node: &Node, label: Option<&str>) -> EvalResult {
+        match node.kind {
+            NodeKind::ExprLoop => {
+                let block = node
+                    .child_node(NodeKind::Block)
+                    .ok_or_else(|| Signal::error("malformed `loop`", Some(node.span)))?;
+                loop {
+                    match self.eval_block(block) {
+                        Ok(_) => {}
+                        Err(Signal::Break(l, v)) => {
+                            if loop_label_matches(&l, label) {
+                                return Ok(v.unwrap_or(Value::Unit));
+                            }
+                            return Err(Signal::Break(l, v));
+                        }
+                        Err(Signal::Continue(l)) => {
+                            if loop_label_matches(&l, label) {
+                                continue;
+                            }
+                            return Err(Signal::Continue(l));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            NodeKind::ExprWhile => {
+                let cond = node
+                    .child_node(NodeKind::Condition)
+                    .ok_or_else(|| Signal::error("malformed `while`", Some(node.span)))?;
+                let block = node
+                    .child_node(NodeKind::Block)
+                    .ok_or_else(|| Signal::error("malformed `while` body", Some(node.span)))?;
+                loop {
+                    let Some(binds) = self.eval_condition(cond)? else {
+                        return Ok(Value::Unit);
+                    };
+                    self.scopes.push(Vec::new());
+                    self.install_binds(binds, false);
+                    let r = self.eval_block(block);
+                    self.scopes.pop();
+                    match r {
+                        Ok(_) => {}
+                        Err(Signal::Break(l, v)) => {
+                            if loop_label_matches(&l, label) {
+                                return Ok(v.unwrap_or(Value::Unit));
+                            }
+                            return Err(Signal::Break(l, v));
+                        }
+                        Err(Signal::Continue(l)) => {
+                            if loop_label_matches(&l, label) {
+                                continue;
+                            }
+                            return Err(Signal::Continue(l));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            NodeKind::ExprFor => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.len() < 3 {
+                    return Err(Signal::error("malformed `for` loop", Some(node.span)));
+                }
+                let pat = nodes[0];
+                let iterable = nodes[1];
+                let block = node
+                    .child_node(NodeKind::Block)
+                    .ok_or_else(|| Signal::error("malformed `for` body", Some(node.span)))?;
+                let iter_val = self.eval_expr(iterable)?;
+                let simple = pattern_simple_name(pat, &self.source.clone());
+                // Ranges and lists iterate in place: no intermediate `Vec` copy.
+                match iter_val.deref_ref().clone() {
+                    Value::Range(r) => {
+                        let mut i = r.start;
+                        loop {
+                            if r.inclusive {
+                                if i > r.end {
+                                    break;
+                                }
+                            } else if i >= r.end {
+                                break;
+                            }
+                            match self.for_step(pat, &simple, Value::Int(i), block, label)? {
+                                ForStep::Next => {}
+                                ForStep::Stop(v) => return Ok(v),
+                            }
+                            if i == i64::MAX {
+                                break;
+                            }
+                            i += 1;
+                        }
+                        Ok(Value::Unit)
+                    }
+                    Value::List(items) => {
+                        for item in items.iter() {
+                            match self.for_step(pat, &simple, item.clone(), block, label)? {
+                                ForStep::Next => {}
+                                ForStep::Stop(v) => return Ok(v),
+                            }
+                        }
+                        Ok(Value::Unit)
+                    }
+                    _ => {
+                        let items = self.iterable_items(&iter_val, iterable.span)?;
+                        for item in items {
+                            match self.for_step(pat, &simple, item, block, label)? {
+                                ForStep::Next => {}
+                                ForStep::Stop(v) => return Ok(v),
+                            }
+                        }
+                        Ok(Value::Unit)
+                    }
+                }
+            }
+            _ => Err(Signal::error(
+                "expected a loop expression",
+                Some(node.span),
+            )),
+        }
+    }
+
+    /// One iteration of a `for` loop: bind the pattern, run the body, and map
+    /// `break`/`continue` to the loop. A plain identifier pattern skips pattern
+    /// matching entirely (the common `for i in 0..<n` case).
+    fn for_step(
+        &mut self,
+        pat: &Node,
+        simple: &Option<Rc<str>>,
+        item: Value,
+        block: &Node,
+        label: Option<&str>,
+    ) -> Result<ForStep, Signal> {
+        self.scopes.push(Vec::new());
+        if let Some(name) = simple {
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.push((name.clone(), Binding::new(item, false)));
+            }
+        } else {
+            let mut binds = Vec::new();
+            if !self.match_pattern(pat, &item, &mut binds)? {
+                self.scopes.pop();
+                return Err(Signal::error(
+                    format!(
+                        "pattern in `for` loop does not match element {}",
+                        show_nested(&item)
+                    ),
+                    Some(pat.span),
+                ));
+            }
+            self.install_binds(binds, false);
+        }
+        let r = self.eval_block_inner(block);
+        self.scopes.pop();
+        match r {
+            Ok(_) => Ok(ForStep::Next),
+            Err(Signal::Break(l, v)) => {
+                if loop_label_matches(&l, label) {
+                    Ok(ForStep::Stop(v.unwrap_or(Value::Unit)))
+                } else {
+                    Err(Signal::Break(l, v))
+                }
+            }
+            Err(Signal::Continue(l)) => {
+                if loop_label_matches(&l, label) {
+                    Ok(ForStep::Next)
+                } else {
+                    Err(Signal::Continue(l))
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn iterable_items(&mut self, v: &Value, span: Span) -> Result<Vec<Value>, Signal> {
+        match v.deref_ref() {
+            Value::List(items) => Ok((**items).clone()),
+            Value::Range(r) => Ok(r.to_values()),
+            Value::Str(s) => Ok(s.chars().map(Value::Char).collect()),
+            Value::Set(items) => Ok((**items).clone()),
+            Value::Map(entries) => Ok(entries
+                .iter()
+                .map(|(k, v)| Value::tuple(vec![k.clone(), v.clone()]))
+                .collect()),
+            Value::Iter(state) => {
+                let mut st = state.borrow_mut();
+                Ok(st.remaining())
+            }
+            other => Err(Signal::error(
+                format!("value of type `{}` is not iterable", other.type_name()),
+                Some(span),
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Places
+    // ------------------------------------------------------------------
+
+    pub(crate) fn place_of(&mut self, node: &Node) -> Result<Option<Place>, Signal> {
+        let src = self.source.clone();
+        match node.kind {
+            NodeKind::ExprPath => {
+                // Fast path: a plain name, resolved without building path strings.
+                if let Some(name) = plain_single_path(node, &src) {
+                    return Ok(self.lookup_binding(name).map(|b| Place::Slot {
+                        slot: b.slot.clone(),
+                        mutable: b.mutable,
+                        name: Rc::from(name),
+                        span: Some(node.span),
+                    }));
+                }
+                let Some(segs) = self.flatten_path(node) else {
+                    return Ok(None);
+                };
+                if segs.len() != 1 {
+                    return Ok(None);
+                }
+                let name = &segs[0];
+                if let Some(b) = self.lookup_binding(name) {
+                    return Ok(Some(Place::Slot {
+                        slot: b.slot.clone(),
+                        mutable: b.mutable,
+                        name: Rc::from(name.as_str()),
+                        span: Some(node.span),
+                    }));
+                }
+                Ok(None)
+            }
+            NodeKind::ExprSelf => {
+                if let Some(b) = self.lookup_binding("self") {
+                    return Ok(Some(Place::Slot {
+                        slot: b.slot.clone(),
+                        mutable: b.mutable,
+                        name: Rc::from("self"),
+                        span: Some(node.span),
+                    }));
+                }
+                Ok(None)
+            }
+            NodeKind::ExprParen => match first_node(node) {
+                Some(inner) => self.place_of(inner),
+                None => Ok(None),
+            },
+            NodeKind::ExprUnary => {
+                let op = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .next()
+                    .map(|t| t.text(&src).to_string())
+                    .unwrap_or_default();
+                if op == "*" {
+                    if let Some(inner) = first_node(node) {
+                        return self.place_of(inner);
+                    }
+                }
+                Ok(None)
+            }
+            NodeKind::ExprField => {
+                if let Some(segs) = self.flatten_path(node) {
+                    if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
+                        return Ok(None);
+                    }
+                }
+                let base = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed field access", Some(node.span)))?;
+                let Some(base_place) = self.place_of(base)? else {
+                    return Ok(None);
+                };
+                let field = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
+                    .map(|t| t.text(&src).to_string())
+                    .ok_or_else(|| Signal::error("field name expected", Some(node.span)))?;
+                Ok(Some(Place::Field {
+                    base: Box::new(base_place),
+                    field: Rc::from(field.as_str()),
+                    span: Some(node.span),
+                }))
+            }
+            NodeKind::ExprTupleIndex => {
+                let base = first_node(node)
+                    .ok_or_else(|| Signal::error("malformed tuple index", Some(node.span)))?;
+                let idx_tok = node
+                    .children
+                    .iter()
+                    .filter_map(|e| e.as_token())
+                    .find(|t| t.kind == TokenKind::IntLit)
+                    .ok_or_else(|| Signal::error("tuple index expected", Some(node.span)))?;
+                let idx = parse_int_token(idx_tok.text(&src), idx_tok.span)?;
+                if idx < 0 {
+                    return Ok(None);
+                }
+                let Some(base_place) = self.place_of(base)? else {
+                    return Ok(None);
+                };
+                Ok(Some(Place::TupleIndex {
+                    base: Box::new(base_place),
+                    index: idx as usize,
+                    span: Some(node.span),
+                }))
+            }
+            NodeKind::ExprIndex => {
+                let nodes: Vec<&Node> = node.children.iter().filter_map(|e| e.as_node()).collect();
+                if nodes.is_empty() {
+                    return Ok(None);
+                }
+                let Some(mut place) = self.place_of(nodes[0])? else {
+                    return Ok(None);
+                };
+                for idx_node in &nodes[1..] {
+                    let cur = place.read().map_err(Signal::Throw)?;
+                    let idx = self.eval_expr(idx_node)?;
+                    if matches!(cur.deref_ref(), Value::Map(_)) {
+                        place = Place::MapKey {
+                            base: Box::new(place),
+                            key: idx,
+                            span: Some(node.span),
+                        };
+                    } else {
+                        let i = idx.as_int().ok_or_else(|| {
+                            Signal::error(
+                                format!(
+                                    "index must be Int, found `{}`",
+                                    idx.type_name()
+                                ),
+                                Some(idx_node.span),
+                            )
+                        })?;
+                        if i < 0 {
+                            return Err(Signal::panic(
+                                format!(
+                                    "index out of bounds: the index is {}",
+                                    i
+                                ),
+                                Some(idx_node.span),
+                            ));
+                        }
+                        place = Place::Index {
+                            base: Box::new(place),
+                            index: i as usize,
+                            span: Some(node.span),
+                        };
+                    }
+                }
+                Ok(Some(place))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Operators
+    // ------------------------------------------------------------------
+
+    pub(crate) fn apply_binop(
+        &self,
+        op: &str,
+        lhs: Value,
+        rhs: Value,
+        span: Span,
+    ) -> EvalResult {
+        match op {
+            "==" => return Ok(Value::Bool(value_eq(&lhs, &rhs))),
+            "!=" => return Ok(Value::Bool(!value_eq(&lhs, &rhs))),
+            "<" | "<=" | ">" | ">=" => {
+                let Some(ord) = value_cmp(&lhs, &rhs) else {
+                    return Err(Signal::error(
+                        format!(
+                            "cannot compare values of type `{}` and `{}` with `{}`",
+                            lhs.type_name(),
+                            rhs.type_name(),
+                            op
+                        ),
+                        Some(span),
+                    ));
+                };
+                let res = match op {
+                    "<" => ord.is_lt(),
+                    "<=" => ord.is_le(),
+                    ">" => ord.is_gt(),
+                    _ => ord.is_ge(),
+                };
+                return Ok(Value::Bool(res));
+            }
+            _ => {}
+        }
+        match (lhs, rhs) {
+            (Value::Int(a), Value::Int(b)) => self.int_binop(op, a, b, span),
+            (Value::Float(a), Value::Float(b)) => self.float_binop(op, a, b, span),
+            (Value::Int(a), Value::Float(b)) => self.float_binop(op, a as f64, b, span),
+            (Value::Float(a), Value::Int(b)) => self.float_binop(op, a, b as f64, span),
+            (Value::Bool(a), Value::Bool(b)) => match op {
+                "&" => Ok(Value::Bool(a & b)),
+                "|" => Ok(Value::Bool(a | b)),
+                "^" => Ok(Value::Bool(a ^ b)),
+                _ => Err(Signal::error(
+                    format!("operator `{}` is not defined for `Bool`", op),
+                    Some(span),
+                )),
+            },
+            (Value::Str(a), Value::Str(b)) => {
+                if op == "+" {
+                    Err(Signal::error(
+                        "operator `+` is not defined for `String`; use string interpolation or a `StringBuilder`",
+                        Some(span),
+                    ))
+                } else {
+                    let _ = (a, b);
+                    Err(Signal::error(
+                        format!("operator `{}` is not defined for `String`", op),
+                        Some(span),
+                    ))
+                }
+            }
+            (Value::Char(a), Value::Char(b)) => match op {
+                "==" => Ok(Value::Bool(a == b)),
+                "<" => Ok(Value::Bool(a < b)),
+                "<=" => Ok(Value::Bool(a <= b)),
+                ">" => Ok(Value::Bool(a > b)),
+                ">=" => Ok(Value::Bool(a >= b)),
+                _ => Err(Signal::error(
+                    format!("operator `{}` is not defined for `Char`", op),
+                    Some(span),
+                )),
+            },
+            (Value::List(a), Value::List(b)) if op == "==" || op == "!=" => {
+                let eq = value_eq(&Value::List(a), &Value::List(b));
+                Ok(Value::Bool(if op == "==" { eq } else { !eq }))
+            }
+            (a, b) => Err(Signal::error(
+                format!(
+                    "operator `{}` cannot be applied to `{}` and `{}`",
+                    op,
+                    a.type_name(),
+                    b.type_name()
+                ),
+                Some(span),
+            )),
+        }
+    }
+
+    fn int_binop(&self, op: &str, a: i64, b: i64, span: Span) -> EvalResult {
+        let overflow = |what: &str| {
+            Signal::panic(
+                format!("attempt to {} with overflow", what),
+                Some(span),
+            )
+        };
+        match op {
+            "+" => a.checked_add(b).map(Value::Int).ok_or_else(|| overflow("add")),
+            "-" => a.checked_sub(b).map(Value::Int).ok_or_else(|| overflow("subtract")),
+            "*" => a.checked_mul(b).map(Value::Int).ok_or_else(|| overflow("multiply")),
+            "/" => {
+                if b == 0 {
+                    Err(Signal::panic("attempt to divide by zero", Some(span)))
+                } else {
+                    a.checked_div(b)
+                        .map(Value::Int)
+                        .ok_or_else(|| overflow("divide"))
+                }
+            }
+            "%" => {
+                if b == 0 {
+                    Err(Signal::panic(
+                        "attempt to calculate the remainder with a divisor of zero",
+                        Some(span),
+                    ))
+                } else {
+                    a.checked_rem(b)
+                        .map(Value::Int)
+                        .ok_or_else(|| overflow("calculate the remainder"))
+                }
+            }
+            "&" => Ok(Value::Int(a & b)),
+            "|" => Ok(Value::Int(a | b)),
+            "^" => Ok(Value::Int(a ^ b)),
+            "<<" => {
+                if !(0..64).contains(&b) {
+                    return Err(Signal::panic(
+                        format!("attempt to shift left with overflow (shift amount {})", b),
+                        Some(span),
+                    ));
+                }
+                Ok(Value::Int(a.wrapping_shl(b as u32)))
+            }
+            ">>" => {
+                if !(0..64).contains(&b) {
+                    return Err(Signal::panic(
+                        format!("attempt to shift right with overflow (shift amount {})", b),
+                        Some(span),
+                    ));
+                }
+                Ok(Value::Int(a.wrapping_shr(b as u32)))
+            }
+            _ => Err(Signal::error(
+                format!("operator `{}` is not defined for `Int`", op),
+                Some(span),
+            )),
+        }
+    }
+
+    fn float_binop(&self, op: &str, a: f64, b: f64, span: Span) -> EvalResult {
+        match op {
+            "+" => Ok(Value::Float(a + b)),
+            "-" => Ok(Value::Float(a - b)),
+            "*" => Ok(Value::Float(a * b)),
+            "/" => Ok(Value::Float(a / b)),
+            "%" => Ok(Value::Float(a % b)),
+            _ => Err(Signal::error(
+                format!("operator `{}` is not defined for `Float`", op),
+                Some(span),
+            )),
+        }
+    }
+}
+
+fn loop_label_matches(signal_label: &Option<String>, loop_label: Option<&str>) -> bool {
+    match signal_label {
+        None => true,
+        Some(l) => loop_label.map(|x| x == l).unwrap_or(false),
+    }
+}
+
+fn unwrap_borrow(node: &Node) -> &Node {
+    if node.kind == NodeKind::ExprUnary {
+        if let Some(t) = first_token(node) {
+            if t.kind == TokenKind::Amp {
+                if let Some(inner) = first_node(node) {
+                    return unwrap_borrow(inner);
+                }
+            }
+        }
+    }
+    node
+}
+
+fn is_rest_field(f: &Node, src: &str) -> bool {
+    f.children
+        .iter()
+        .filter_map(|e| e.as_token())
+        .next()
+        .map(|t| t.text(src) == "..")
+        .unwrap_or(false)
+}
+
+pub(crate) fn is_pattern_node(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::PatWildcard
+            | NodeKind::PatLiteral
+            | NodeKind::PatNegInt
+            | NodeKind::PatTuple
+            | NodeKind::PatSlice
+            | NodeKind::PatPath
+            | NodeKind::PatStruct
+            | NodeKind::PatBinding
+            | NodeKind::PatRange
+            | NodeKind::PatOr
+            | NodeKind::PatRest
+    )
+}
+
+pub(crate) fn parse_int_token(text: &str, span: Span) -> Result<i64, Signal> {
+    let clean: String = text.chars().filter(|c| *c != '_').collect();
+    let (radix, digits): (u32, &str) = if let Some(r) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+        (16, r)
+    } else if let Some(r) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+        (2, r)
+    } else if let Some(r) = clean.strip_prefix("0o").or_else(|| clean.strip_prefix("0O")) {
+        (8, r)
+    } else {
+        (10, clean.as_str())
+    };
+    let end = digits
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(digits.len());
+    let body = &digits[..end];
+    if body.is_empty() {
+        return Err(Signal::error(
+            format!("invalid integer literal `{}`", text),
+            Some(span),
+        ));
+    }
+    i64::from_str_radix(body, radix).map_err(|_| {
+        Signal::error(
+            format!("integer literal `{}` does not fit in a 64-bit signed integer", text),
+            Some(span),
+        )
+    })
+}
+
+// Keep unused-import warnings away for helpers used only in some cfgs.
+#[allow(dead_code)]
+fn _keep_helpers_used(src: &str, node: &Node) -> Option<String> {
+    let _ = (src, node);
+    let _ = parse_fn_def;
+    let _ = pattern_simple_name;
+    let _ = pat_path_segs;
+    let _ = type_node_name;
+    let _ = string_token_value;
+    let _ = is_type_node;
+    let _ = first_ident_token;
+    let _: Option<&EnumDef> = None;
+    None
+}

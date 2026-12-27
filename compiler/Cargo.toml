@@ -4,6 +4,7 @@ members = [
     "crates/cantle-diag",
     "crates/cantle-lexer",
     "crates/cantle-parser",
+    "crates/cantle-interp",
     "crates/cantle-cli",
 ]
 
@@ -16,6 +17,7 @@ rust-version = "1.75"
 cantle-diag = { path = "crates/cantle-diag" }
 cantle-lexer = { path = "crates/cantle-lexer" }
 cantle-parser = { path = "crates/cantle-parser" }
+cantle-interp = { path = "crates/cantle-interp" }
 unicode-ident = "1"
 
 [profile.release]

@@ -237,6 +237,48 @@ impl TokenKind {
             KwAny | KwRegion | KwActor | KwAsync | KwAwait | KwWith | KwPar | KwReduce
         )
     }
+    /// Is this token a keyword token (`fn`, `any`, `reduce`, ...)? Member names
+    /// after `.` may reuse keywords (`xs.iter().any(...)`, `.reduce(...)`).
+    pub fn is_keyword(self) -> bool {
+        use TokenKind::*;
+        matches!(
+            self,
+            KwFn | KwLet
+                | KwVar
+                | KwStruct
+                | KwEnum
+                | KwInterface
+                | KwImpl
+                | KwConst
+                | KwType
+                | KwUse
+                | KwMod
+                | KwPub
+                | KwIf
+                | KwElse
+                | KwMatch
+                | KwWhile
+                | KwFor
+                | KwIn
+                | KwLoop
+                | KwReturn
+                | KwBreak
+                | KwContinue
+                | KwTrue
+                | KwFalse
+                | KwSelf
+                | KwUnsafe
+                | KwExtern
+                | KwAny
+                | KwRegion
+                | KwActor
+                | KwAsync
+                | KwAwait
+                | KwWith
+                | KwPar
+                | KwReduce
+        )
+    }
 
     /// Belirteçten sonra gelen satır sonunu bastıran süreklilik belirteci mi (§2.7)?
     pub fn continues_line(self) -> bool {
@@ -1066,6 +1108,12 @@ impl<'a> Lexer<'a> {
                     j += 1;
                 }
                 ':' if brace == 0 && paren == 0 && bracket == 0 => {
+                    // `::` is a path separator inside the expression, not the
+                    // start of a format specifier (`{Enum::Variant(x):>8}`).
+                    if self.src[j + 1..].starts_with(':') {
+                        j += 2;
+                        continue;
+                    }
                     let raw = &self.src[expr_start..j];
                     let trimmed = raw.trim();
                     let spec_start = j + 1;

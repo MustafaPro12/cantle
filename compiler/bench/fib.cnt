@@ -1,0 +1,20 @@
+// Benchmark: naive recursive Fibonacci, the classic call-heavy workload.
+//
+// Build the optimized CLI and time it:
+//   cargo build --release
+//   time ./target/release/cantle run bench/fib.cnt
+//
+// Expected output: fib(30) = 832040
+use std.io.println
+
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+fn main() {
+    println("fib(30) = {fib(30)}")
+}
