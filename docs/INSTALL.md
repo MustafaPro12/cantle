@@ -34,7 +34,7 @@ atomically.
 Pass options through `sh`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --version 0.2.0
 curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --no-modify-path
 ```
 
@@ -58,7 +58,7 @@ Fetching the source from https://github.com/MustafaPro12/cantle (main)...
 Building the compiler in release mode (this takes a minute)...
 Installed /home/ada/.cantle/bin/cantle
 Added /home/ada/.cantle/bin to PATH in /home/ada/.bashrc
-cantle 0.1.0
+cantle 0.2.0
 
 Cantle is installed. Open a new terminal, or run:
     export PATH="/home/ada/.cantle/bin:$PATH"

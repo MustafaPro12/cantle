@@ -4,7 +4,7 @@
 
 **The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · 0.1.0 released — toolchain, server stack, CantleOS and Cantle UI
+Cantle Programming Language · 0.2.0 released — type checker, AI stack, web target, 2D games, Cantle UI from Cantle, CantleOS 0.2
 
 </div>
 
