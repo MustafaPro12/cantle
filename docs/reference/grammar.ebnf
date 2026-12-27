@@ -1,0 +1,318 @@
+(* ============================================================================
+   Cantle — Dilbilgisi (EBNF)
+   Sürüm: taslak 0.1 (Cantle 0.1 "Kıvılcım" hedefi)
+   Belge:  Cantle Dil Referansı Taslağı, Bölüm 3
+   ----------------------------------------------------------------------------
+   NOTASYON
+     =        tanımlama
+     ;        kural sonu
+     |        seçenek
+     { x }    sıfır veya daha çok x
+     [ x ]    sıfır veya bir x
+     ( x )    gruplama
+     "x"      sözcüksel belirteç (terminal)
+     BÜYÜK    sözlüksel belirteç sınıfı (aşağıdaki terminal tablosuna bakın)
+
+   SÖZLÜKSEL BELİRTEÇ SINIFLARI (düzenli ifadeyle)
+     IDENT            Unicode XID_Start (veya "_") ile başlayan, XID_Continue
+                      karakterleriyle süren tanımlayıcı. Kaynak NFC biçiminde
+                      olmalıdır. Örnek: deger, ışık, Dikdörtgen, Çıkış.
+     INT_LIT          [0-9] ( [0-9_]* [0-9] )?
+                      | "0x" [0-9a-fA-F] ( [0-9a-fA-F_]* [0-9a-fA-F] )?
+                      | "0o" [0-7] ( [0-7_]* [0-7] )?
+                      | "0b" [01] ( [01_]* [01] )?
+                      ardından isteğe bağlı tür son eki:
+                      ("i8"|"i16"|"i32"|"i64"|"u8"|"u16"|"u32"|"u64")
+     FLOAT_LIT        [0-9] [0-9_]* "." [0-9] ( [0-9_]* [0-9] )?
+                      [ ("e"|"E") ["+"|"-"] [0-9] ( [0-9_]* [0-9] )? ]
+                      | [0-9] [0-9_]* ("e"|"E") ["+"|"-"] [0-9] ( [0-9_]* [0-9] )?
+                      ardından isteğe bağlı tür son eki: ("f32"|"f64")
+     STRING_LIT       "..." — kaçış dizileri ve {ifade} enterpolasyonu içerir
+     RAW_STRING_LIT   r"..." veya r###"..."### (0-255 adet "#"; enterpolasyon yok)
+     CHAR_LIT         'c' veya kaçış dizisi; tek Unicode skaler değeri
+     LABEL            "'" IDENT — yalnızca 'etiket: ve break/continue bağlamında
+     NL               bir veya daha çok satır sonu (yalnızca 2.7'deki bastırma
+                      kurallarından sonra üretilir; ardışık satır sonları ve
+                      yalnızca yorum içeren satırlar tek NL olur)
+     EOF              dosya sonu
+
+   ANAHTAR SÖZCÜKLER (terminal olarak yazılmıştır)
+     fn let var struct enum interface impl const type use mod pub
+     if else match while for in loop return break continue
+     true false self unsafe extern
+     -- 0.2 ve sonrası (bu taslakta dilbilgisine dahildir, derleyici reddeder):
+     any region
+     -- 0.3 ve sonrası:
+     actor async await with par reduce
+     -- bağlamsal anahtar sözcükler: mut, null, borrow
+     -- (ABI adları "c", "system", "js" birer metin değişmezidir; efekt
+     --  adları io, grad ve öznitelik adı py sıradan tanımlayıcıdır)
+
+   YORUM
+     // ... satır sonuna kadar            (yorum)
+     /// ... doküman yorumu              (öğeye bağlanır)
+     //! ... modül doküman yorumu
+     /* ... */ iç içe blok yorum
+   ============================================================================ *)
+
+(* ---------------------------------------------------------------- Program -- *)
+
+program        = nls [ item { NL item } ] nls ;
+nls            = { NL } ;
+
+item           = { attribute nls } item_kind ;
+
+item_kind      = fn_item
+               | struct_item
+               | enum_item
+               | interface_item
+               | impl_item
+               | const_item
+               | type_item
+               | use_item
+               | mod_item
+               | extern_block
+               | test_item
+               | bench_item
+               | actor_item ;
+
+attribute      = "@" IDENT [ "(" [ attr_args ] ")" ] ;
+attr_args      = attr_arg { "," attr_arg } [ "," ] ;
+attr_arg       = [ IDENT ":" ] ( IDENT | literal | "-" INT_LIT ) ;
+
+(* -------------------------------------------------------------- Öznitelik -- *)
+
+(* ---------------------------------------------------------- Fonksiyonlar -- *)
+
+fn_item        = [ "pub" ] [ "unsafe" ] [ "async" ] [ "extern" STRING_LIT ]
+                 "fn" IDENT [ generic_params ] "(" [ params ] ")"
+                 [ "->" return_type ] [ effect_clause ] block ;
+
+params         = param { "," param } [ "," ] ;
+param          = self_param
+               | [ "let" | "inout" | "sink" ] pattern ":" param_type ;
+self_param     = [ "let" | "borrow" | "inout" | "sink" ] "self" ;
+param_type     = [ "let" | "inout" ] type ;
+return_type    = [ "let" | "inout" ] type ;
+
+generic_params = "<" generic_param { "," generic_param } [ "," ] ">" ;
+generic_param  = [ "const" ] IDENT [ ":" bounds ] ;
+bounds         = bound { "+" bound } ;
+bound          = IDENT ;
+
+effect_clause  = "with" effect_name { "+" effect_name } ;
+effect_name    = IDENT ;
+
+(* ------------------------------------------------------------- Yapılar -- *)
+
+struct_item    = [ "pub" ] "struct" IDENT [ generic_params ]
+                 "{" nls [ struct_fields ] nls "}" ;
+struct_fields  = struct_field { "," nls struct_field } [ "," ] ;
+struct_field   = { attribute nls } [ "pub" ] IDENT ":" type [ "=" expr ] ;
+
+(* --------------------------------------------------------------- Enumlar -- *)
+
+enum_item      = [ "pub" ] "enum" IDENT [ generic_params ]
+                 "{" nls [ variants ] nls "}" ;
+variants       = variant { "," nls variant } [ "," ] ;
+variant        = { attribute nls } IDENT [ variant_payload ] ;
+variant_payload= "(" [ variant_fields ] ")" | "{" [ variant_fields ] "}" ;
+variant_fields = variant_field { "," nls variant_field } [ "," ] ;
+variant_field  = { attribute nls } [ "pub" ] ( IDENT ":" type | type ) ;
+
+(* ------------------------------------------------------------ Arayüzler -- *)
+
+interface_item = [ "pub" ] "interface" IDENT [ generic_params ]
+                 [ ":" bounds ] "{" nls { interface_member nls } "}" ;
+interface_member = { attribute nls } ( interface_fn | associated_type ) ;
+interface_fn   = [ "async" ] "fn" IDENT [ generic_params ]
+                 "(" [ params ] ")" [ "->" return_type ] [ effect_clause ]
+                 [ block ] ;
+associated_type= "type" IDENT [ ":" bounds ] ;          (* 0.3 *)
+
+(* ------------------------------------------------------------ Uygulamalar -- *)
+
+impl_item      = "impl" [ generic_params ] type [ "for" type ]
+                 "{" nls { impl_member nls } "}" ;
+impl_member    = { attribute nls } fn_item ;
+
+(* ------------------------------------------------------- Sabit ve takma -- *)
+
+const_item     = [ "pub" ] "const" IDENT ":" type "=" expr ;
+type_item      = [ "pub" ] "type" IDENT [ generic_params ] "=" type ;
+
+(* ------------------------------------------------- Modüller ve importlar -- *)
+
+use_item       = [ "pub" ] "use" use_path [ "as" IDENT ] ;
+use_path       = IDENT { "." IDENT } [ "." "*" ] ;
+mod_item       = [ "pub" ] "mod" IDENT [ "{" nls { item nls } "}" ] ;
+
+(* --------------------------------------------------------- C FFI bloğu -- *)
+
+extern_block   = [ "pub" ] "extern" STRING_LIT "{" nls { extern_fn nls } "}" ;
+extern_fn      = { attribute nls } "fn" IDENT "(" [ params ] ")"
+                 [ "->" return_type ] [ effect_clause ] ;
+
+(* --------------------------------------------------------- Test ve bench -- *)
+
+test_item      = "test" STRING_LIT block ;
+bench_item     = "bench" STRING_LIT block ;
+
+(* ------------------------------------------------------- Aktör (0.3) -- *)
+
+actor_item     = "actor" IDENT "{" nls { actor_member nls } "}" ;
+actor_member   = { attribute nls } ( ( "let" | "var" ) IDENT ":" type [ "=" expr ]
+                                     | fn_item ) ;
+
+(* ------------------------------------------------------------- Deyimler -- *)
+
+block          = "{" nls [ stmt { NL stmt } ] nls "}" ;
+
+stmt           = { attribute nls } stmt_kind ;
+stmt_kind      = let_stmt
+               | expect_stmt
+               | expr [ assign_op expr ] ;
+let_stmt       = ( "let" | "var" ) pattern [ ":" type ] [ "=" expr ] ;
+expect_stmt    = "expect" expr [ "," expr ] ;
+assign_op      = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+               | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+(* ----------------------------------------------------------- İfadeler -- *)
+
+expr           = range_expr ;
+
+range_expr     = or_expr [ range_op or_expr ] ;
+range_op       = "..<" | "..=" ;
+
+or_expr        = and_expr { "||" and_expr } ;
+and_expr       = compare_expr { "&&" compare_expr } ;
+
+compare_expr   = bitor_expr [ compare_op bitor_expr ] ;
+compare_op     = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+bitor_expr     = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr    = bitand_expr { "^" bitand_expr } ;
+bitand_expr    = shift_expr { "&" shift_expr } ;
+shift_expr     = add_expr { shift_op add_expr } ;
+shift_op       = "<<" | ">>" ;
+add_expr       = mul_expr { add_op mul_expr } ;
+add_op         = "+" | "-" ;
+mul_expr       = unary_expr { mul_op unary_expr } ;
+mul_op         = "*" | "/" | "%" ;
+
+unary_expr     = unary_op unary_expr | postfix_expr ;
+unary_op       = "!" | "-" | "+" | "~" | "*" | "&" [ "mut" ] | "await" ;
+
+postfix_expr   = primary { postfix_op } ;
+postfix_op     = "." IDENT [ generic_args ]
+               | "::" IDENT [ generic_args ]
+               | "::" generic_args                  (* turbofish: collect::<List<Int>>() *)
+               | "." INT_LIT
+               | "(" [ args ] ")" [ block ]
+               | "[" [ expr_list ] "]"
+               | "?" ;
+
+primary        = literal
+               | enum_shorthand
+               | "(" [ expr { "," expr } [ "," ] ] ")"
+               | "[" [ array_items ] "]"
+               | block
+               | if_expr
+               | match_expr
+               | while_expr
+               | for_expr
+               | loop_expr
+               | labeled_expr
+               | par_for_expr
+               | closure_expr
+               | unsafe_expr
+               | region_expr
+               | struct_lit
+               | path_expr
+               | "return" [ expr ]
+               | "break" [ LABEL ] [ expr ]
+               | "continue" [ LABEL ]
+               | "self" ;
+
+path_expr      = IDENT [ generic_args ] { "::" IDENT [ generic_args ] } ;
+enum_shorthand = "." IDENT ;
+struct_lit     = path_expr "{" nls [ struct_lit_fields ] nls "}" ;
+struct_lit_fields = struct_lit_field { "," nls struct_lit_field } [ "," ] ;
+struct_lit_field  = IDENT [ ":" expr ] | ".." expr ;
+
+args           = arg { "," arg } [ "," ] ;
+arg            = [ "let" | "inout" | "sink" ] [ IDENT ":" ] expr ;   (* mod onekli argüman: ECS sorgu parametreleri (taslak) *)
+expr_list      = expr { "," expr } [ "," ] ;
+
+array_items    = expr { "," expr } [ "," ] | expr ";" expr ;
+
+(* ---------------------------------------------------- Denetim akışı -- *)
+
+if_expr        = "if" condition block [ "else" ( if_expr | block ) ] ;
+condition      = "let" pattern "=" expr | expr ;
+
+match_expr     = "match" expr "{" nls [ match_arms ] nls "}" ;
+match_arms     = match_arm { [ "," ] nls match_arm } [ "," ] ;
+match_arm      = pattern [ "if" expr ] "=>" expr ;
+
+while_expr     = "while" condition block ;
+for_expr       = "for" pattern "in" expr block ;
+loop_expr      = "loop" block ;                               (* taslak *)
+labeled_expr   = LABEL ":" ( while_expr | for_expr | loop_expr ) ;  (* taslak: 'dis: for ... *)
+par_for_expr   = "par" "for" par_bind { "," par_bind }
+                 ( block | "reduce" expr assign_op expr ) ;   (* 0.3 *)
+par_bind       = pattern "in" expr ;
+
+unsafe_expr    = "unsafe" block ;
+region_expr    = "region" IDENT block ;                       (* 0.2 *)
+
+closure_expr   = "|" [ closure_params ] "|" expr
+               | "||" expr ;
+closure_params = closure_param { "," closure_param } [ "," ] ;
+closure_param  = pattern [ ":" type ] ;
+
+(* --------------------------------------------------------------- Desenler -- *)
+
+pattern        = or_pattern ;
+or_pattern     = single_pattern { "|" single_pattern } ;      (* taslak *)
+single_pattern = "_"
+               | literal
+               | "-" INT_LIT
+               | "(" [ pattern { "," pattern } [ "," ] ] ")"
+               | "[" [ pattern_items ] "]"
+               | path_expr [ "(" [ pattern { "," pattern } [ "," ] ] ")" ]
+               | path_expr "{" nls [ field_patterns ] nls "}"
+               | IDENT "@" single_pattern                     (* taslak *)
+               | range_pattern ;                              (* taslak *)
+pattern_items  = pattern { "," pattern } [ "," ]
+               | ".." ;
+field_patterns = field_pattern { "," nls field_pattern } [ "," ] ;
+field_pattern  = IDENT [ ":" pattern ] | ".." ;
+range_pattern  = literal ( "..<" | "..=" ) literal ;
+
+(* ---------------------------------------------------------------- Türler -- *)
+
+type           = fn_type | base_type ;
+fn_type        = [ "extern" STRING_LIT ] "fn" "(" [ type { "," type } [ "," ] ] ")"
+                 [ "->" type ] [ effect_clause ] ;
+base_type      = "(" [ type { "," type } [ "," ] ] ")"
+               | pointer_type
+               | "any" bounds                                 (* 0.2 *)
+               | "impl" bounds                                (* 0.3 *)
+               | path_type ;
+pointer_type   = "*" [ "mut" ] type ;
+path_type      = IDENT [ generic_args ] { "." IDENT [ generic_args ] } ;
+
+generic_args   = "<" generic_arg { "," generic_arg } [ "," ] ">" ;
+generic_arg    = type | shape_arg | literal | "-" INT_LIT ;
+shape_arg      = "[" shape_dim { "," shape_dim } [ "," ] "]" ;
+shape_dim      = IDENT | INT_LIT | "?" ;
+
+(* ------------------------------------------------------------ Değişmezler -- *)
+
+literal        = INT_LIT | FLOAT_LIT | STRING_LIT | RAW_STRING_LIT | CHAR_LIT
+               | "true" | "false" | "null" ;
+
+(* ============================================================================
+   SON
+   ============================================================================ *)

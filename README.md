@@ -110,3 +110,13 @@ Proje tasarım aşamasında olduğu için şu an en değerli katkı fikir, eleş
 ## Lisans
 
 Kod, `MIT OR Apache-2.0` çift lisansı altındadır. Ayrıntılar için [LICENSE-MIT](LICENSE-MIT) ve [LICENSE-APACHE](LICENSE-APACHE) dosyalarına bakın. Dokümanlar `CC BY 4.0` lisanslıdır. Marka kullanımı [TRADEMARK.md](TRADEMARK.md) ile düzenlenir.
+
+## Dokümantasyon
+
+- [Cantle Proje Planı](docs/plan/Cantle-Proje-Plani.md) — vizyon, tasarım, mimari, yol haritası ve riskler
+- [Cantle Dil Referansı (taslak)](docs/reference/Cantle-Dil-Referansi.md) — sözlüksel yapı, EBNF dilbilgisi, tür sistemi, bellek modeli ve tüm dil kuralları
+- [EBNF dilbilgisi](docs/reference/grammar.ebnf) — makine okunabilir dilbilgisi
+- [RFC'ler](rfcs/) — dil değişiklik önerileri ([şablon](rfcs/0000-template.md))
+- [Mimari Karar Kayıtları](decisions/README.md) — alınan kararlar ve gerekçeleri
+
+## Katkı
