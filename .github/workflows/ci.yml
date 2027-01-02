@@ -23,13 +23,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            compiler -> compiler/target
-            ui -> ui/target
+            compiler
+            ui
       - name: Compiler tests
-        run: cargo test --workspace --offline
+        run: cargo test --workspace --locked
         working-directory: compiler
       - name: Cantle UI tests
-        run: cargo test --workspace --release --offline
+        run: cargo test --workspace --release --locked
         working-directory: ui
 
   build:
@@ -53,9 +53,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: compiler -> compiler/target
+          workspaces: compiler
       - name: Build
-        run: cargo build --release --offline --locked -p cantle-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p cantle-cli --target ${{ matrix.target }}
         working-directory: compiler
       - name: Package
         run: |
@@ -80,13 +80,13 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: compiler -> compiler/target
+          workspaces: compiler
       - name: Install MinGW-w64
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - name: Build
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
-        run: cargo build --release --offline --locked -p cantle-cli --target x86_64-pc-windows-gnu
+        run: cargo build --release --locked -p cantle-cli --target x86_64-pc-windows-gnu
         working-directory: compiler
       - name: Package
         run: |
