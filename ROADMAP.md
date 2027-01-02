@@ -12,6 +12,6 @@ For the detailed plan, effort estimates and exit criteria, see the [Cantle Proje
 | 5. Games | 0.6 | ECS, 2D rendering, audio, asset pipeline, sample game; Cantle UI for web |
 | 6. Maturity | 0.7–1.0 | Mobile, JVM/.NET bridges, 1.0 language reference, stability, security audit |
 
-## Status (0.4.0, January 2027)
-- Delivered: `cantle` CLI (`run`, `eval`, `test`, `repl`, `fmt`, `lsp`, `check`, `build`), gradual type checker with compiler-checked `@noalloc` (`E0421`) and `with grad` (`E0503`), interpreter 2.4x–2.9x faster than 0.3.0 on call and loop benchmarks, package manager and registry, single-file web target, Cantle UI (47 widgets, native window, web runtime) driven from Cantle, Windows and Termux builds.
-- Next: compile-time tensor shapes (`E0501`), GPU kernels, Python bridge, borrow checker, optimizing native backend for the whole language.
+## Status (0.4.1, January 2027)
+- Delivered: `cantle` CLI (`run`, `eval`, `test`, `repl`, `fmt`, `lsp`, `check`, `build`), gradual type checker with compiler-checked `@noalloc` (`E0421`), `with grad` (`E0503`) and compile-time tensor shapes (`E0501`), interpreter 2.4x–2.9x faster than 0.3.0 on call and loop benchmarks, package manager and registry, single-file web target, Cantle UI (47 widgets, native window, web runtime) driven from Cantle, Windows and Termux builds.
+- Next: GPU kernels, Python bridge, borrow checker, optimizing native backend for the whole language. (`E0502` device mismatch and `E0504` dynamic-shape check are reserved codes for the GPU and symbolic-shape work.)

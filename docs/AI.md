@@ -2,11 +2,11 @@
 
 Cantle ships its AI building blocks in three layers:
 
-1. **`std.tensor` and `std.grad`** — native builtins of the interpreter. `std.tensor` provides dense `f64` tensors with broadcasting, matrix multiplication, reductions, softmax, losses and indexing. `std.grad` records every operation on tensors that require a gradient and computes reverse-mode derivatives of any expression.
+1. **`std.tensor` and `std.grad`** — native builtins of the interpreter. `std.tensor` provides dense `f64` tensors with broadcasting, matrix multiplication, reductions, softmax, losses and indexing. `std.grad` records every operation on tensors that require a gradient and computes reverse-mode derivatives of any expression. The type checker follows the shapes of `std.tensor` values at compile time and reports a mismatch as `E0501` (see [Compile-time shape checking](#compile-time-shape-checking-e0501)).
 2. **Packages `tensor` and `ml`** — written in Cantle on top of those builtins: layers (`Linear`, `ReLU`, `Tanh`, `GELU`, `Flatten`, `Sequential`), optimizers (`SGD`, `Adam`), a `Dataset` / `fit_classifier` training loop, and character-level language models. See [packages/tensor/README.md](../packages/tensor/README.md) and [packages/ml/README.md](../packages/ml/README.md).
 3. **Examples in `examples/ai/`** — a dependency-free linear regression, XOR, an MLP classifier on a three-class spiral, a character language model and a benchmark.
 
-Everything is single-threaded, CPU-only, `f64` and written in plain Rust (no external crates, no `unsafe`). GPU kernels and a static `grad` effect in the type checker are **not** implemented yet; see [Limits and future work](#limits-and-future-work).
+Everything is single-threaded, CPU-only, `f64` and written in plain Rust (no external crates, no `unsafe`). GPU kernels are **not** implemented yet; the type checker already enforces `with grad` (`E0503`) and checks tensor shapes at compile time (`E0501`), while `grad` itself is still a run-time graph. See [Limits and future work](#limits-and-future-work).
 
 ## Quick start
 
@@ -273,11 +273,33 @@ The matrix product is the `i-k-j` loop over row-major slices, which keeps the in
 - `compiler/crates/cantle-interp/tests/tensor.rs`: 23 Rust integration tests covering construction, broadcasting, every math function and its gradient (checked against finite differences), matmul shapes, reductions, softmax, losses, indexing, in-place rules and error messages. Run with `cargo test -p cantle-interp --test tensor` in `compiler/`.
 - `packages/tensor/tests/tensor_test.cnt`: 19 Cantle tests (layers, optimizers, dataset helpers, and a full training run that must reach a low loss). Run with `cantle test packages/tensor`.
 - `packages/ml/tests/ml_test.cnt`: 9 Cantle tests (tokenizer, bigram model, `MlpLM` dataset/training/generation, reproducibility). Run with `cantle test packages/ml`.
+- `compiler/crates/cantle-typeck/tests/shapes.rs`: 88 Rust tests for compile-time shape checking (`E0501`): every operation family, broadcasting, `reshape` with `-1`, branch and `match` joins, loops, `const` folding, import forms and shadowing, and programs that must stay silent. Run with `cargo test -p cantle-typeck --test shapes` in `compiler/`.
+
+## Compile-time shape checking (`E0501`)
+
+`cantle check` follows the shape of every `std.tensor` value it can see and reports a mismatch where it happens, before the program runs:
+
+```text
+error[E0501]: `matmul`: inner dimensions do not match: 3 and 4 (shapes [2, 3] and [4, 5])
+  --> model.cnt:6:13
+   |
+ 6 |     let c = a.matmul(b)
+   |             ^^^^^^^^^^^ the operands cannot be multiplied
+   |
+help: the inner dimensions must agree: a [m, k] tensor multiplies a [k, n] tensor; 1-D operands are treated as a row on the left and a column on the right
+```
+
+The checker covers the `std.tensor` surface in function and method form: constructors (`zeros`, `ones`, `full`, `rand`, `randn`, `randint`, `arange`, `from_list`, `one_hot`, `zeros_like`, `ones_like`), elementwise and comparison operations with NumPy broadcasting, `matmul` with batched operands, `transpose`, `swap_axes`, `reshape` (including a single `-1` that is inferred), `ravel`, `slice`, `get`, `index_select`, `cat`, `stack`, reductions (`sum`, `mean`, `max`, `min` with an optional axis and `keepdim`), `cross_entropy` and `mse_loss`. Non-tensor results (`shape`, `ndim`, `numel`, `item`, `argmax`, `to_list`) are tracked as such, so using one where a tensor is expected is reported too.
+
+What is reported: inner dimensions that do not agree, shapes that cannot broadcast, a rank too small for a reduction or `get`, an axis that does not exist, a `reshape` whose dimensions do not multiply out, and `cat`/`stack` inputs whose other dimensions differ. Each message names the operation, shows both shapes and ends with the rule that fixes it.
+
+The analysis is gradual. A shape that is unknown — a function result or parameter, the result of `to_list`, or a dimension computed at run time — stays unknown and silent; only a definite contradiction is an error. `if`/`else` and `match` arms are joined (a result keeps a shape only when the arms agree), loops widen every tensor that is reassigned inside them, and `const` dimensions are folded, so `const B: Int = 32` makes `zeros([B, 784])` a known `[32, 784]` tensor. Shapes are tracked per binding, so `let` and `var` locals, shadowing and assignments in nested blocks follow the way the program runs.
 
 ## Limits and future work
 
 - **No GPU kernels.** All kernels are CPU loops in the interpreter crate; there is no `cantle-codegen-gpu` or CUDA/Metal backend yet.
-- **No static `grad` effect.** `grad` is a run-time graph, not part of the type system: function signatures cannot declare "differentiable", and a non-differentiable operation simply produces a tensor without a graph node. A `grad` effect in the type checker is still on the roadmap.
+- **`with grad` is checked, differentiation itself is a run-time graph.** A function marked `with grad` may contain only differentiable operations (`E0503`), but a signature cannot yet say that a function returns a differentiable tensor, and a non-differentiable operation outside such a function simply produces a tensor without a graph node.
+- **Shape checking is gradual.** Only `std.tensor` calls are checked: a tensor that comes back from a user function or a package, or whose shape is computed at run time, is unknown and passes unchecked. Dtypes and devices are not tracked yet (`E0502` device mismatch and `E0504` dynamic-shape checks are reserved codes).
 - **`f64` only, dense, row-major, single-threaded.** No `f32` / `bf16`, no sparse or strided views (`transpose` and `slice` copy), no multithreading, no SIMD intrinsics. Elementwise and matrix kernels are plain loops over contiguous slices.
 - **Interpreter overhead per operation.** Each builtin call has a fixed cost, which shows on tiny tensors (hundreds of elements); the `ml` package's one-hot inputs and per-batch loops are Cantle code.
 - **No fused operations and no convolution or attention kernels.** `Linear`, `ReLU` and friends are composed from `matmul`, broadcasting and elementwise ops; there is no `conv2d`, `layernorm`, `dropout` or `embedding` builtin yet.

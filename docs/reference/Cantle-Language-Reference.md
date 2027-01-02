@@ -4397,6 +4397,8 @@ The code format is `E0xxx`/`W0xxx`/`L0xxx`: the first two digits are the **famil
 
 The `E05xx` family is reserved for **tensor and shape** checking; it becomes active in 0.4. There are no codes in this family in 0.1; the 0.1 compiler rejects tensor constructs with `E0103` (16.5).
 
+**Status in 0.4.1.** `E0501` is active: `cantle check` runs a gradual shape analysis over `std.tensor` calls (constructors, broadcasting, `matmul`, `transpose`, `swap_axes`, `reshape`, `ravel`, `slice`, `get`, `index_select`, `cat`, `stack`, reductions, `cross_entropy`, `mse_loss`) and reports a contradiction where it occurs, naming the operation, both shapes and the rule to fix it. Shapes it cannot see (function results, parameters, run-time dimensions) stay unknown and silent, branches are joined, loop-carried tensors are widened and `const` dimensions are folded. `E0503` (`with grad`) is active too. `E0502` and `E0504` are reserved for the GPU and symbolic-shape work and are not emitted yet.
+
 ```text
 error[E0501]: tensor shapes are incompatible for `matmul`
   --> src/model.cnt:12:15

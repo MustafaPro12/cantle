@@ -13,6 +13,7 @@ pub mod check;
 pub mod codes;
 pub mod collect;
 pub mod effects;
+pub mod shapes;
 pub mod syntax;
 pub mod types;
 
@@ -71,6 +72,7 @@ pub fn check_with_report(tree: &Tree, src: &str, _file: &str) -> (Vec<Diagnostic
     let index = collect::build_index(tree, src, &mut diags);
     let (body_diags, checked_exprs) = check::check_program(tree, src, &index);
     diags.extend(body_diags);
+    diags.extend(shapes::check_shapes(tree, src, &index));
     sort_diagnostics(&mut diags);
     let errors = diags.iter().filter(|d| d.is_error()).count();
     let warnings = diags.len().saturating_sub(errors);

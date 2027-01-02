@@ -69,3 +69,6 @@ pub const BAD_ASSIGN_TARGET: &str = "T0406";
 pub const NOALLOC_ALLOC: &str = "E0421";
 /// An operation inside a `with grad` function is not differentiable.
 pub const GRAD_OP: &str = "E0503";
+
+/// Tensor operands have statically incompatible shapes.
+pub const SHAPE_MISMATCH: &str = "E0501";

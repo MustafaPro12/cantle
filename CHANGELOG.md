@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.4.1] - 2027-01-02
+### Added
+- Compile-time tensor shape checking (`E0501`): `cantle check` now follows the shapes of `std.tensor` values through constructors (`zeros`, `ones`, `full`, `rand`, `randn`, `randint`, `arange`, `from_list`, `one_hot`, `zeros_like`, `ones_like`), elementwise and comparison operations with broadcasting, `matmul` (NumPy rules, batched), `transpose`, `swap_axes`, `reshape` (including `-1` inference), `ravel`, `slice`, `get`, `index_select`, `cat`, `stack`, reductions (`sum`, `mean`, `max`, `min` with axis and keepdim), `cross_entropy` and `mse_loss`, in function and method form alike, and reports a mismatch where it happens: inner dimensions that do not agree, operands that cannot broadcast, a wrong rank for a reduction or `get`, an axis that does not exist, a `reshape` whose dimensions do not multiply out, or `cat`/`stack` inputs whose other dimensions differ. The diagnostic names the operation, shows both shapes and ends with a help line that states the rule or the fix
+- The analysis is gradual and control-flow aware: unknown shapes (function results and parameters, `shape`/`to_list` results, shapes computed at run time) stay silent, `if`/`else` and `match` arms are joined, loops widen every tensor reassigned inside them, and `const` dimensions are folded, so `zeros([BATCH, FEATURES])` is checked when both are constants
+- `compiler/crates/cantle-typeck/tests/shapes.rs`: 88 tests for the shape checker (every operation family, broadcasting, `reshape` with `-1`, branch and `match` joins, loops, `const` folding, imports and shadowing, and that programs without tensors or without the tensor import stay silent)
+### Changed
+- Version 0.4.1
 ## [0.4.0] - 2027-01-02
 ### Added
 - Compiler-enforced `@noalloc`: the type checker proves that an `@noalloc` function and every function it calls perform no heap allocation; list literals, string interpolation and concatenation, `Box::new`/`Shared::new`, growing containers, closures, `unsafe`, `print` and calls to functions that are not `@noalloc` are rejected with `E0421`, pointing at the allocating expression and suggesting a fixed `Array<T, N>` or removing the attribute
