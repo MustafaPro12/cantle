@@ -1,0 +1,7 @@
+label=step2 binary=/workspace/cantle/compiler/target/release/cantle runs=3
+bench          run1       run2       run3     median   output
+fib             157        228        206      0.206    46368
+loop           1871       1707       1788      1.788 4499998500000
+calls           790        704        614      0.704 80001000000
+methods        1246       1447       1276      1.276   300000
+lists          2470       2459       2679      2.470 399980000 40000

@@ -1,0 +1,14 @@
+// Benchmark: tight `while` loop with integer accumulation.
+// Exercises: condition evaluation, local variable reads/writes, `+=`
+// compound assignment, and integer addition.
+use std.io.println
+
+fn main() {
+    var s = 0
+    var i = 0
+    while i < 3000000 {
+        s = s + i
+        i = i + 1
+    }
+    println(s)
+}

@@ -4,7 +4,7 @@
 # One-line install (downloads a prebuilt release when one exists, otherwise
 # builds the compiler from source with Cargo):
 #
-#   curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 #
 # Works on Linux (x86_64, aarch64), macOS (builds from source) and Termux on
 # Android (aarch64; prebuilt Android binary). Windows users run install.ps1 in
@@ -25,7 +25,7 @@
 
 set -eu
 
-REPO="MustafaPro12/cantle"
+REPO="UltraStudios-Company/cantle"
 BRANCH="main"
 MARKER="# >>> cantle >>>"
 MARKER_END="# <<< cantle <<<"

@@ -2,9 +2,20 @@
 
 This project follows [Semantic Versioning](https://semver.org/). The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.4.0] - 2027-01-02
+### Added
+- Compiler-enforced `@noalloc`: the type checker proves that an `@noalloc` function and every function it calls perform no heap allocation; list literals, string interpolation and concatenation, `Box::new`/`Shared::new`, growing containers, closures, `unsafe`, `print` and calls to functions that are not `@noalloc` are rejected with `E0421`, pointing at the allocating expression and suggesting a fixed `Array<T, N>` or removing the attribute
+- Compiler-enforced `with grad`: a function marked `with grad` may contain only differentiable operations; console/IO, randomness, file, net, process and time calls, `unsafe`, `to_string` and calls to functions without `with grad` are rejected with `E0503`, and a contradictory clause such as `with io + grad` is reported on the `with` clause
+- `cantle fmt [--check] [--write] <path>...` and `cantle fmt -`: a whitespace-only formatter (4-space indent, LF endings, at most one blank line, idempotent, `@fmt(ignore)`), for files, directories or stdin
+- `cantle lsp`: a Language Server Protocol server over stdio (diagnostics from the lexer, parser and type checker, hover, completion, document symbols, go-to-definition, document formatting) for editors
+- Benchmark suite in `benchmarks/` (`fib`, `loop`, `calls`, `methods`, `lists`) with a runner and `benchmarks/RESULTS-0.4.0.md`
+### Changed
+- Interpreter speed: 2.4x faster on recursive calls (fib(24) 0.233 s -> 0.097 s), 2.9x on a 3,000,000-iteration loop (3.60 s -> 1.24 s), 2.7x on small function calls and methods, and 54x on growing lists (copy-on-write instead of cloning the whole list on every `push`); language semantics and output are unchanged
+- Repository moved to https://github.com/UltraStudios-Company/cantle; installers, package registry URL, docs and site links updated
+- Version 0.4.0
 ## [0.3.0] - 2026-12-28
 ### Added
-- Windows support (64-bit Windows 10/11): prebuilt `cantle.exe` (`cantle-x86_64-pc-windows-gnu.zip`), a PowerShell installer `install.ps1` (`irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex`) and a CMD wrapper `install.cmd`; the installer adds `%CANTLE_HOME%\bin` (default `%USERPROFILE%\.cantle\bin`) to the user PATH and falls back to building with Cargo
+- Windows support (64-bit Windows 10/11): prebuilt `cantle.exe` (`cantle-x86_64-pc-windows-gnu.zip`), a PowerShell installer `install.ps1` (`irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1 | iex`) and a CMD wrapper `install.cmd`; the installer adds `%CANTLE_HOME%\bin` (default `%USERPROFILE%\.cantle\bin`) to the user PATH and falls back to building with Cargo
 - Windows runtime layer: `std.crypto.random_*` uses `BCryptGenRandom`, `std.sys.mmap`/`munmap`/`mprotect` are emulated with `VirtualAlloc`/`VirtualFree`/`VirtualProtect`, the Cantle home directory honours `USERPROFILE` (`HOMEDRIVE`+`HOMEPATH`), the native toolchain lookup understands `.exe`/`.bat`/`.cmd`/`.com`, and process functions that POSIX provides but Windows does not (`std.sys.fork`, `exec`, `waitpid`, `kill`, `getuid`, `geteuid`) return a clear error pointing at `std.process.run`
 - Termux (Android) support: prebuilt `cantle-aarch64-linux-android.tar.gz` (Android API 24+, arm64), Termux detection in `install.sh` (via `TERMUX_VERSION`, `PREFIX` or the Termux prefix directory), and PATH setup in `~/.bashrc` (plus `~/.profile` or the fish config)
 - Cantle UI on Android/Termux: the native window backend (`winit`/`softbuffer`) is not linked on Android; `cantle ui run` reports that a desktop window is unavailable and points at the headless renderers (`cantle ui render <file> --screenshot out.png`, `--svg`, `--html`), which work on Termux

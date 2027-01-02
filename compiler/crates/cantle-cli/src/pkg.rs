@@ -36,7 +36,7 @@ use crate::project::{
 
 /// Registry used when nothing else is configured.
 pub const DEFAULT_REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages";
+    "https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/packages";
 
 /// Where packages and the index are read from.
 #[derive(Clone, Debug)]

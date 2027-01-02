@@ -3,7 +3,7 @@
 # One-line install (downloads the prebuilt cantle.exe for this machine and adds
 # it to your user PATH; no administrator rights are needed):
 #
-#   irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1 | iex
 #
 # Options:
 #   -Version <v>        Install release v<v> (default: the latest release)
@@ -25,7 +25,7 @@ param(
     [switch]$Help
 )
 $ErrorActionPreference = "Stop"
-$Repo = "MustafaPro12/cantle"
+$Repo = "UltraStudios-Company/cantle"
 $Branch = "main"
 if ($Help) {
     Write-Host @"

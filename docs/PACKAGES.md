@@ -230,7 +230,7 @@ and [`scripts/build-index.py`](../scripts/build-index.py).
    the binary built from this repository therefore uses the repository's
    packages without any configuration.
 4. The public registry URL:
-   `https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages`.
+   `https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/packages`.
 
 Remote registries are read with `curl`: `cantle` fetches
 `<url>/index.json` and then each file as `<url>/<path>/<file>`. There is no
@@ -239,7 +239,7 @@ serves at that URL. When the index cannot be fetched the command stops with a
 clear message:
 
 ```
-error: cannot fetch `https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages/index.json`: curl: (22) The requested URL returned error: 404
+error: cannot fetch `https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/packages/index.json`: curl: (22) The requested URL returned error: 404
 ```
 
 To try the toolchain completely offline, point `--registry` or `CANTLE_REGISTRY`

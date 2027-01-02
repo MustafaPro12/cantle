@@ -1,0 +1,31 @@
+// Benchmark: struct/field/method-heavy loop.
+// Exercises: struct construction, field access, method dispatch with `self`,
+// and `inout self` mutation.
+use std.io.println
+
+struct Counter {
+    value: Int,
+    step: Int,
+}
+
+impl Counter {
+    fn new(step: Int) -> Counter {
+        Counter { value: 0, step: step }
+    }
+    fn bump(inout self) {
+        self.value = self.value + self.step
+    }
+    fn get(self) -> Int {
+        self.value
+    }
+}
+
+fn main() {
+    var c = Counter.new(1)
+    var i = 0
+    while i < 300000 {
+        c.bump()
+        i = i + 1
+    }
+    println(c.get())
+}

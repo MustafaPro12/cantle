@@ -1,0 +1,48 @@
+== fibonacci
+fib(0..=12) iterative: 0 1 1 2 3 5 8 13 21 34 55 89 144
+fib(20) recursive = 6765
+fib(20) iterative = 6765
+fib(50) iterative = 12586269025
+fib(90) iterative = 2880067194370816120
+== matrix
+A:
+  [1, 2, 3]
+  [4, 5, 6]
+B:
+  [ 7,  8]
+  [ 9, 10]
+  [11, 12]
+A * B:
+  [ 58,  64]
+  [139, 154]
+transpose(A * B):
+  [ 58, 139]
+  [ 64, 154]
+(A * B) * transpose(A * B):
+  [ 7460, 17918]
+  [17918, 43037]
+A * A failed as expected: dimension mismatch: 2x3 cannot multiply 2x3
+identity(3):
+  [1, 0, 0]
+  [0, 1, 0]
+  [0, 0, 1]
+value semantics: a[0][1] = 2, copy[0][1] = 99
+== shapes
+circle(r=1.0): area = 3.142, perimeter = 6.283
+rect(3.0 x 4.0): area = 12.000, perimeter = 14.000
+triangle(3.0, 4.0, 5.0): area = 6.000, perimeter = 12.000
+rect(0.0 x 2.0): invalid shape: width must be positive, got 0.0
+triangle(1.0, 1.0, 10.0): invalid shape: sides 1.0, 1.0, 10.0 do not form a triangle
+valid shapes: 3 of 5
+total area: 21.142
+== word_count
+words: 11, distinct: 9
+brown |   1
+dog   |   1
+end   |   1
+fox   |   1
+jumps |   1
+lazy  |   1
+over  |   1
+quick |   1
+the   |   3

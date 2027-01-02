@@ -42,7 +42,7 @@ dependency is `unicode-ident` (Unicode identifier rules); there are no others.
 
 ```sh
 # install the `cantle` command (Linux/macOS); see ../docs/INSTALL.md
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 
 # or build it yourself
 cd compiler
@@ -348,7 +348,7 @@ The project and package commands (`new`, `init`, `add`, `remove`, `install`, `li
 The registry is chosen in this order: `--registry`, the `CANTLE_REGISTRY` environment variable, a
 local checkout found by walking up from the current directory or the binary's directory (looking for
 `packages/index.json`), and finally the public registry URL
-`https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages`, which is read with `curl`.
+`https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/packages`, which is read with `curl`.
 Remote fetches that fail produce a single ``error: cannot fetch `<url>`: ...`` line.
 
 ### `cantle check` and the type checker

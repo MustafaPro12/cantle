@@ -10,17 +10,17 @@ Cargo.
 
 Linux, macOS and Termux (POSIX `sh`):
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 ```
 
 Windows 10/11, 64-bit, PowerShell 5.1 or newer:
 ```powershell
-irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1 | iex
 ```
 
 Windows 10/11, 64-bit, Command Prompt (CMD):
 ```bat
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
 ```
 
 The script is plain POSIX `sh` and does this:
@@ -47,8 +47,8 @@ atomically.
 Pass options through `sh`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --version 0.3.0
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh -s -- --no-modify-path
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh -s -- --version 0.3.0
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh -s -- --no-modify-path
 ```
 
 | Option | Meaning |
@@ -63,11 +63,11 @@ curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh
 | `CANTLE_HOME` | Install root, default `$HOME/.cantle`. The binary goes to `$CANTLE_HOME/bin/cantle` and installed packages are cached in `$CANTLE_HOME/packages/`. |
 
 ```console
-$ curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+$ curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 Cantle installer: Linux x86_64 -> x86_64-unknown-linux-gnu
-Looking for a prebuilt binary: https://github.com/MustafaPro12/cantle/releases/latest/download/cantle-x86_64-unknown-linux-gnu.tar.gz
+Looking for a prebuilt binary: https://github.com/UltraStudios-Company/cantle/releases/latest/download/cantle-x86_64-unknown-linux-gnu.tar.gz
 No prebuilt binary is available for x86_64-unknown-linux-gnu; building from source instead.
-Fetching the source from https://github.com/MustafaPro12/cantle (main)...
+Fetching the source from https://github.com/UltraStudios-Company/cantle (main)...
 Building the compiler in release mode (this takes a minute)...
 Installed /home/ada/.cantle/bin/cantle
 Added /home/ada/.cantle/bin to PATH in /home/ada/.bashrc
@@ -104,7 +104,7 @@ cantle repl
 ```
 
 The binary installed this way looks for packages in the public registry
-(`https://raw.githubusercontent.com/MustafaPro12/cantle/main/packages`) unless
+(`https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/packages`) unless
 `--registry` or `CANTLE_REGISTRY` says otherwise. To use the packages that ship
 with the repository, point it at a checkout:
 
@@ -129,9 +129,9 @@ PowerShell that ships with Windows and runs it with the same arguments.
 
 ```powershell
 # PowerShell: latest release
-irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1 | iex
 # a specific release
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1))) -Version 0.3.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1))) -Version 0.3.0
 # from a local checkout (run inside the checkout)
 .\install.ps1 -From C:\src\cantle
 .\install.ps1 -Help
@@ -139,7 +139,7 @@ irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
 
 ```bat
 :: CMD
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
 ```
 
 Open a new terminal afterwards so `PATH` is reloaded, then run `cantle --version`,
@@ -162,7 +162,7 @@ Windows notes:
 In Termux on an arm64 Android device (Android 7.0 / API 24 or newer):
 ```sh
 pkg install curl
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 ```
 `install.sh` recognises Termux (`TERMUX_VERSION`, `PREFIX`, or the Termux
 prefix directory), downloads `cantle-aarch64-linux-android.tar.gz`, installs

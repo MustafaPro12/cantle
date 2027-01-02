@@ -1,0 +1,16 @@
+// Benchmark: recursive Fibonacci (exponential call tree).
+// Exercises: function calls, parameter binding, `if` expressions, integer
+// arithmetic, and returning values from recursive calls.
+use std.io.println
+
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+fn main() {
+    println(fib(24))
+}

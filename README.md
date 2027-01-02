@@ -4,7 +4,7 @@
 
 **The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · 0.3.0 released — runs on Linux, macOS, Windows (CMD and PowerShell) and Termux
+Cantle Programming Language · 0.4.0 released — runs on Linux, macOS, Windows (CMD and PowerShell) and Termux · [ultrastudios-company.github.io/cantle](https://ultrastudios-company.github.io/cantle/)
 
 </div>
 
@@ -12,7 +12,7 @@ Cantle Programming Language · 0.3.0 released — runs on Linux, macOS, Windows 
 
 Cantle is a new programming language that aims to combine Rust's GC-free memory safety and raw speed, C++'s closeness to the hardware, Python's readability and JavaScript's ease on the web in a single language. It comes with **Cantle UI**, a user-interface toolkit written from scratch, with embedded tensors and automatic differentiation for AI, and with **Cantle Bridge**, which lets you use other languages' libraries through one package experience.
 
-> **Status:** Cantle programs run today. The `cantle` tool installs with one `curl` line and provides `run`, `eval`, `test`, `repl`, a gradual static type checker in `check` (`T0xxx` diagnostics), multi-file modules, a project and package manager with a registry of fifteen packages written in Cantle (AI: `tensor`, `ml`; server: `http`, `auth`, `db`; games: `game`; plus `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`), a server-side standard library, a native x86 backend (`cantle build`) with the CantleOS kernel, a single-file web target (`cantle build --target web`), and **Cantle UI** in `ui/` — a Rust toolkit with 47 widgets, paint effects, animation, damage-tracked rendering, a native window backend and a WebAssembly runtime, which Cantle programs drive through `use std.ui` and `cantle ui run`. The borrow checker, the full effect system and an optimizing native backend for the whole language are still ahead; the first target is **0.1 "Spark"** in the roadmap below.
+> **Status:** Cantle programs run today. The `cantle` tool installs with one `curl` line (or `irm`/CMD on Windows) and provides `run`, `eval`, `test`, `repl`, `fmt`, `lsp`, a gradual static type checker in `check` that also proves `@noalloc` (`E0421`) and `with grad` (`E0503`) contracts, multi-file modules, a project and package manager with a registry of fifteen packages written in Cantle (AI: `tensor`, `ml`; server: `http`, `auth`, `db`; games: `game`; plus `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`), a server-side standard library, a native x86 backend (`cantle build`) with the CantleOS kernel, a single-file web target (`cantle build --target web`), and **Cantle UI** in `ui/` — a Rust toolkit with 47 widgets, paint effects, animation, damage-tracked rendering, a native window backend and a WebAssembly runtime, which Cantle programs drive through `use std.ui` and `cantle ui run`. Version 0.4.0 sped up the interpreter 2.4x–2.9x on call and loop benchmarks (54x on growing lists). The borrow checker, compile-time tensor shapes (`E0501`) and an optimizing native backend for the whole language are still ahead; see the roadmap below for what each release delivers.
 
 ## Why Cantle?
 
@@ -96,13 +96,12 @@ fn main() {
 
 | Version | Target | Status |
 |---|---|---|
-| 0.1 "Spark" | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP | In progress — lexer, parser, a gradual static type checker (`cantle check`) and a tree-walking interpreter (`cantle run`) are ready |
-| 0.2–0.3 | `region`, dynamic interfaces, wasm, full package manager and hosted registry, full LSP, debugger, JIT REPL, C++ bridge, async/actors | Planned — a first package manager, registry index and interpreter REPL already exist |
-| 0.4 | Tensors, `grad`, `cantle-ml`, GPU, Python bridge, WASM Component | Partly done — `std.tensor`, `std.grad`, the `tensor` and `ml` packages and CPU examples exist; GPU kernels and a static `grad` effect are still planned |
-| 0.5 | **Cantle UI** desktop release | Prototype in `ui/` — headless Rust toolkit with renderer and demos |
+| 0.1 "Spark" | Language core, GC-free memory model, `cantle` CLI, narrow standard library, first LSP | Delivered — lexer, parser, gradual type checker (`cantle check`), interpreter (`cantle run`), `cantle lsp` and `cantle fmt` |
+| 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry, REPL, web target, Windows, Termux | Delivered — package manager and registry, interpreter REPL, single-file web target, Cantle UI from Cantle, Windows and Termux builds; a full debugger, C++ bridge and async/actors are still planned |
+| 0.4 | Tensors, `grad`, static effects, interpreter speed | Delivered in 0.4.0 — `std.tensor`, `std.grad`, `tensor`/`ml` packages, compiler-checked `@noalloc` (`E0421`) and `with grad` (`E0503`), 2.4x–2.9x faster interpreter; compile-time tensor shapes (`E0501`), GPU kernels and the Python bridge are still planned |
+| 0.5 | **Cantle UI** desktop release | Prototype in `ui/` — headless Rust toolkit with renderer, 47 widgets, native window and web runtime |
 | 0.6 | Game engine support, Cantle UI for web | Planned |
 | 0.7–1.0 | Mobile, JVM/.NET bridges, stability, 1.0 | Planned |
-
 For the full plan see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md). For what makes Cantle original, see [Distinctive Features](docs/design/Distinctive-Features.md).
 
 ## Running Cantle today
@@ -110,19 +109,19 @@ For the full plan see the [Cantle Project Plan](docs/plan/Cantle-Project-Plan.md
 Install the `cantle` command. Linux, macOS and Termux (POSIX `sh`; a prebuilt release is downloaded when one exists, otherwise the compiler is built from source with Cargo):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.sh | sh
 ```
 
 Windows 10/11 (64-bit), PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.ps1 | iex
 ```
 
 Windows CMD:
 
 ```bat
-curl -fsSL https://raw.githubusercontent.com/MustafaPro12/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
+curl -fsSL https://raw.githubusercontent.com/UltraStudios-Company/cantle/main/install.cmd -o "%TEMP%\cantle-install.cmd" && "%TEMP%\cantle-install.cmd"
 ```
 
 On Termux install `curl` first (`pkg install curl`); the installer detects Termux, downloads the arm64 Android build and adds `~/.cantle/bin` to `~/.bashrc`. On Termux, `cantle ui run` has no desktop window: render interfaces headlessly with `cantle ui render <file> --screenshot out.png` (or `--svg`, `--html`). See [`docs/INSTALL.md`](docs/INSTALL.md) for the Windows and Termux details.
@@ -355,7 +354,7 @@ cargo run --release -p cantle-ui-demo -- --bench
 
 ![Cantle UI paint effects](ui/screenshots/effects-light.png)
 
-Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0.72 ms; an empty frame takes 70 µs with no allocations, and a small hover change re-rasterizes 2 of 345 tiles in 0.6 ms. A full 1440×900 software repaint is about 65 ms, which is why interactive frames use the incremental path. See [ui/README.md](ui/README.md) for the screenshot gallery, the component table and the benchmark before/after, and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md) for the engine internals. Live in your browser: [Cantle UI live demo](https://mustafapro12.github.io/cantle/ui/web-live/) (the real Rust engine compiled to WebAssembly), [Cantle Playground](https://mustafapro12.github.io/cantle/playground/) (write and run Cantle in the browser) and the static gallery in [ui/web-demo/index.html](ui/web-demo/index.html).
+Benchmark on a 10,000-node tree: steady command build 0.55 ms, reactive update 0.72 ms; an empty frame takes 70 µs with no allocations, and a small hover change re-rasterizes 2 of 345 tiles in 0.6 ms. A full 1440×900 software repaint is about 65 ms, which is why interactive frames use the incremental path. See [ui/README.md](ui/README.md) for the screenshot gallery, the component table and the benchmark before/after, and [ui/docs/ARCHITECTURE.md](ui/docs/ARCHITECTURE.md) for the engine internals. Live in your browser: [Cantle UI live demo](https://ultrastudios-company.github.io/cantle/ui/web-live/) (the real Rust engine compiled to WebAssembly), [Cantle Playground](https://ultrastudios-company.github.io/cantle/playground/) (write and run Cantle in the browser) and the static gallery in [ui/web-demo/index.html](ui/web-demo/index.html).
 
 ### Interfaces written in Cantle
 

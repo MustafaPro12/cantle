@@ -1,0 +1,23 @@
+// Benchmark: list building, indexing and string building.
+// Exercises: list push/index/len in `for` loops, integer arithmetic, and
+// StringBuilder appends. Mutating a container in a loop is the case that
+// exposes copy-on-write copies when the container is not uniquely owned.
+use std.io.println
+
+fn main() {
+    let empty = List::new()
+    var xs = empty
+    for i in 0..<20000 {
+        xs.push(i * 2)
+    }
+    var sum = 0
+    for i in 0..<xs.len() {
+        sum = sum + xs[i]
+    }
+    let sb_empty = StringBuilder::new()
+    var sb = sb_empty
+    for i in 0..<20000 {
+        sb.push_str("ab")
+    }
+    println("{sum} {sb.build().len()}")
+}

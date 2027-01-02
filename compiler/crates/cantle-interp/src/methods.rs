@@ -193,10 +193,14 @@ impl Interpreter {
             _ => {}
         }
         // See through Box / Shared layers.
-        let (inner, boxed, shared) = match &recv {
-            Value::Boxed(b) => ((**b).clone(), true, false),
-            Value::Shared(s) => ((**s).clone(), false, true),
-            other => (other.clone(), false, false),
+        // The receiver is moved into `method_on` (no clone), so a container
+        // receiver whose slot was emptied for this call is the only owner and
+        // `Rc::make_mut` inside the list/map/set/string-builder methods can
+        // update it in place instead of copying it.
+        let (inner, boxed, shared) = match recv {
+            Value::Boxed(b) => ((*b).clone(), true, false),
+            Value::Shared(s) => ((*s).clone(), false, true),
+            other => (other, false, false),
         };
         let out = self.method_on(inner, name, args, span)?;
         let mut updated = out.updated_recv;
@@ -819,13 +823,13 @@ impl Interpreter {
             }
             "push" | "append_item" => {
                 arity(name, &args, 1, 1, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 v.push(args[0].clone());
                 mutating(Value::Unit, Value::list(v))
             }
             "pop" => {
                 arity(name, &args, 0, 0, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 let popped = v.pop();
                 mutating(
                     match popped {
@@ -861,7 +865,7 @@ impl Interpreter {
             "insert" => {
                 arity(name, &args, 2, 2, span)?;
                 let i = as_int(name, &args[0], span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 if i < 0 || (i as usize) > v.len() {
                     return Err(Signal::panic(
                         format!(
@@ -878,7 +882,7 @@ impl Interpreter {
             "remove" => {
                 arity(name, &args, 1, 1, span)?;
                 let i = as_int(name, &args[0], span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 if i < 0 || (i as usize) >= v.len() {
                     return Err(Signal::panic(
                         format!(
@@ -972,7 +976,7 @@ impl Interpreter {
             }
             "sort" => {
                 arity(name, &args, 0, 0, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 let mut err = None;
                 v.sort_by(|a, b| match value_cmp(a, b) {
                     Some(o) => o,
@@ -998,7 +1002,7 @@ impl Interpreter {
             "sort_by" => {
                 arity(name, &args, 1, 1, span)?;
                 let f = args[0].clone();
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 let n = v.len();
                 for i in 1..n {
                     let mut j = i;
@@ -1033,7 +1037,7 @@ impl Interpreter {
             }
             "reverse" => {
                 arity(name, &args, 0, 0, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 v.reverse();
                 mutating(Value::Unit, Value::list(v))
             }
@@ -1057,7 +1061,7 @@ impl Interpreter {
             "extend" => {
                 arity(name, &args, 1, 1, span)?;
                 let extra = self.iterable_items(&args[0], span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 v.extend(extra);
                 mutating(Value::Unit, Value::list(v))
             }
@@ -1209,7 +1213,7 @@ impl Interpreter {
                 arity(name, &args, 2, 2, span)?;
                 let i = as_int(name, &args[0], span)?;
                 let j = as_int(name, &args[1], span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 let len = v.len();
                 if i < 0 || j < 0 || i as usize >= len || j as usize >= len {
                     return Err(Signal::panic(
@@ -1264,7 +1268,7 @@ impl Interpreter {
             }
             "insert" => {
                 arity(name, &args, 2, 2, span)?;
-                let mut v = (*entries).clone();
+                let mut v = Rc::unwrap_or_clone(entries);
                 let mut old = None;
                 if let Some(slot) = v.iter_mut().find(|(k, _)| value_eq(k, &args[0])) {
                     old = Some(slot.1.clone());
@@ -1287,7 +1291,7 @@ impl Interpreter {
             }
             "remove" => {
                 arity(name, &args, 1, 1, span)?;
-                let mut v = (*entries).clone();
+                let mut v = Rc::unwrap_or_clone(entries);
                 let pos = v.iter().position(|(k, _)| value_eq(k, &args[0]));
                 let ret = match pos {
                     Some(i) => Value::some(v.remove(i).1),
@@ -1350,7 +1354,7 @@ impl Interpreter {
                         Some(span),
                     ));
                 };
-                let mut v = (*entries).clone();
+                let mut v = Rc::unwrap_or_clone(entries);
                 for (k, val) in other.iter() {
                     if let Some(slot) = v.iter_mut().find(|(ek, _)| value_eq(ek, k)) {
                         slot.1 = val.clone();
@@ -1414,7 +1418,7 @@ impl Interpreter {
             }
             "insert" => {
                 arity(name, &args, 1, 1, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 if v.iter().any(|x| value_eq(x, &args[0])) {
                     mutating(Value::Bool(false), Value::set(v))
                 } else {
@@ -1428,7 +1432,7 @@ impl Interpreter {
             }
             "remove" => {
                 arity(name, &args, 1, 1, span)?;
-                let mut v = (*items).clone();
+                let mut v = Rc::unwrap_or_clone(items);
                 let pos = v.iter().position(|x| value_eq(x, &args[0]));
                 let removed = pos.is_some();
                 if let Some(i) = pos {

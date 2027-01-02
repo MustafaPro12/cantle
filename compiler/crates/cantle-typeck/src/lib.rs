@@ -12,6 +12,7 @@ pub mod builtins;
 pub mod check;
 pub mod codes;
 pub mod collect;
+pub mod effects;
 pub mod syntax;
 pub mod types;
 
@@ -48,6 +49,11 @@ pub struct TypeReport {
     pub tests: usize,
     /// Expressions whose types were checked.
     pub checked_expressions: usize,
+    /// Functions and methods marked `@noalloc` (`E0421` contracts).
+    pub noalloc_functions: usize,
+    /// Functions and methods whose `with` clause lists `grad` (`E0503`
+    /// contracts).
+    pub grad_functions: usize,
 }
 
 /// Type-checks a parsed module and returns its diagnostics (sorted by
@@ -68,6 +74,21 @@ pub fn check_with_report(tree: &Tree, src: &str, _file: &str) -> (Vec<Diagnostic
     sort_diagnostics(&mut diags);
     let errors = diags.iter().filter(|d| d.is_error()).count();
     let warnings = diags.len().saturating_sub(errors);
+    let mut noalloc_functions = 0usize;
+    let mut grad_functions = 0usize;
+    for sig in index
+        .fns
+        .values()
+        .chain(index.methods.values().flat_map(|m| m.values()))
+        .chain(index.assoc.values().flat_map(|m| m.values()))
+    {
+        if sig.noalloc {
+            noalloc_functions += 1;
+        }
+        if sig.has_effect("grad") {
+            grad_functions += 1;
+        }
+    }
     let report = TypeReport {
         errors,
         warnings,
@@ -81,6 +102,8 @@ pub fn check_with_report(tree: &Tree, src: &str, _file: &str) -> (Vec<Diagnostic
         impls: index.impl_count,
         tests: index.test_count,
         checked_expressions: checked_exprs,
+        noalloc_functions,
+        grad_functions,
     };
     (diags, report)
 }

@@ -1,7 +1,9 @@
 //! Diagnostic codes emitted by the Cantle type checker.
 //!
-//! All codes use the `T0xxx` range so they can be told apart from lexer,
-//! parser (`E0xxx`), and runtime diagnostics.
+//! Body and signature checks use the `T0xxx` range so they can be told apart
+//! from lexer, parser (`E0xxx`), and runtime diagnostics. The two effect
+//! contracts use the language-wide codes fixed by the reference manual:
+//! `E0421` for `@noalloc` and `E0503` for `with grad` (section 17.2).
 
 /// A name in value position was never declared.
 pub const UNDEFINED_VAR: &str = "T0101";
@@ -62,3 +64,8 @@ pub const UNKNOWN_EFFECT: &str = "T0402";
 pub const TYPE_ARITY: &str = "T0403";
 /// The left-hand side of an assignment is not a place expression.
 pub const BAD_ASSIGN_TARGET: &str = "T0406";
+
+/// An operation inside an `@noalloc` function can allocate on the heap.
+pub const NOALLOC_ALLOC: &str = "E0421";
+/// An operation inside a `with grad` function is not differentiable.
+pub const GRAD_OP: &str = "E0503";

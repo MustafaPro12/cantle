@@ -550,7 +550,10 @@ fn unknown_effect_is_reported() {
 #[test]
 fn known_effects_are_accepted() {
     assert_ok("fn f() -> Int with io {\n    1\n}\n");
-    assert_ok("fn g() -> Int with io + grad {\n    1\n}\n");
+    // Two known effects may be combined with `+`. `with io + grad` is a
+    // contradiction and reported as E0503 (see tests/effects.rs).
+    assert_ok("fn g() -> Int with io + net {\n    1\n}\n");
+    assert_ok("fn g2() -> Int with grad {\n    1\n}\n");
     // The body of a function with an effect clause is still checked.
     assert_code("fn h() -> Int with io {\n    \"s\"\n}\n", "T0203");
 }

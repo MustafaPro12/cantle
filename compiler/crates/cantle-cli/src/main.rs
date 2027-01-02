@@ -1,11 +1,12 @@
 //! `cantle` command line tool: run, test and inspect Cantle programs, manage
 //! projects and packages, and use the interactive REPL.
 //!
-//! Commands: `run`, `eval`, `test`, `repl`, `lex`, `parse`, `check`, `new`,
-//! `init`, `add`, `remove`, `install`, `list`, `search`, `update`, `info`,
-//! `publish`, `help`, `version`.
-
+//! Commands: `run`, `eval`, `test`, `repl`, `lex`, `parse`, `check`, `fmt`,
+//! `lsp`, `new`, `init`, `add`, `remove`, `install`, `list`, `search`,
+//! `update`, `info`, `publish`, `help`, `version`.
+mod fmt;
 mod json;
+mod lsp;
 mod native;
 mod pkg;
 mod project;
@@ -133,6 +134,13 @@ COMMANDS
         check <file>                  Report lexical, syntax and type diagnostics
                                       --no-types             skip the type checker
                                       --types-only           print only type diagnostics
+        fmt [--check] [--write] <path>...   Format source files (4-space indent, LF endings)
+                                      --check                list files that need formatting; exit 1
+                                      --write                rewrite the files in place
+                                      -                      read standard input and print the result
+    Editor support
+        lsp                           Language Server Protocol server on stdin/stdout
+                                      (diagnostics, hover, completion, symbols, definition, formatting)
     Projects and packages
         new <name>                    Create a new Cantle project
         init [dir]                    Add Cantle.toml to an existing directory
@@ -174,6 +182,9 @@ EXAMPLES
     cantle repl
     cantle check examples/merhaba.cnt
     cantle parse --json examples/tur.cnt
+    cantle fmt --check examples/fibonacci.cnt
+    cantle fmt --write examples packages
+    cantle lsp
     cantle eval \"1 + 2 * 3\"
     cantle test examples
 ",
@@ -203,6 +214,11 @@ fn main() -> ExitCode {
         // The native window needs the main thread, so `ui` runs here
         // instead of on the big-stack worker thread.
         "ui" => return ui::cmd_ui(&args[1..]),
+        "fmt" => return fmt::cmd_fmt(&args[1..]),
+        "lsp" => {
+            let rest = args[1..].to_vec();
+            return with_big_stack(move || lsp::cmd_lsp(&rest));
+        }
         "build" => {
             let rest = args[1..].to_vec();
             if web::wants_build(&rest) {
@@ -288,7 +304,7 @@ fn main() -> ExitCode {
         "publish" => cmd_publish(&rest, registry.as_deref()),
         other => {
             eprintln!("error: unknown command `{}`", other);
-            eprintln!("commands: run, serve, build, eval, test, repl, ui, lex, parse, check, new, init, add, remove, install, list, search, update, info, publish, help, version");
+            eprintln!("commands: run, serve, build, eval, test, repl, ui, lex, parse, check, fmt, lsp, new, init, add, remove, install, list, search, update, info, publish, help, version");
             ExitCode::from(2)
         }
     }

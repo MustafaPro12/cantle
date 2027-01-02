@@ -8,6 +8,10 @@ For the detailed plan, effort estimates and exit criteria, see the [Cantle Proje
 | 1. Spark | 0.1 | Language core, GC-free memory model, LLVM, C FFI, `cantle` CLI, narrow standard library, first LSP |
 | 2. Tooling | 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry alpha, full LSP, debugger, REPL, C++ bridge, async/actors |
 | 3. AI | 0.4 | Tensors, `grad`, `cantle-ml`, GPU (SPIR-V), Python bridge, ONNX/DLPack, WASM Component |
-| 4. Cantle UI | 0.5 | Desktop UI toolkit: 25 widgets, hot reload, inspector, accessibility |
+| 4. Cantle UI | 0.5 | Desktop UI toolkit: 47 widgets (already in the `ui/` prototype), hot reload, inspector, accessibility |
 | 5. Games | 0.6 | ECS, 2D rendering, audio, asset pipeline, sample game; Cantle UI for web |
 | 6. Maturity | 0.7–1.0 | Mobile, JVM/.NET bridges, 1.0 language reference, stability, security audit |
+
+## Status (0.4.0, January 2027)
+- Delivered: `cantle` CLI (`run`, `eval`, `test`, `repl`, `fmt`, `lsp`, `check`, `build`), gradual type checker with compiler-checked `@noalloc` (`E0421`) and `with grad` (`E0503`), interpreter 2.4x–2.9x faster than 0.3.0 on call and loop benchmarks, package manager and registry, single-file web target, Cantle UI (47 widgets, native window, web runtime) driven from Cantle, Windows and Termux builds.
+- Next: compile-time tensor shapes (`E0501`), GPU kernels, Python bridge, borrow checker, optimizing native backend for the whole language.

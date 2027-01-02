@@ -7,7 +7,7 @@
 //! parameter, or a value that already produced an error) has type [`Ty::Dyn`]
 //! and never causes a follow-up diagnostic.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cantle_diag::{Diagnostic, Span};
 use cantle_lexer::TokenKind;
@@ -16,6 +16,7 @@ use cantle_parser::{Node, NodeKind, Tree};
 use crate::builtins;
 use crate::codes;
 use crate::collect::*;
+use crate::effects;
 use crate::syntax::*;
 use crate::types::*;
 
@@ -35,6 +36,18 @@ pub(crate) struct FnCtx {
     self_ty: Option<Ty>,
 }
 
+/// The effect contract of the function whose body is being checked: whether
+/// `@noalloc` (`E0421`) and/or `with grad` (`E0503`) apply.
+#[derive(Clone, Debug)]
+pub(crate) struct EffectCtx {
+    /// Name of the function, used in the diagnostic message.
+    fn_name: String,
+    /// True when the function is marked `@noalloc`.
+    noalloc: bool,
+    /// True when the function's `with` clause lists `grad`.
+    grad: bool,
+}
+
 /// The body checker.
 pub struct Checker<'a> {
     pub(crate) src: &'a str,
@@ -52,6 +65,15 @@ pub struct Checker<'a> {
     /// statement). Branch type agreement is only enforced when the value of
     /// the `if`/`match` is actually used.
     pub(crate) discard_value: bool,
+    /// Effect contracts of the enclosing functions (outermost first). Empty
+    /// outside function bodies.
+    pub(crate) effect_stack: Vec<EffectCtx>,
+    /// `(code, span.start, span.end)` of effect violations already reported,
+    /// so each offending operation is reported once.
+    pub(crate) effect_sites: HashSet<(&'static str, usize, usize)>,
+    /// Receiver type of the most recently checked index expression, used to
+    /// reject `map[key] = value` inside `@noalloc`.
+    pub(crate) last_index_base: Option<Ty>,
 }
 
 /// Checks every body in `tree`. Returns the diagnostics and the number of
@@ -67,6 +89,9 @@ pub fn check_program(tree: &Tree, src: &str, index: &ModuleIndex) -> (Vec<Diagno
         env: TypeEnv::default(),
         checked_exprs: 0,
         discard_value: false,
+        effect_stack: Vec::new(),
+        effect_sites: HashSet::new(),
+        last_index_base: None,
     };
     checker.check_items(&tree.root);
     (checker.diags, checker.checked_exprs)
@@ -231,6 +256,254 @@ impl<'a> Checker<'a> {
 
     fn in_loop(&self) -> bool {
         !self.loops.is_empty()
+    }
+
+    // ---------------------------------------------------------- effects --
+
+    /// True when the innermost function being checked is marked `@noalloc`.
+    fn in_noalloc(&self) -> bool {
+        self.effect_stack.last().map(|c| c.noalloc).unwrap_or(false)
+    }
+
+    /// True when the innermost function being checked is `with grad`.
+    fn in_grad(&self) -> bool {
+        self.effect_stack.last().map(|c| c.grad).unwrap_or(false)
+    }
+
+    /// Name of the innermost function being checked (empty outside bodies).
+    fn cur_fn_name(&self) -> String {
+        self.effect_stack
+            .last()
+            .map(|c| c.fn_name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Records an effect violation once per code and span, so an operation
+    /// that passes through several hooks is still reported a single time.
+    fn report_effect(
+        &mut self,
+        code: &'static str,
+        span: Span,
+        message: String,
+        label: String,
+        help: String,
+    ) {
+        if !self.effect_sites.insert((code, span.start, span.end)) {
+            return;
+        }
+        self.diags.push(
+            Diagnostic::error(code, span, message)
+                .with_label(label)
+                .with_help(help),
+        );
+    }
+
+    /// Reports `E0421` at `span` when the current function is `@noalloc`.
+    /// `what` names the allocating operation; `help` says how to avoid it.
+    fn noalloc_violation(&mut self, span: Span, what: &str, help: &str) {
+        if !self.in_noalloc() {
+            return;
+        }
+        let f = self.cur_fn_name();
+        self.report_effect(
+            codes::NOALLOC_ALLOC,
+            span,
+            format!(
+                "`@noalloc` function `{}` cannot perform heap allocation",
+                f
+            ),
+            what.to_string(),
+            help.to_string(),
+        );
+    }
+
+    /// Reports `E0503` at `span` when the current function is `with grad`.
+    /// `what` names the operation; `help` says how to avoid it.
+    fn grad_violation(&mut self, span: Span, what: &str, help: &str) {
+        if !self.in_grad() {
+            return;
+        }
+        let f = self.cur_fn_name();
+        self.report_effect(
+            codes::GRAD_OP,
+            span,
+            format!(
+                "`with grad` function `{}` cannot contain a non-differentiable operation",
+                f
+            ),
+            what.to_string(),
+            help.to_string(),
+        );
+    }
+
+    /// Enforces the callee's contract for a direct call to a user function,
+    /// method, or associated function: `@noalloc` callers may only call
+    /// `@noalloc` functions and `with grad` callers may only call `with grad`
+    /// functions.
+    fn effect_check_callee(&mut self, sig: &FnSig, span: Span, display: &str) {
+        if self.in_noalloc() && !sig.noalloc {
+            let help = format!(
+                "mark `{}` with `@noalloc`, or remove `@noalloc` from the calling function",
+                display
+            );
+            self.noalloc_violation(
+                span,
+                &format!("`{}` is not marked `@noalloc`, so it may allocate", display),
+                &help,
+            );
+        }
+        if self.in_grad() && !sig.has_effect("grad") {
+            let help = format!(
+                "add `with grad` to `{}`, or remove `grad` from the calling function",
+                display
+            );
+            self.grad_violation(
+                span,
+                &format!("`{}` is not marked `with grad`", display),
+                &help,
+            );
+        }
+    }
+
+    /// Enforces the allow-lists for a call to a `std.*` built-in.
+    fn effect_check_builtin(&mut self, path: &str, span: Span) {
+        if self.in_noalloc() && !effects::builtin_allowed_noalloc(path) {
+            let label = format!("`{}` {}", path, effects::builtin_purpose(path));
+            self.noalloc_violation(
+                span,
+                &label,
+                "inside `@noalloc` only `std.math.*` and `std.core.assert`/`panic`/`todo`/`unreachable` may be called",
+            );
+        }
+        if self.in_grad() && !effects::builtin_allowed_grad(path) {
+            let label = format!("`{}` {}", path, effects::builtin_purpose(path));
+            self.grad_violation(
+                span,
+                &label,
+                "inside `with grad` only pure math and differentiable `std.tensor.*` / `std.grad.*` operations may be called",
+            );
+        }
+    }
+
+    /// Enforces the allow-lists for a method that resolved to a built-in
+    /// method table (including the generic `clone`/`to_string`/... table).
+    fn effect_check_builtin_method(&mut self, recv: &Ty, name: &str, span: Span) {
+        if self.in_noalloc() && !effects::method_allowed_noalloc(recv, name) {
+            let label = format!("`{}` on `{}` allocates on the heap", name, recv.name());
+            self.noalloc_violation(
+                span,
+                &label,
+                "use a borrowing or in-place form of the method, or remove `@noalloc`",
+            );
+        }
+        if self.in_grad() && !effects::method_allowed_grad(recv, name) {
+            let label = format!(
+                "`{}` on `{}` turns a value into host text and is not differentiable",
+                name,
+                recv.name()
+            );
+            self.grad_violation(
+                span,
+                &label,
+                "keep the value as a number or tensor, or remove `grad`",
+            );
+        }
+    }
+
+    /// Enforces the allow-list for a call to a built-in constructor
+    /// (`Box::new`, `List::new`, `Some`, ...). All constructors are allowed
+    /// inside `with grad`; only value constructors are allowed in `@noalloc`.
+    fn effect_check_ctor(&mut self, ctor_path: &str, span: Span) {
+        if self.in_noalloc() && !effects::ctor_allowed_noalloc(ctor_path) {
+            let label = format!("`{}` allocates on the heap", ctor_path);
+            self.noalloc_violation(span, &label, effects::ctor_noalloc_help(ctor_path));
+        }
+    }
+
+    /// A method call whose receiver type is unknown (`Any`, an interface, a
+    /// module, or a value that already failed to check): the checker cannot
+    /// prove the method's contract, so it is rejected inside `@noalloc` and
+    /// `with grad`.
+    fn effect_check_unknown_method(&mut self, recv: &Ty, name: &str, span: Span) {
+        if !self.in_noalloc() && !self.in_grad() {
+            return;
+        }
+        let tn = recv.name();
+        if self.in_noalloc() {
+            let label = format!(
+                "`{}` on `{}` has no `@noalloc` guarantee: the receiver type is not statically known",
+                name, tn
+            );
+            self.noalloc_violation(
+                span,
+                &label,
+                "annotate the receiver with a concrete type, or remove `@noalloc`",
+            );
+        }
+        if self.in_grad() {
+            let label = format!(
+                "`{}` on `{}` has no `with grad` guarantee: the receiver type is not statically known",
+                name, tn
+            );
+            self.grad_violation(
+                span,
+                &label,
+                "annotate the receiver with a concrete type, or remove `grad`",
+            );
+        }
+    }
+
+    /// A call whose target is not statically known (a dynamic import, a glob
+    /// import, an inline module, a compiler intrinsic, or a fallback path).
+    /// `display` is the name shown in diagnostics; `canonical` is the
+    /// `std.*` path when one can be derived (`std.tensor.matmul`), used to
+    /// recognise differentiable tensor operations inside `with grad`.
+    fn effect_check_unknown_call(&mut self, display: &str, canonical: &str, span: Span) {
+        if !self.in_noalloc() && !self.in_grad() {
+            return;
+        }
+        if self.in_noalloc() {
+            let label = format!(
+                "`{}` has no `@noalloc` guarantee: its target is not statically known",
+                display
+            );
+            self.noalloc_violation(
+                span,
+                &label,
+                "call a `@noalloc` function directly, or remove `@noalloc`",
+            );
+        }
+        if self.in_grad() && !effects::dynamic_call_allowed_grad(display, canonical) {
+            let label = format!(
+                "`{}` is not a differentiable operation (its target is not statically known)",
+                display
+            );
+            self.grad_violation(
+                span,
+                &label,
+                "inside `with grad` only pure math and differentiable `std.tensor.*` / `std.grad.*` operations may be called",
+            );
+        }
+    }
+
+    /// A call through a function value (a variable, a closure, an element of
+    /// a list of functions, or an `Any` value): the target's contract is not
+    /// known, so the call is rejected inside `@noalloc` and `with grad`.
+    fn effect_check_function_value(&mut self, span: Span) {
+        if self.in_noalloc() {
+            self.noalloc_violation(
+                span,
+                "calling a function value has no `@noalloc` guarantee",
+                "call a `@noalloc` function by name, or remove `@noalloc`",
+            );
+        }
+        if self.in_grad() {
+            self.grad_violation(
+                span,
+                "calling a function value has no `with grad` guarantee",
+                "call a `with grad` function by name, or remove `grad`",
+            );
+        }
     }
 
     /// Resolves a type annotation in the current generic environment,
@@ -399,6 +672,26 @@ impl<'a> Checker<'a> {
     fn check_fn_item(&mut self, node: &Node, sig: &FnSig) {
         let all = sig.all_generics();
         let self_ty = sig.self_type.clone();
+        let noalloc = sig.noalloc;
+        let grad = sig.has_effect("grad");
+        if grad {
+            if let Some(eff) = effects::grad_conflict(&sig.effects) {
+                let span = sig.effect_span.unwrap_or(node.span);
+                self.report_effect(
+                    codes::GRAD_OP,
+                    span,
+                    format!(
+                        "`with grad` cannot be combined with the `{}` effect",
+                        eff
+                    ),
+                    format!("`{}` is not differentiable", eff),
+                    format!(
+                        "remove `{}` from the `with` clause, or drop `grad` from `{}`",
+                        eff, sig.name
+                    ),
+                );
+            }
+        }
         let saved_env = std::mem::replace(
             &mut self.env,
             TypeEnv::with_params(&all, self_ty.clone()),
@@ -431,6 +724,13 @@ impl<'a> Checker<'a> {
             self.define("self", st);
         }
         self.push_fn_ctx(Some(sig.ret.clone()), self_ty.clone());
+        if noalloc || grad {
+            self.effect_stack.push(EffectCtx {
+                fn_name: sig.name.clone(),
+                noalloc,
+                grad,
+            });
+        }
         if let Some(b) = block_of(node) {
             let body_ty = self.check_block(b);
             if sig.ret_annotated
@@ -461,6 +761,9 @@ impl<'a> Checker<'a> {
                         )),
                 );
             }
+        }
+        if noalloc || grad {
+            self.effect_stack.pop();
         }
         self.pop_fn_ctx();
         while self.scopes.len() > saved_scopes {
@@ -609,6 +912,20 @@ impl<'a> Checker<'a> {
             return;
         };
         let lt = self.check_expr(lhs);
+        // `map[key] = value` inserts an entry, which may grow the map's table
+        // on the heap. `check_index` recorded the receiver type of the
+        // outermost index expression just checked.
+        if lhs.kind == NodeKind::ExprIndex && self.in_noalloc() {
+            if let Some(base_ty) = self.last_index_base.take() {
+                if matches!(base_ty, Ty::Map(..)) {
+                    self.noalloc_violation(
+                        node.span,
+                        "assigning through a map index inserts an entry, which may grow the map on the heap",
+                        "fill the map before entering the `@noalloc` function, or remove `@noalloc`",
+                    );
+                }
+            }
+        }
         if !lt.is_dyn() && !self.is_place(lhs) {
             self.diags.push(
                 Diagnostic::error(
@@ -1051,14 +1368,23 @@ impl<'a> Checker<'a> {
             NodeKind::LitNull => Ty::Null,
             NodeKind::LitRawStr => Ty::Str,
             NodeKind::LitStr | NodeKind::StrInterp => {
+                let mut interpolated = node.kind == NodeKind::StrInterp;
                 for n in child_nodes(node) {
                     if n.kind == NodeKind::StrInterp {
+                        interpolated = true;
                         for e in child_nodes(n) {
                             if is_expr_node(e.kind) {
                                 self.check_expr(e);
                             }
                         }
                     }
+                }
+                if interpolated {
+                    self.noalloc_violation(
+                        node.span,
+                        "string interpolation formats its parts into a new `String` on the heap",
+                        "print or compare the parts separately, or remove `@noalloc`",
+                    );
                 }
                 Ty::Str
             }
@@ -1082,6 +1408,11 @@ impl<'a> Checker<'a> {
                 }
             }
             NodeKind::ExprArray => {
+                self.noalloc_violation(
+                    node.span,
+                    "a list literal builds a `List<T>` on the heap",
+                    "use a fixed-size array literal `[value; n]` (`Array<T, N>`), or remove `@noalloc`",
+                );
                 let mut joined: Option<Ty> = None;
                 for e in child_nodes(node) {
                     if is_expr_node(e.kind) {
@@ -1141,9 +1472,29 @@ impl<'a> Checker<'a> {
                 .unwrap_or(Ty::Dyn),
             NodeKind::ExprParFor => self.check_par_for(node),
             NodeKind::ExprClosure => self.check_closure(node, None),
-            NodeKind::ExprUnsafe | NodeKind::ExprRegion => block_of(node)
-                .map(|b| self.check_block(b))
-                .unwrap_or(Ty::Dyn),
+            NodeKind::ExprUnsafe | NodeKind::ExprRegion => {
+                if node.kind == NodeKind::ExprUnsafe {
+                    self.noalloc_violation(
+                        node.span,
+                        "`unsafe` may call the allocator or foreign code, which `@noalloc` cannot prove absent",
+                        "move the `unsafe` block into a helper and remove `@noalloc`, or remove `unsafe`",
+                    );
+                    self.grad_violation(
+                        node.span,
+                        "`unsafe` code cannot be differentiated",
+                        "move the `unsafe` block out of the `with grad` function, or remove `grad`",
+                    );
+                } else {
+                    self.noalloc_violation(
+                        node.span,
+                        "a `region` block owns an arena on the heap",
+                        "remove the `region` block or remove `@noalloc`",
+                    );
+                }
+                block_of(node)
+                    .map(|b| self.check_block(b))
+                    .unwrap_or(Ty::Dyn)
+            }
             NodeKind::ExprReturn => self.check_return(node),
             NodeKind::ExprBreak => self.check_break(node),
             NodeKind::ExprContinue => {
@@ -1349,6 +1700,11 @@ impl<'a> Checker<'a> {
     }
 
     fn check_par_for(&mut self, node: &Node) -> Ty {
+        self.noalloc_violation(
+            node.span,
+            "`par for` hands work to a task runtime, which allocates on the heap",
+            "use a plain `for` loop, or remove `@noalloc`",
+        );
         self.push_scope();
         for bind in nodes_of(node, NodeKind::ParBind) {
             let pat = child_nodes(bind)
@@ -1697,6 +2053,20 @@ impl<'a> Checker<'a> {
                 Ty::Error
             }
             "+" | "-" | "*" | "/" | "%" => {
+                if op == "+"
+                    && self.in_noalloc()
+                    && (matches!(lt, Ty::Str | Ty::StrView)
+                        || matches!(rt, Ty::Str | Ty::StrView))
+                {
+                    // Reported before the unknown-operand check, because one
+                    // side may be `Any` and the concatenation is still real.
+                    self.noalloc_violation(
+                        span,
+                        "string concatenation with `+` builds a new `String` on the heap",
+                        "write into a caller-provided buffer, or remove `@noalloc`",
+                    );
+                    return Ty::Error;
+                }
                 if l_unk || r_unk {
                     return Ty::Dyn;
                 }
@@ -2181,10 +2551,13 @@ impl<'a> Checker<'a> {
             return Ty::Dyn;
         };
         let mut cur = self.check_expr(base);
+        let mut outer_base: Option<Ty> = None;
         for idx_node in nodes.iter().skip(1) {
             let idx_ty = self.check_expr(idx_node);
+            outer_base = Some(cur.clone());
             cur = self.index_step(&cur, &idx_ty, idx_node.span, node.span);
         }
+        self.last_index_base = outer_base;
         cur
     }
 
@@ -3130,6 +3503,14 @@ impl<'a> Checker<'a> {
             if builtins::builtin_fn(&dotted).is_some() {
                 return self.check_builtin_call(&dotted, args, span);
             }
+            // A module function the type checker has no signature for: a
+            // dynamic import, or one of the runtime's `std.tensor.*` /
+            // `std.grad.*` operations. `dotted` is the canonical `std.*` path
+            // used to recognise differentiable tensor operations in `grad`.
+            let shown = names.join(".");
+            self.effect_check_unknown_call(&shown, &dotted, span);
+        } else if let Some(first) = names.first() {
+            self.effect_check_unknown_call(first, first, span);
         }
         self.check_args_dyn(args)
     }
@@ -3199,6 +3580,7 @@ impl<'a> Checker<'a> {
             || self.index.imports.dynamic
             || self.index.imports.glob
         {
+            self.effect_check_unknown_call(name, name, span);
             return self.check_args_dyn(args);
         }
         if self.is_type_name(name) {
@@ -3211,6 +3593,7 @@ impl<'a> Checker<'a> {
         }
         if name.starts_with("__") {
             // Compiler intrinsic: signature is backend-defined.
+            self.effect_check_unknown_call(name, name, span);
             return self.check_args_dyn(args);
         }
         self.err_help(
@@ -3231,6 +3614,16 @@ impl<'a> Checker<'a> {
         let first = names[0].clone();
         let last = names[names.len() - 1].clone();
         let joined = names.join("::");
+        // `Rc::new` / `Arc::new` build a reference-counted heap cell. They are
+        // not part of the statically known standard library, so `@noalloc`
+        // rejects them by name before normal resolution runs.
+        if names.len() == 2 && (first == "Rc" || first == "Arc") && last == "new" {
+            self.noalloc_violation(
+                span,
+                &format!("`{}::new` allocates a reference-counted heap cell", first),
+                "take a shared borrow from the caller, or remove `@noalloc`",
+            );
+        }
         if first == "Self" {
             if let Some(st) = self.fn_self_ty() {
                 if let Some(key) = type_key(&st) {
@@ -3267,6 +3660,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            self.effect_check_unknown_call(&joined, &joined, span);
             return self.check_args_dyn(args);
         }
         if names.len() == 2 {
@@ -3323,12 +3717,14 @@ impl<'a> Checker<'a> {
                         help,
                     );
             }
+            self.effect_check_unknown_call(&joined, &joined, span);
             return self.check_args_dyn(args);
         }
         if self.is_module_name(&first) {
             return self.check_module_call(names, args, span);
         }
         if self.index.imports.dynamic || self.index.imports.glob {
+            self.effect_check_unknown_call(&joined, &joined, span);
             return self.check_args_dyn(args);
         }
         self.err_help(
@@ -3374,6 +3770,14 @@ impl<'a> Checker<'a> {
         let bt = self.check_expr(base);
         match &bt {
             t if t.is_dyn() || t.is_unknown() || matches!(t, Ty::Interface(_) | Ty::Module) => {
+                let base_text = self
+                    .src
+                    .get(base.span.start..base.span.end)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let shown = format!("{}.{}", base_text, name);
+                self.effect_check_unknown_call(&shown, &shown, span);
                 self.check_args_dyn(args)
             }
             other => {
@@ -3402,6 +3806,9 @@ impl<'a> Checker<'a> {
                             span,
                         );
                     }
+                    let shown = format!("{}::{}", key, name);
+                    self.effect_check_unknown_call(&shown, &shown, span);
+                    return self.check_args_dyn(args);
                 }
                 self.check_args_dyn(args)
             }
@@ -3411,6 +3818,7 @@ impl<'a> Checker<'a> {
     /// Checks a call through a function value (a variable, a closure, an
     /// element of a list of functions, ...).
     fn call_value(&mut self, callee: &Ty, args: &[ArgInfo], span: Span, _at: Span) -> Ty {
+        self.effect_check_function_value(span);
         match callee {
             Ty::Fn(params, ret) => {
                 if args.len() != params.len() {
@@ -3525,6 +3933,7 @@ impl<'a> Checker<'a> {
         let Some(b) = builtins::builtin_fn(path) else {
             return self.check_args_dyn(args);
         };
+        self.effect_check_builtin(path, span);
         let name = path.rsplit('.').next().unwrap_or(path);
         let fallback_ret = if b.ret == "Num" {
             Ty::Int
@@ -3605,6 +4014,7 @@ impl<'a> Checker<'a> {
         let Some(ctor) = builtins::builtin_ctor(ctor_path) else {
             return self.check_args_dyn(args);
         };
+        self.effect_check_ctor(ctor_path, span);
         let name = ctor_path.rsplit("::").next().unwrap_or(ctor_path);
         if !self.arity_ok(args, ctor.min, ctor.max, span, name) {
             self.check_args_only(args);
@@ -4364,6 +4774,11 @@ impl<'a> Checker<'a> {
     // ----------------------------------------------------------- closures --
 
     fn check_closure(&mut self, node: &Node, expected: Option<Vec<Ty>>) -> Ty {
+        self.noalloc_violation(
+            node.span,
+            "a closure value allocates its captured environment on the heap",
+            "use a named function or a plain `fn` value, or remove `@noalloc`",
+        );
         let body = child_nodes(node)
             .into_iter()
             .find(|n| is_expr_node(n.kind));
@@ -4410,6 +4825,7 @@ impl<'a> Checker<'a> {
         span: Span,
         display: &str,
     ) -> Ty {
+        self.effect_check_callee(sig, span, display);
         let all = sig.all_generics();
         let mut bindings: HashMap<String, Ty> = HashMap::new();
         if let (Some(r), Some(st)) = (recv, sig.self_type.as_ref()) {
@@ -4590,13 +5006,44 @@ impl<'a> Checker<'a> {
             || recv.is_unknown()
             || matches!(recv, Ty::Interface(_) | Ty::Module | Ty::Null)
         {
+            self.effect_check_unknown_method(recv, name, span);
             return self.check_args_dyn(args);
         }
         // `2.0.pow(x)` or `5.to_string()`: method resolution works on the
         // concrete type, not on the literal type.
         let recv = &normalize_literal(recv);
-        if let Some(t) = self.method_for_known(recv, name, args, span, &explicit) {
+        // User-defined methods first (`impl` blocks): their contract is on
+        // the method's own signature.
+        if let Some(key) = type_key(recv) {
+            let is_builtin_enum = matches!(recv, Ty::Enum(n, _) if n == "Option" || n == "Result");
+            if !is_builtin_enum {
+                if let Some(sig) = self
+                    .index
+                    .methods
+                    .get(&key)
+                    .and_then(|t| t.get(name))
+                    .cloned()
+                {
+                    let display = format!("{}.{}", key, name);
+                    return self.check_generic_call(
+                        &sig,
+                        Some(recv),
+                        explicit,
+                        args,
+                        span,
+                        &display,
+                    );
+                }
+            }
+        }
+        if let Some(t) = self.builtin_method(recv, name, args, span, &explicit) {
+            self.effect_check_builtin_method(recv, name, span);
             return t;
+        }
+        if let Some(sig) = find_sig(GENERIC_METHODS, name) {
+            self.effect_check_builtin_method(recv, name, span);
+            let ctx = MethodCtx::elem(recv.clone(), Ty::Dyn);
+            return self.run_method(sig, &ctx, name, args, span);
         }
         self.unknown_method(recv, name, span)
     }

@@ -121,31 +121,40 @@ pub enum Signal {
     Continue(Option<String>),
     /// `std.process.exit(code)` unwinds to the CLI.
     Exit(i32),
-    Throw(RtError),
+    /// A runtime error. The payload is boxed so `Signal` (and therefore every
+    /// `EvalResult` returned by the evaluator) stays pointer-sized instead of
+    /// carrying a whole `RtError` on every call.
+    Throw(Box<RtError>),
+}
+
+impl From<RtError> for Signal {
+    fn from(err: RtError) -> Signal {
+        Signal::Throw(Box::new(err))
+    }
 }
 
 impl Signal {
     pub fn throw(err: RtError) -> Signal {
-        Signal::Throw(err)
+        Signal::Throw(Box::new(err))
     }
 
     pub fn error(message: impl Into<String>, span: Option<Span>) -> Signal {
-        Signal::Throw(RtError::error(message, span))
+        Signal::Throw(Box::new(RtError::error(message, span)))
     }
 
     pub fn panic(message: impl Into<String>, span: Option<Span>) -> Signal {
-        Signal::Throw(RtError::panic(message, span))
+        Signal::Throw(Box::new(RtError::panic(message, span)))
     }
 
     pub fn unsupported(code: &'static str, what: impl AsRef<str>, span: Option<Span>) -> Signal {
-        Signal::Throw(RtError::unsupported(code, what, span))
+        Signal::Throw(Box::new(RtError::unsupported(code, what, span)))
     }
 
     /// Extracts the error from a thrown signal; control-flow signals are
     /// turned into an "internal control flow escaped" error.
     pub fn into_runtime_error(self) -> RtError {
         match self {
-            Signal::Throw(e) => e,
+            Signal::Throw(e) => *e,
             Signal::Exit(c) => RtError::error(format!("process exited with code {}", c), None),
             Signal::Return(_) => {
                 RtError::error("`return` escaped the enclosing function", None)

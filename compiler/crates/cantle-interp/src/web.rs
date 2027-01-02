@@ -27,6 +27,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use cantle_diag::Span;
 use crate::error::Signal;
 use crate::interp::Interpreter;
@@ -440,6 +441,11 @@ pub fn read_module_source(path: &Path) -> std::io::Result<String> {
 // ---------------------------------------------------------------------------
 // Time budget
 // ---------------------------------------------------------------------------
+/// Set while a wall-clock budget is active. `check_budget` runs on every
+/// expression node, so it tests this plain flag first instead of touching
+/// thread-local storage on the common path (a budget is only ever started by
+/// the web host, so on native runs the flag is always false).
+static BUDGET_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static BUDGET_DEADLINE: Cell<f64> = Cell::new(0.0);
@@ -483,23 +489,28 @@ pub fn start_budget(ms: f64) {
     BUDGET_MS.with(|m| m.set(ms));
     BUDGET_TICKS.with(|t| t.set(0));
     BUDGET_DEADLINE.with(|d| d.set(now_ms() + ms));
+    BUDGET_ACTIVE.store(true, Ordering::Relaxed);
 }
 
 /// Turns the time budget off.
 pub fn clear_budget() {
     BUDGET_DEADLINE.with(|d| d.set(0.0));
+    BUDGET_ACTIVE.store(false, Ordering::Relaxed);
 }
 
 /// True while a time budget is active (for tests).
 pub fn budget_active() -> bool {
-    BUDGET_DEADLINE.with(|d| d.get() != 0.0)
+    BUDGET_ACTIVE.load(Ordering::Relaxed)
 }
 
 /// Evaluator hook: fails with a runtime error once the active budget has
 /// expired. Does nothing when no budget is active, and only reads the clock
 /// once every 512 calls so the common path stays a thread-local read.
-#[inline]
+#[inline(always)]
 pub(crate) fn check_budget(span: Span) -> Result<(), Signal> {
+    if !BUDGET_ACTIVE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let deadline = BUDGET_DEADLINE.with(|d| d.get());
     if deadline == 0.0 {
         return Ok(());

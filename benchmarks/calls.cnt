@@ -1,0 +1,18 @@
+// Benchmark: function-call-heavy loop.
+// Exercises: call resolution by name, argument evaluation, parameter binding
+// and scope switching for a small leaf function.
+use std.io.println
+
+fn add3(a: Int, b: Int, c: Int) -> Int {
+    a + b + c
+}
+
+fn main() {
+    var total = 0
+    var i = 0
+    while i < 400000 {
+        total = total + add3(i, 1, 2)
+        i = i + 1
+    }
+    println(total)
+}

@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (compiler + Cantle UI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            compiler -> compiler/target
+            ui -> ui/target
+      - name: Compiler tests
+        run: cargo test --workspace --offline
+        working-directory: compiler
+      - name: Cantle UI tests
+        run: cargo test --workspace --release --offline
+        working-directory: ui
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compiler -> compiler/target
+      - name: Build
+        run: cargo build --release --offline --locked -p cantle-cli --target ${{ matrix.target }}
+        working-directory: compiler
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp "compiler/target/${{ matrix.target }}/release/cantle" "dist/cantle"
+          strip "dist/cantle" 2>/dev/null || true
+          tar -czf "cantle-${{ matrix.target }}.tar.gz" -C dist cantle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cantle-${{ matrix.target }}
+          path: cantle-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Build x86_64-pc-windows-gnu
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compiler -> compiler/target
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: cargo build --release --offline --locked -p cantle-cli --target x86_64-pc-windows-gnu
+        working-directory: compiler
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp compiler/target/x86_64-pc-windows-gnu/release/cantle.exe dist/cantle.exe
+          (cd dist && zip -9 ../cantle-x86_64-pc-windows-gnu.zip cantle.exe)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cantle-x86_64-pc-windows-gnu
+          path: cantle-x86_64-pc-windows-gnu.zip
+          if-no-files-found: error
+
+  release:
+    name: Attach binaries to the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${{ github.ref_name }}" artifacts/* --clobber

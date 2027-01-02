@@ -390,6 +390,45 @@ impl Place {
     /// plain slot-rooted chain of fields and indices, so the caller falls
     /// back to the generic path (which also reports its diagnostics).
     fn write_in_place(&self, value: Value) -> Option<Result<(), RtError>> {
+        // Fast path: `x.field = value` / `self.field = value`, the most common
+        // nested write, needs no step list at all.
+        if let Place::Field { base, field, .. } = self {
+            if let Place::Slot {
+                slot,
+                mutable,
+                name,
+                span,
+            } = &**base
+            {
+                if !*mutable {
+                    return Some(Err(RtError::error(
+                        format!("cannot assign to immutable binding `{}`", name),
+                        *span,
+                    )));
+                }
+                let mut root = slot.borrow_mut();
+                match &mut *root {
+                    Value::Struct(rc) => {
+                        let s = Rc::make_mut(rc);
+                        if s.fields.iter().any(|(n, _)| &**n == &**field) {
+                            return Some(set_struct_field(s, field, value, *span));
+                        }
+                    }
+                    Value::Enum(rc) => {
+                        let e = Rc::make_mut(rc);
+                        if let EnumPayload::Struct(fields) = &mut e.payload {
+                            if let Some(entry) = fields.iter_mut().find(|(n, _)| &**n == &**field) {
+                                entry.1 = value;
+                                return Some(Ok(()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // Anything else (missing field, boxed value, wrong type) goes
+                // through the generic path below for its usual diagnostics.
+            }
+        }
         let mut steps: Vec<ChainStep> = Vec::new();
         let mut cur = self;
         let slot = loop {
@@ -655,6 +694,13 @@ pub struct Interpreter {
     pub(crate) scopes: Vec<Vec<(Rc<str>, Binding)>>,
     pub(crate) globals: HashMap<String, Binding>,
     current_self_type: Vec<Rc<str>>,
+    /// Shared `"self"` name, reused for every `self` binding instead of
+    /// allocating a fresh `Rc<str>` on each call.
+    self_name: Rc<str>,
+    /// Type-name strings handed to `current_self_type` while a method runs.
+    /// One entry per type that has had a method called, so repeated calls do
+    /// not allocate a new `Rc<str>` for the same name.
+    type_name_cache: Vec<(String, Rc<str>)>,
     fn_depth: usize,
     prelude_io: bool,
     consts_ready: bool,
@@ -683,6 +729,8 @@ impl Interpreter {
             scopes: Vec::new(),
             globals: HashMap::new(),
             current_self_type: Vec::new(),
+            self_name: Rc::from("self"),
+            type_name_cache: Vec::new(),
             fn_depth: 0,
             prelude_io: false,
             consts_ready: false,
@@ -722,6 +770,8 @@ impl Interpreter {
             scopes: Vec::new(),
             globals,
             current_self_type: Vec::new(),
+            self_name: Rc::from("self"),
+            type_name_cache: Vec::new(),
             fn_depth: 0,
             prelude_io: false,
             consts_ready,
@@ -935,6 +985,8 @@ impl Interpreter {
             scopes: Vec::new(),
             globals: HashMap::new(),
             current_self_type: Vec::new(),
+            self_name: Rc::from("self"),
+            type_name_cache: Vec::new(),
             fn_depth: 0,
             prelude_io: self.prelude_io,
             consts_ready: false,
@@ -1041,6 +1093,38 @@ impl Interpreter {
         self.globals.get(name).cloned()
     }
 
+    /// Reads the value of a binding without cloning its `Binding` handle.
+    /// Returns `None` when no binding with that name is visible. Used on the
+    /// hot path of reading a plain variable; `Value::Moved` is returned as-is
+    /// so callers keep their own moved-value diagnostics.
+    #[inline]
+    pub(crate) fn read_binding(&self, name: &str) -> Option<Value> {
+        for scope in self.scopes.iter().rev() {
+            for (n, b) in scope.iter().rev() {
+                if &**n == name {
+                    return Some(b.slot.borrow().clone());
+                }
+            }
+        }
+        self.globals.get(name).map(|b| b.read())
+    }
+
+    /// Like [`Self::lookup_binding`], but also hands back the binding's own
+    /// name handle so callers (`Place::Slot`) can reuse it instead of
+    /// allocating a new `Rc<str>` on every assignment or method call.
+    pub(crate) fn lookup_binding_named(&self, name: &str) -> Option<(Rc<str>, Binding)> {
+        for scope in self.scopes.iter().rev() {
+            for (n, b) in scope.iter().rev() {
+                if &**n == name {
+                    return Some((n.clone(), b.clone()));
+                }
+            }
+        }
+        self.globals
+            .get(name)
+            .map(|b| (Rc::from(name), b.clone()))
+    }
+
     fn is_local_binding(&self, name: &str) -> bool {
         for scope in self.scopes.iter().rev() {
             for (n, _) in scope.iter().rev() {
@@ -1050,6 +1134,20 @@ impl Interpreter {
             }
         }
         false
+    }
+
+    /// True when a field-access base is `self` or a plain local variable, so
+    /// the whole `base.field` chain is a value field access and never a path
+    /// into a module, namespace or type (`std.io.println`, `Self::new`).
+    fn field_base_is_local(&self, base: &Node, src: &str) -> bool {
+        match base.kind {
+            NodeKind::ExprSelf => first_token(base)
+                .map(|t| t.text(src) == "self")
+                .unwrap_or(false),
+            _ => plain_single_path(base, src)
+                .map(|name| self.is_local_binding(name))
+                .unwrap_or(false),
+        }
     }
 
     pub(crate) fn define(&mut self, name: Rc<str>, value: Value, mutable: bool) {
@@ -1075,6 +1173,17 @@ impl Interpreter {
 
     fn current_type(&self) -> Option<Rc<str>> {
         self.current_self_type.last().cloned()
+    }
+
+    /// Returns the `Rc<str>` for a dynamic type name, reusing the cached
+    /// allocation when the same type already had a method called on it.
+    fn self_type_rc(&mut self, name: &str) -> Rc<str> {
+        if let Some((_, rc)) = self.type_name_cache.iter().find(|(k, _)| k == name) {
+            return rc.clone();
+        }
+        let rc: Rc<str> = Rc::from(name);
+        self.type_name_cache.push((name.to_string(), rc.clone()));
+        rc
     }
 
     // ------------------------------------------------------------------
@@ -1112,9 +1221,9 @@ impl Interpreter {
     }
 
     pub(crate) fn eval_stmt(&mut self, stmt: &Node) -> EvalResult {
-        let src = self.source.clone();
         match stmt.kind {
             NodeKind::LetStmt => {
+                let src = self.source.clone();
                 let mutable = stmt
                     .children
                     .iter()
@@ -1146,19 +1255,23 @@ impl Interpreter {
                 Ok(Value::Unit)
             }
             NodeKind::AssignStmt => {
-                let nodes: Vec<&Node> = stmt.children.iter().filter_map(|e| e.as_node()).collect();
-                if nodes.len() < 2 {
-                    return Err(Signal::error("malformed assignment", Some(stmt.span)));
+                // Fast path: `x = expr` and `x op= expr` on a plain mutable
+                // variable, without building a `Place` or cloning strings.
+                if let Some(result) = self.eval_plain_assign(stmt) {
+                    return result;
                 }
-                let lhs = nodes[0];
-                let rhs = nodes[1];
+                let src = self.source.clone();
+                let mut kids = stmt.children.iter().filter_map(|e| e.as_node());
+                let (Some(lhs), Some(rhs)) = (kids.next(), kids.next()) else {
+                    return Err(Signal::error("malformed assignment", Some(stmt.span)));
+                };
                 let op = stmt
                     .children
                     .iter()
                     .filter_map(|e| e.as_token())
                     .next()
-                    .map(|t| t.text(&src).to_string())
-                    .unwrap_or_else(|| "=".to_string());
+                    .map(|t| t.text(&src))
+                    .unwrap_or("=");
                 let place = self.place_of(lhs)?.ok_or_else(|| {
                     Signal::error(
                         "left-hand side of an assignment must be a variable, field, or index",
@@ -1169,11 +1282,11 @@ impl Interpreter {
                     self.eval_expr(rhs)?
                 } else {
                     let op_base = &op[..op.len().saturating_sub(1)];
-                    let cur = place.read().map_err(Signal::Throw)?;
+                    let cur = place.read().map_err(Signal::from)?;
                     let val = self.eval_expr(rhs)?;
                     self.apply_binop(op_base, cur, val, stmt.span)?
                 };
-                place.write(new_value).map_err(Signal::Throw)?;
+                place.write(new_value).map_err(Signal::from)?;
                 Ok(Value::Unit)
             }
             NodeKind::ExpectStmt => {
@@ -1203,7 +1316,7 @@ impl Interpreter {
                 } else {
                     "expectation failed".to_string()
                 };
-                Err(Signal::Throw(RtError::expect(msg, Some(stmt.span))))
+                Err(Signal::throw(RtError::expect(msg, Some(stmt.span))))
             }
             NodeKind::ExprStmt => {
                 let expr = first_node(stmt)
@@ -1217,6 +1330,57 @@ impl Interpreter {
         }
     }
 
+    /// Fast path for `x = expr` and `x op= expr` where `x` is a plain mutable
+    /// variable. Returns `None` for every other shape (field/index targets,
+    /// immutable or moved bindings, malformed statements) so the general
+    /// assignment path runs and reports its usual diagnostics.
+    fn eval_plain_assign(&mut self, stmt: &Node) -> Option<EvalResult> {
+        let mut kids = stmt.children.iter().filter_map(|e| e.as_node());
+        let (lhs, rhs) = (kids.next()?, kids.next()?);
+        if kids.next().is_some() || lhs.kind != NodeKind::ExprPath {
+            return None;
+        }
+        let slot = {
+            let name = plain_single_path(lhs, &self.source)?;
+            let b = self.lookup_binding(name)?;
+            if !b.mutable {
+                return None;
+            }
+            b.slot.clone()
+        };
+        let op = stmt
+            .children
+            .iter()
+            .filter_map(|e| e.as_token())
+            .find(|t| is_assign_op(t.kind))
+            .map(|t| t.kind.name())
+            .unwrap_or("=");
+        if op == "=" {
+            let value = match self.eval_expr(rhs) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            *slot.borrow_mut() = value;
+            return Some(Ok(Value::Unit));
+        }
+        let op_base = op.strip_suffix('=')?;
+        let current = slot.borrow().clone();
+        if matches!(current, Value::Moved) {
+            // Let the general path report the moved-value error.
+            return None;
+        }
+        let value = match self.eval_expr(rhs) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let new_value = match self.apply_binop(op_base, current, value, stmt.span) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        *slot.borrow_mut() = new_value;
+        Some(Ok(Value::Unit))
+    }
+
     // ------------------------------------------------------------------
     // Expressions
     // ------------------------------------------------------------------
@@ -1225,6 +1389,53 @@ impl Interpreter {
         // Web builds run with a wall-clock budget so a runaway loop becomes a
         // runtime error instead of a frozen page (see `crate::web`).
         crate::web::check_budget(node.span)?;
+        // Hot-path dispatch before the source `Rc` is cloned: these node kinds
+        // make up most of what a running program evaluates.
+        match node.kind {
+            NodeKind::LitInt => {
+                let tok = first_token(node)
+                    .ok_or_else(|| Signal::error("missing integer literal", Some(node.span)))?;
+                return Ok(Value::Int(parse_int_token(tok.text(&self.source), tok.span)?));
+            }
+            NodeKind::ExprPath => {
+                // Fast path: a plain name is almost always a local variable.
+                if let Some(name) = plain_single_path(node, &self.source) {
+                    if let Some(v) = self.read_binding(name) {
+                        if matches!(v, Value::Moved) {
+                            return Err(Signal::error(
+                                format!("use of moved value `{}`", name),
+                                Some(node.span),
+                            ));
+                        }
+                        return Ok(v);
+                    }
+                }
+            }
+            NodeKind::ExprBinary => return self.eval_binary(node),
+            NodeKind::ExprParen => {
+                let inner = first_node(node)
+                    .ok_or_else(|| Signal::error("empty parentheses", Some(node.span)))?;
+                return self.eval_expr(inner);
+            }
+            NodeKind::ExprSelf => {
+                // Fast path: `self` inside a method is always a local binding.
+                if first_token(node)
+                    .map(|t| t.text(&self.source) == "self")
+                    .unwrap_or(false)
+                {
+                    if let Some(v) = self.read_binding("self") {
+                        if matches!(v, Value::Moved) {
+                            return Err(Signal::error(
+                                "use of moved value `self`",
+                                Some(node.span),
+                            ));
+                        }
+                        return Ok(v);
+                    }
+                }
+            }
+            _ => {}
+        }
         let src = self.source.clone();
         match node.kind {
             NodeKind::LitInt | NodeKind::LitFloat | NodeKind::LitStr | NodeKind::LitRawStr
@@ -1264,8 +1475,10 @@ impl Interpreter {
                 self.resolve_path_value(&segs, Some(node.span))
             }
             NodeKind::ExprSelf => {
-                let text = first_token(node).map(|t| t.text(&src).to_string()).unwrap_or_default();
-                if text == "Self" {
+                if first_token(node)
+                    .map(|t| t.text(&src) == "Self")
+                    .unwrap_or(false)
+                {
                     return Err(Signal::error(
                         "`Self` is a type, not a value; use `Self::...` or a constructor",
                         Some(node.span),
@@ -1284,22 +1497,26 @@ impl Interpreter {
                 ))
             }
             NodeKind::ExprField => {
-                if let Some(segs) = self.flatten_path(node) {
-                    if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
-                        return self.resolve_path_value(&segs, Some(node.span));
-                    }
-                }
+                // A field on a local variable or `self` is never a module path:
+                // skip `flatten_path`, which allocates a `String` per segment.
                 let base = first_node(node)
                     .ok_or_else(|| Signal::error("malformed field access", Some(node.span)))?;
+                if !self.field_base_is_local(base, &src) {
+                    if let Some(segs) = self.flatten_path(node) {
+                        if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
+                            return self.resolve_path_value(&segs, Some(node.span));
+                        }
+                    }
+                }
                 let base_val = self.eval_expr(base)?;
                 let field = node
                     .children
                     .iter()
                     .filter_map(|e| e.as_token())
                     .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
-                    .map(|t| t.text(&src).to_string())
+                    .map(|t| t.text(&src))
                     .ok_or_else(|| Signal::error("field name expected", Some(node.span)))?;
-                self.field_get(&base_val, &field, node.span)
+                self.field_get(&base_val, field, node.span)
             }
             NodeKind::ExprPathAccess | NodeKind::ExprTurbofish => {
                 if let Some(segs) = self.flatten_path(node) {
@@ -1751,6 +1968,85 @@ impl Interpreter {
                 Some(node.span),
             )),
         }
+    }
+
+    /// Evaluates a binary expression. The operator text comes from the token
+    /// kind (`TokenKind::name` spells every operator exactly like its source
+    /// text), so no `String` is allocated per operator, and the common
+    /// `Int op Int` cases are computed without going through `apply_binop`.
+    fn eval_binary(&mut self, node: &Node) -> EvalResult {
+        let mut kids = node.children.iter().filter_map(|e| e.as_node());
+        let (Some(lhs_node), Some(rhs_node)) = (kids.next(), kids.next()) else {
+            return Err(Signal::error("malformed binary expression", Some(node.span)));
+        };
+        let op = node
+            .children
+            .iter()
+            .filter_map(|e| e.as_token())
+            .next()
+            .map(|t| t.kind.name())
+            .unwrap_or("");
+        if op == "&&" || op == "||" {
+            let lhs = self.eval_expr(lhs_node)?;
+            let lb = lhs.as_bool().ok_or_else(|| {
+                Signal::error(
+                    format!(
+                        "operator `{}` requires Bool operands, found `{}`",
+                        op,
+                        lhs.type_name()
+                    ),
+                    Some(lhs_node.span),
+                )
+            })?;
+            if op == "&&" && !lb {
+                return Ok(Value::Bool(false));
+            }
+            if op == "||" && lb {
+                return Ok(Value::Bool(true));
+            }
+            let rhs = self.eval_expr(rhs_node)?;
+            let rb = rhs.as_bool().ok_or_else(|| {
+                Signal::error(
+                    format!(
+                        "operator `{}` requires Bool operands, found `{}`",
+                        op,
+                        rhs.type_name()
+                    ),
+                    Some(rhs_node.span),
+                )
+            })?;
+            return Ok(Value::Bool(rb));
+        }
+        let lhs = self.eval_expr(lhs_node)?;
+        let rhs = self.eval_expr(rhs_node)?;
+        if let (Value::Int(a), Value::Int(b)) = (&lhs, &rhs) {
+            let (a, b) = (*a, *b);
+            match op {
+                "+" => {
+                    return a.checked_add(b).map(Value::Int).ok_or_else(|| {
+                        Signal::panic("attempt to add with overflow", Some(node.span))
+                    })
+                }
+                "-" => {
+                    return a.checked_sub(b).map(Value::Int).ok_or_else(|| {
+                        Signal::panic("attempt to subtract with overflow", Some(node.span))
+                    })
+                }
+                "*" => {
+                    return a.checked_mul(b).map(Value::Int).ok_or_else(|| {
+                        Signal::panic("attempt to multiply with overflow", Some(node.span))
+                    })
+                }
+                "<" => return Ok(Value::Bool(a < b)),
+                "<=" => return Ok(Value::Bool(a <= b)),
+                ">" => return Ok(Value::Bool(a > b)),
+                ">=" => return Ok(Value::Bool(a >= b)),
+                "==" => return Ok(Value::Bool(a == b)),
+                "!=" => return Ok(Value::Bool(a != b)),
+                _ => {}
+            }
+        }
+        self.apply_binop(op, lhs, rhs, node.span)
     }
 
     fn eval_literal(&mut self, node: &Node, src: &str) -> EvalResult {
@@ -2510,7 +2806,7 @@ impl Interpreter {
         name: &str,
         span: Option<Span>,
     ) -> EvalResult {
-        self.ensure_module_consts(m).map_err(Signal::Throw)?;
+        self.ensure_module_consts(m).map_err(Signal::from)?;
         if m == self.current_module {
             if let Some(b) = self.globals.get(name) {
                 return Ok(b.read());
@@ -2533,7 +2829,7 @@ impl Interpreter {
 
     /// Like [`Interpreter::ensure_module_consts`] but returns a runtime signal.
     fn activate_module_consts(&mut self, m: usize) -> Result<(), Signal> {
-        self.ensure_module_consts(m).map_err(Signal::Throw)
+        self.ensure_module_consts(m).map_err(Signal::from)
     }
 
     /// Evaluates the `const` items of module `m` once.
@@ -2734,8 +3030,7 @@ impl Interpreter {
         {
             let src = self.source.clone();
             if let Some(name) = plain_single_path(callee, &src) {
-                if let Some(b) = self.lookup_binding(name) {
-                    let v = b.read();
+                if let Some(v) = self.read_binding(name) {
                     return self.callee_from_value(v, callee.span);
                 }
                 if let Some(def) = self.prog.fns.get(name).cloned() {
@@ -3091,14 +3386,43 @@ impl Interpreter {
             .iter()
             .filter_map(|e| e.as_node())
             .find(|n| n.kind == NodeKind::Block);
-        let args = self.parse_arg_specs(arg_list, trailing);
+        // Fast path: a direct call to a module function with plain read-only
+        // parameters and positional arguments (`add3(i, 1, 2)`). It skips the
+        // `ArgSpec` list, pattern matching and the generic binding plans.
+        if trailing.is_none() && callee.kind == NodeKind::ExprPath {
+            if let Some(def) = self.direct_fn_callee(callee) {
+                if self.fn_has_simple_params(&def)
+                    && positional_args_only(arg_list, def.params.len())
+                {
+                    return self.call_user_fn_plain(&def, self.current_module, arg_list, node.span);
+                }
+            }
+        }
+        // A call without arguments (`c.bump()`, `next()`) needs no `ArgSpec`
+        // vector at all.
+        let has_args = trailing.is_some()
+            || arg_list
+                .children
+                .iter()
+                .any(|e| e.as_node().map(|n| n.kind == NodeKind::Arg).unwrap_or(false));
+        let args = if has_args {
+            self.parse_arg_specs(arg_list, trailing)
+        } else {
+            Vec::new()
+        };
         // Method call? (`recv.method(...)`)
         if callee.kind == NodeKind::ExprField {
-            let is_path = match self.flatten_path(callee) {
-                Some(segs) => {
-                    !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0])
-                }
-                None => false,
+            // `recv.method(...)` is a method call when the receiver is a local
+            // variable; only other shapes need the path flattened (which
+            // allocates a `String` per segment).
+            let is_path = match first_node(callee).and_then(|b| plain_single_path(b, &self.source)) {
+                Some(first) => first != "self" && !self.is_local_binding(first),
+                None => match self.flatten_path(callee) {
+                    Some(segs) => {
+                        !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0])
+                    }
+                    None => false,
+                },
             };
             if !is_path {
                 let base = first_node(callee)
@@ -3109,14 +3433,14 @@ impl Interpreter {
                     .iter()
                     .filter_map(|e| e.as_token())
                     .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
-                    .map(|t| t.text(&src).to_string())
+                    .map(|t| t.text(&src))
                     .ok_or_else(|| Signal::error("method name expected", Some(callee.span)))?;
                 let place = self.place_of(base)?;
                 let recv = match &place {
-                    Some(p) => p.read().map_err(Signal::Throw)?,
+                    Some(p) => p.read().map_err(Signal::from)?,
                     None => self.eval_expr(base)?,
                 };
-                return self.call_method(recv, place, &method, &args, node.span);
+                return self.call_method(recv, place, method, &args, node.span);
             }
         }
         let target = self.resolve_callee(callee)?;
@@ -3144,6 +3468,98 @@ impl Interpreter {
         }
     }
 
+    /// Resolves a plain-name callee (`f(...)`) to a module function when the
+    /// name is not shadowed by a local or global binding.
+    fn direct_fn_callee(&self, callee: &Node) -> Option<Rc<FnDef>> {
+        let name = plain_single_path(callee, &self.source)?;
+        if self.is_local_binding(name) || self.globals.contains_key(name) {
+            return None;
+        }
+        self.prog.fns.get(name).cloned()
+    }
+
+    /// True when `name` is a known unit variant: pattern matching treats such
+    /// a name as a variant pattern, not as a binding.
+    fn is_unit_variant_name(&self, name: &str) -> bool {
+        let Some(entries) = self.prog.variant_index.get(name) else {
+            return false;
+        };
+        entries.iter().any(|(e, v)| {
+            self.prog
+                .find_variant(e, v)
+                .map(|vd| matches!(vd.kind, crate::program::VariantKind::Unit))
+                .unwrap_or(false)
+        })
+    }
+
+    /// True when a function takes no `self` and every parameter is a plain
+    /// read-only binding (`x: T`), so a call can install arguments directly
+    /// instead of running pattern matching and binding plans.
+    fn fn_has_simple_params(&self, def: &FnDef) -> bool {
+        def.self_mode.is_none() && self.params_are_simple(def)
+    }
+
+    /// True when every parameter is a plain read-only binding (`x: T`). Used
+    /// for the direct-call and method-call fast paths.
+    fn params_are_simple(&self, def: &FnDef) -> bool {
+        def.params.iter().all(|p| {
+            p.mode == ParamMode::Read
+                && p.pattern.kind == NodeKind::PatPath
+                && p.pattern.child_node(NodeKind::PatPayload).is_none()
+                && match p.name.as_deref() {
+                    Some(name) => !self.is_unit_variant_name(name),
+                    None => false,
+                }
+        })
+    }
+
+    /// Calls a module function whose parameters are all plain read-only
+    /// bindings, with positional argument expressions. Argument evaluation
+    /// order and scoping match `call_user_fn_exprs`: every argument is
+    /// evaluated in the caller's scopes before the callee frame replaces them.
+    fn call_user_fn_plain(
+        &mut self,
+        def: &Rc<FnDef>,
+        module: usize,
+        arg_list: &Node,
+        span: Span,
+    ) -> EvalResult {
+        self.check_call_depth(span)?;
+        self.activate_module_consts(module)?;
+        let mut values = Vec::with_capacity(def.params.len());
+        for el in arg_list.children.iter() {
+            let Some(arg) = el.as_node() else { continue };
+            if arg.kind != NodeKind::Arg {
+                continue;
+            }
+            let Some(expr) = first_node(arg) else { continue };
+            values.push(self.eval_expr(expr)?);
+        }
+        debug_assert_eq!(values.len(), def.params.len());
+        let saved_scopes = std::mem::replace(&mut self.scopes, Vec::with_capacity(1));
+        let mut frame = Vec::with_capacity(def.params.len());
+        for (p, v) in def.params.iter().zip(values) {
+            let name = p.name.clone().expect("simple parameter has a name");
+            frame.push((name, Binding::new(v, false)));
+        }
+        self.scopes.push(frame);
+        let body = def.body.clone();
+        self.fn_depth += 1;
+        let prev_module = self.switch_module(module);
+        let mut result = self.eval_block(&body);
+        self.switch_module(prev_module);
+        self.fn_depth -= 1;
+        self.scopes = saved_scopes;
+        if let Err(Signal::Throw(e)) = &mut result {
+            e.tag_module(module);
+        }
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
     fn call_method(
         &mut self,
         recv: Value,
@@ -3152,9 +3568,32 @@ impl Interpreter {
         args: &[ArgSpec],
         span: Span,
     ) -> EvalResult {
-        let type_name = recv.type_name().to_string();
-        if let Some((module, def)) = self.find_method(&type_name, name) {
+        let type_name = recv.type_name();
+        if let Some((module, def)) = self.find_method(type_name, name) {
             let mode = def.self_mode.unwrap_or(ParamMode::Read);
+            // Fast path: plain positional arguments to a method whose
+            // parameters are all read-only bindings (`c.bump()`, `c.get()`).
+            // Skips the `SelfArg` enum, the binding plans and the writeback
+            // vectors of the generic call path.
+            if mode != ParamMode::Sink
+                && args.len() == def.params.len()
+                && args.iter().all(|a| a.name.is_none() && !a.is_block)
+                && self.params_are_simple(&def)
+            {
+                if mode == ParamMode::Inout && recv_place.is_none() {
+                    return Err(Signal::error(
+                        format!(
+                            "cannot call `inout self` method `{}` on a temporary value",
+                            name
+                        ),
+                        Some(span),
+                    ));
+                }
+                let self_type = self.self_type_rc(type_name);
+                return self.call_method_plain(
+                    &def, self_type, module, recv, recv_place, args, span,
+                );
+            }
             let self_arg = match mode {
                 ParamMode::Read => SelfArg::Value(recv.clone()),
                 ParamMode::Inout => match recv_place.clone() {
@@ -3176,7 +3615,7 @@ impl Interpreter {
             };
             return self.call_user_fn_exprs(
                 &def,
-                Some(Rc::from(type_name.as_str())),
+                Some(Rc::from(type_name)),
                 module,
                 Some(self_arg),
                 args,
@@ -3184,11 +3623,111 @@ impl Interpreter {
             );
         }
         let values = self.eval_args_plain(args)?;
+        // In-place container mutation: when the receiver is a mutable variable
+        // holding a list, map, set or string builder and the method mutates
+        // it, move the value out of its slot first. The builtin then owns the
+        // only reference, so `Rc::make_mut` inside `methods.rs` updates the
+        // container in place instead of copying it on every call. Every
+        // method accepted by `in_place_mutator` always reports its updated
+        // receiver, so the slot is always filled again. If the call fails the
+        // error aborts the program (Cantle has no catch), so a temporarily
+        // emptied slot can never be observed.
+        let mut emptied = false;
+        if in_place_mutator(name)
+            && matches!(
+                recv,
+                Value::List(_) | Value::Map(_) | Value::Set(_) | Value::StrBuilder(_)
+            )
+        {
+            if let Some(Place::Slot {
+                slot,
+                mutable: true,
+                ..
+            }) = &recv_place
+            {
+                *slot.borrow_mut() = Value::Moved;
+                emptied = true;
+            }
+        }
         let out = self.builtin_method(recv, name, values, span)?;
+        debug_assert!(
+            !emptied || out.updated_recv.is_some(),
+            "in-place mutator `{}` did not report an updated receiver",
+            name
+        );
         if let (Some(updated), Some(place)) = (out.updated_recv, recv_place) {
-            place.write(updated).map_err(Signal::Throw)?;
+            place.write(updated).map_err(Signal::from)?;
         }
         Ok(out.value)
+    }
+
+    /// Fast path for a method call whose receiver is read or `inout` and whose
+    /// parameters are all plain read-only bindings, called with positional
+    /// arguments. Semantics mirror `call_user_fn_exprs`: arguments are
+    /// evaluated in the caller's scopes, then the callee gets a fresh frame
+    /// holding `self` and the parameters; an `inout self` cell is written back
+    /// to the receiver's place after the body runs, error or not.
+    #[allow(clippy::too_many_arguments)]
+    fn call_method_plain(
+        &mut self,
+        def: &Rc<FnDef>,
+        self_type: Rc<str>,
+        module: usize,
+        recv: Value,
+        recv_place: Option<Place>,
+        args: &[ArgSpec],
+        span: Span,
+    ) -> EvalResult {
+        self.check_call_depth(span)?;
+        self.activate_module_consts(module)?;
+        let mut values = Vec::with_capacity(def.params.len());
+        for a in args {
+            values.push(self.eval_expr(a.node)?);
+        }
+        let mode = def.self_mode.unwrap_or(ParamMode::Read);
+        let saved_scopes = std::mem::replace(&mut self.scopes, Vec::with_capacity(1));
+        let mut frame = Vec::with_capacity(def.params.len() + 1);
+        let writeback: Option<(Rc<RefCell<Value>>, Place)> = if mode == ParamMode::Inout {
+            let place = recv_place.expect("inout self requires a receiver place");
+            let cell = Rc::new(RefCell::new(recv));
+            frame.push((
+                self.self_name.clone(),
+                Binding {
+                    slot: cell.clone(),
+                    mutable: true,
+                },
+            ));
+            Some((cell, place))
+        } else {
+            frame.push((self.self_name.clone(), Binding::new(recv, false)));
+            None
+        };
+        for (p, v) in def.params.iter().zip(values) {
+            let name = p.name.clone().expect("simple parameter has a name");
+            frame.push((name, Binding::new(v, false)));
+        }
+        self.scopes.push(frame);
+        let body = def.body.clone();
+        self.current_self_type.push(self_type);
+        self.fn_depth += 1;
+        let prev_module = self.switch_module(module);
+        let mut result = self.eval_block(&body);
+        self.switch_module(prev_module);
+        self.fn_depth -= 1;
+        self.current_self_type.pop();
+        self.scopes = saved_scopes;
+        if let Err(Signal::Throw(e)) = &mut result {
+            e.tag_module(module);
+        }
+        if let Some((cell, place)) = writeback {
+            let v = cell.borrow().clone();
+            place.write(v).map_err(Signal::from)?;
+        }
+        match result {
+            Ok(v) => Ok(v),
+            Err(Signal::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3279,7 +3818,7 @@ impl Interpreter {
                             Some(a.node.span),
                         )
                     })?;
-                    let value = place.read().map_err(Signal::Throw)?;
+                    let value = place.read().map_err(Signal::from)?;
                     plans.push(Plan::Inout { place, value });
                 }
                 ParamMode::Sink => {
@@ -3387,7 +3926,7 @@ impl Interpreter {
             match sa {
                 SelfArg::Value(v) => self_value = Some(v),
                 SelfArg::Place(p) => {
-                    let v = p.read().map_err(Signal::Throw)?;
+                    let v = p.read().map_err(Signal::from)?;
                     self_value = Some(v);
                     self_writeback = Some(p);
                 }
@@ -3424,11 +3963,11 @@ impl Interpreter {
                 self.scopes
                     .last_mut()
                     .unwrap()
-                    .push((Rc::from("self"), Binding { slot: cell.clone(), mutable: true }));
+                    .push((self.self_name.clone(), Binding { slot: cell.clone(), mutable: true }));
                 writebacks.push((cell, p));
             } else {
                 let mutable = self_moved.is_some();
-                self.define(Rc::from("self"), v, mutable);
+                self.define(self.self_name.clone(), v, mutable);
                 if let Some(p) = self_moved {
                     moved_places.push(p);
                 }
@@ -3454,7 +3993,7 @@ impl Interpreter {
         }
         for (cell, place) in writebacks {
             let v = cell.borrow().clone();
-            place.write(v).map_err(Signal::Throw)?;
+            place.write(v).map_err(Signal::from)?;
         }
         for p in moved_places {
             p.mark_moved();
@@ -3494,7 +4033,7 @@ impl Interpreter {
         // (lexical scoping) while module globals stay reachable.
         let caller_scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
         if let Some(v) = self_val {
-            self.define(Rc::from("self"), v, false);
+            self.define(self.self_name.clone(), v, false);
         }
         let mut bind_err = None;
         let pat_src = self.module_source(module);
@@ -4233,19 +4772,16 @@ impl Interpreter {
     // ------------------------------------------------------------------
 
     fn eval_condition(&mut self, cond: &Node) -> Result<Option<Vec<(Rc<str>, Value)>>, Signal> {
-        let src = self.source.clone();
-        let nodes: Vec<&Node> = cond.children.iter().filter_map(|e| e.as_node()).collect();
         let has_let = cond
             .children
             .iter()
             .filter_map(|e| e.as_token())
-            .any(|t| t.text(&src) == "let");
+            .any(|t| t.kind == TokenKind::KwLet);
         if has_let {
-            if nodes.len() < 2 {
+            let mut nodes = cond.children.iter().filter_map(|e| e.as_node());
+            let (Some(pat), Some(expr)) = (nodes.next(), nodes.next()) else {
                 return Err(Signal::error("malformed `if let` condition", Some(cond.span)));
-            }
-            let pat = nodes[0];
-            let expr = nodes[1];
+            };
             let val = self.eval_expr(expr)?;
             let mut binds = Vec::new();
             if self.match_pattern(pat, &val, &mut binds)? {
@@ -4254,8 +4790,12 @@ impl Interpreter {
                 Ok(None)
             }
         } else {
-            let expr = nodes
-                .first()
+            // Common case: a plain Bool expression. No `Vec` is allocated.
+            let expr = cond
+                .children
+                .iter()
+                .filter_map(|e| e.as_node())
+                .next()
                 .ok_or_else(|| Signal::error("condition expression expected", Some(cond.span)))?;
             let val = self.eval_expr(expr)?;
             match val.as_bool() {
@@ -4562,10 +5102,10 @@ impl Interpreter {
             NodeKind::ExprPath => {
                 // Fast path: a plain name, resolved without building path strings.
                 if let Some(name) = plain_single_path(node, &src) {
-                    return Ok(self.lookup_binding(name).map(|b| Place::Slot {
-                        slot: b.slot.clone(),
+                    return Ok(self.lookup_binding_named(name).map(|(n, b)| Place::Slot {
+                        slot: b.slot,
                         mutable: b.mutable,
-                        name: Rc::from(name),
+                        name: n,
                         span: Some(node.span),
                     }));
                 }
@@ -4591,7 +5131,7 @@ impl Interpreter {
                     return Ok(Some(Place::Slot {
                         slot: b.slot.clone(),
                         mutable: b.mutable,
-                        name: Rc::from("self"),
+                        name: self.self_name.clone(),
                         span: Some(node.span),
                     }));
                 }
@@ -4617,13 +5157,17 @@ impl Interpreter {
                 Ok(None)
             }
             NodeKind::ExprField => {
-                if let Some(segs) = self.flatten_path(node) {
-                    if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
-                        return Ok(None);
-                    }
-                }
                 let base = first_node(node)
                     .ok_or_else(|| Signal::error("malformed field access", Some(node.span)))?;
+                // A field on a local variable or `self` needs no path
+                // flattening (which would allocate a `String` per segment).
+                if !self.field_base_is_local(base, &src) {
+                    if let Some(segs) = self.flatten_path(node) {
+                        if !segs.is_empty() && segs[0] != "self" && !self.is_local_binding(&segs[0]) {
+                            return Ok(None);
+                        }
+                    }
+                }
                 let Some(base_place) = self.place_of(base)? else {
                     return Ok(None);
                 };
@@ -4632,11 +5176,11 @@ impl Interpreter {
                     .iter()
                     .filter_map(|e| e.as_token())
                     .find(|t| t.kind == TokenKind::Ident || t.kind.is_keyword())
-                    .map(|t| t.text(&src).to_string())
+                    .map(|t| t.text(&src))
                     .ok_or_else(|| Signal::error("field name expected", Some(node.span)))?;
                 Ok(Some(Place::Field {
                     base: Box::new(base_place),
-                    field: Rc::from(field.as_str()),
+                    field: Rc::from(field),
                     span: Some(node.span),
                 }))
             }
@@ -4671,7 +5215,7 @@ impl Interpreter {
                     return Ok(None);
                 };
                 for idx_node in &nodes[1..] {
-                    let cur = place.read().map_err(Signal::Throw)?;
+                    let cur = place.read().map_err(Signal::from)?;
                     let idx = self.eval_expr(idx_node)?;
                     if matches!(cur.deref_ref(), Value::Map(_)) {
                         place = Place::MapKey {
@@ -4887,6 +5431,74 @@ fn loop_label_matches(signal_label: &Option<String>, loop_label: Option<&str>) -
     }
 }
 
+/// True for the assignment operator tokens (`=`, `+=`, `<<=`, ...).
+fn is_assign_op(kind: TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(
+        kind,
+        Eq | PlusEq
+            | MinusEq
+            | StarEq
+            | SlashEq
+            | PercentEq
+            | AmpEq
+            | PipeEq
+            | CaretEq
+            | ShlEq
+            | ShrEq
+    )
+}
+
+/// Builtin methods that mutate their receiver container in place and always
+/// return the updated receiver in `MethodOut::updated_recv`. Only these may
+/// have their receiver moved out of its slot for the duration of the call
+/// (see `call_method`), which lets `Rc::make_mut` update the container
+/// without copying it.
+fn in_place_mutator(name: &str) -> bool {
+    matches!(
+        name,
+        "push" | "append_item"
+            | "pop"
+            | "insert"
+            | "remove"
+            | "clear"
+            | "sort"
+            | "sort_by"
+            | "reverse"
+            | "extend"
+            | "swap"
+            | "push_str"
+            | "append"
+            | "push_char"
+    )
+}
+
+/// True when `arg_list` holds exactly `expected` arguments and every one of
+/// them is a plain positional expression: no `name: value` (no `:` token) and
+/// no block argument.
+fn positional_args_only(arg_list: &Node, expected: usize) -> bool {
+    let mut count = 0usize;
+    for el in arg_list.children.iter() {
+        let Some(arg) = el.as_node() else { continue };
+        if arg.kind != NodeKind::Arg {
+            continue;
+        }
+        let mut nodes = 0usize;
+        for c in arg.children.iter() {
+            match c {
+                Element::Token(t) if t.kind == TokenKind::Colon => return false,
+                Element::Token(_) => {}
+                Element::Node(_) => nodes += 1,
+            }
+        }
+        if nodes != 1 {
+            return false;
+        }
+        count += 1;
+    }
+    count == expected
+}
+
 fn unwrap_borrow(node: &Node) -> &Node {
     if node.kind == NodeKind::ExprUnary {
         if let Some(t) = first_token(node) {
@@ -4927,6 +5539,15 @@ pub(crate) fn is_pattern_node(kind: NodeKind) -> bool {
 }
 
 pub(crate) fn parse_int_token(text: &str, span: Span) -> Result<i64, Signal> {
+    // Fast path: a plain decimal literal without underscores or a prefix.
+    // Up to 18 digits always fit in an `i64`, so the result is exact.
+    if !text.is_empty() && text.len() <= 18 && text.bytes().all(|b| b.is_ascii_digit()) {
+        let mut value: i64 = 0;
+        for b in text.bytes() {
+            value = value * 10 + i64::from(b - b'0');
+        }
+        return Ok(value);
+    }
     let clean: String = text.chars().filter(|c| *c != '_').collect();
     let (radix, digits): (u32, &str) = if let Some(r) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
         (16, r)

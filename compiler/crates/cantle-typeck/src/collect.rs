@@ -10,6 +10,7 @@ use cantle_parser::{Node, NodeKind, Tree};
 
 use crate::builtins;
 use crate::codes;
+use crate::effects;
 use crate::syntax::*;
 use crate::types::*;
 
@@ -39,6 +40,14 @@ pub struct FnSig {
     pub ret: Ty,
     /// False when the return type was omitted or failed to parse.
     pub ret_annotated: bool,
+    /// True when the item carries the `@noalloc` attribute: the function and
+    /// everything it calls must not allocate on the heap (`E0421`).
+    pub noalloc: bool,
+    /// Effect names listed in the `with` clause (`with io + grad` gives
+    /// `["io", "grad"]`); empty when the item has no clause.
+    pub effects: Vec<String>,
+    /// Span of the `with` clause, for effect diagnostics.
+    pub effect_span: Option<Span>,
     pub span: Span,
 }
 
@@ -49,6 +58,11 @@ impl FnSig {
         let mut v = self.impl_params.clone();
         v.extend(self.type_params.iter().cloned());
         v
+    }
+
+    /// True when the `with` clause lists `name`.
+    pub fn has_effect(&self, name: &str) -> bool {
+        self.effects.iter().any(|e| e == name)
     }
 }
 
@@ -678,6 +692,9 @@ impl<'a> Builder<'a> {
                             params: Vec::new(),
                             ret: Ty::Unit,
                             ret_annotated: false,
+                            noalloc: false,
+                            effects: Vec::new(),
+                            effect_span: None,
                             span: item.span,
                         },
                     );
@@ -1336,6 +1353,9 @@ impl<'a> Builder<'a> {
             params,
             ret,
             ret_annotated,
+            noalloc: effects::has_noalloc(node, self.src),
+            effects: effects::effect_names(node, self.src),
+            effect_span: effects::effect_span(node),
             span: node.span,
         }
     }

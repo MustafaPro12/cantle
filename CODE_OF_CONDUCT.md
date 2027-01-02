@@ -36,7 +36,7 @@ Bu Davranış Kuralları tüm proje alanlarında ve bir kişi projeyi kamuya aç
 
 ## Uygulama
 
-Taciz edici, rahatsız edici ya da başka türlü kabul edilemez davranışlar, proje bakımcılarına GitHub üzerinden (depo sahibi [@MustafaPro12](https://github.com/MustafaPro12)) bildirilebilir. Tüm şikâyetler hızlı ve adil biçimde incelenir ve araştırılır.
+Taciz edici, rahatsız edici ya da başka türlü kabul edilemez davranışlar, proje bakımcılarına GitHub üzerinden (depo sahibi [@UltraStudios-Company](https://github.com/UltraStudios-Company)) bildirilebilir. Tüm şikâyetler hızlı ve adil biçimde incelenir ve araştırılır.
 
 Tüm proje bakımcıları, her olayın bildiricisinin gizliliğine ve güvenliğine saygı göstermekle yükümlüdür.
 

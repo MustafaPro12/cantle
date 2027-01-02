@@ -9,7 +9,7 @@ Cantle şu anda 0.1 öncesi tasarım aşamasındadır. Henüz yayımlanmış bir
 Bir güvenlik açığı bulduysanız lütfen **herkese açık bir issue açmayın**. Bunun yerine:
 
 - GitHub'daki özel güvenlik bildirimi özelliğini kullanın ("Security" sekmesi → "Report a vulnerability"), ya da
-- Depo sahibi [@MustafaPro12](https://github.com/MustafaPro12) ile GitHub üzerinden özel olarak iletişime geçin.
+- Depo sahibi [@UltraStudios-Company](https://github.com/UltraStudios-Company) ile GitHub üzerinden özel olarak iletişime geçin.
 
 Bildiriminizde şunları ekleyin:
 
