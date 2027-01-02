@@ -16,9 +16,11 @@ mod toml;
 mod ui;
 mod web;
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use cantle_diag::{json_string, sort_diagnostics, Diagnostic, LineIndex, Renderer};
 use cantle_interp::{show, show_nested, Interpreter, LoadFailure, ModuleEnv, ModuleHost, RunError, Value};
@@ -112,9 +114,11 @@ USAGE
 COMMANDS
     Programs
         run [file|dir] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+                                      --no-check             skip the type checker
         serve [file|dir]              Alias for `run`: start a server example and keep it running
         eval \"<source>\"               Evaluate a source fragment or module and print the last value
         test [file.cnt|dir]           Run `test \"name\" {{ ... }}` blocks (default: tests/ or the package entry)
+                                      --no-check             skip the type checker
         repl                          Start the interactive REPL
     Interfaces
         ui run [file|dir]             Show a `std.ui` program in a native window, or render it
@@ -160,6 +164,7 @@ OPTIONS
     --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
     --no-types              `check`: skip the type checker (syntax diagnostics only)
     --types-only            `check`: report only type diagnostics
+    --no-check              `run`, `serve` and `test`: skip the type checker
     --registry <dir|url>    Use this package registry for the command
     -h, --help              Print help
     -V, --version           Print the version
@@ -649,20 +654,90 @@ fn project_root_or_error() -> Result<PathBuf, ExitCode> {
 }
 
 // ---------------------------------------------------------------------------
+// type checking before running
+// ---------------------------------------------------------------------------
+
+/// Parses `src` and runs the type checker on it. Syntax errors come first:
+/// when the source does not parse there is no tree for the type checker.
+fn type_check_source(file: &str, src: &str) -> Vec<Diagnostic> {
+    let r = parse(src, file);
+    if r.diagnostics.iter().any(|d| d.is_error()) {
+        return r.diagnostics;
+    }
+    cantle_typeck::check_with_report(&r.tree, src, file).0
+}
+
+/// The type diagnostics of one module: where it came from, its source (needed
+/// to render the snippets) and the diagnostics themselves.
+struct ModuleDiagnostics {
+    file: String,
+    source: Rc<str>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl ModuleDiagnostics {
+    fn errors(&self) -> usize {
+        self.diagnostics.iter().filter(|d| d.is_error()).count()
+    }
+}
+
+/// Type checks every module loaded for a program — the entry file and every
+/// module it imports, each once — and returns the modules that produced
+/// diagnostics, in load order.
+fn type_check_loaded(host: &Rc<RefCell<ModuleHost>>) -> Vec<ModuleDiagnostics> {
+    let host = host.borrow();
+    let mut out = Vec::new();
+    for m in &host.modules {
+        let mut diagnostics = type_check_source(&m.file, &m.source);
+        if diagnostics.is_empty() {
+            continue;
+        }
+        sort_diagnostics(&mut diagnostics);
+        out.push(ModuleDiagnostics {
+            file: m.file.clone(),
+            source: m.source.clone(),
+            diagnostics,
+        });
+    }
+    out
+}
+
+fn type_error_count(groups: &[ModuleDiagnostics]) -> usize {
+    groups.iter().map(|g| g.errors()).sum()
+}
+
+fn type_error_files(groups: &[ModuleDiagnostics]) -> usize {
+    groups.iter().filter(|g| g.errors() > 0).count()
+}
+
+/// Renders the diagnostics of every module that produced any.
+fn render_module_diagnostics(groups: &[ModuleDiagnostics]) -> String {
+    let mut out = String::new();
+    for g in groups {
+        out.push_str(&Renderer::new(&g.file, &g.source).render_all(&g.diagnostics));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // run
 // ---------------------------------------------------------------------------
 
 fn run_help() -> &'static str {
     "cantle run — execute a Cantle program with the tree-walking interpreter\n\n\
 USAGE\n    \
-    cantle run [file.cnt] [-- args...]\n\n\
+    cantle run [--no-check] [file.cnt] [-- args...]\n\n\
 Without a file, the `entry` of the nearest Cantle.toml is run; a directory runs\n\
 the entry of the Cantle.toml inside it. A file of `-` reads the program from\n\
 standard input. Everything after `--` is passed to the program as a list of\n\
 strings, read with `std.env.args()`.\n\n\
+TYPE CHECKING\n    \
+    The entry file and every module it imports are type checked before the\n    \
+    program starts. Type errors (`error[T0xxx]: ...`) are printed and nothing\n    \
+    runs; `--no-check` skips the checker and runs the program as it is.\n\n\
 EXIT CODES\n    \
     0   the program finished successfully\n    \
-    1   syntax error, import error or runtime error\n    \
+    1   syntax error, type error, import error or runtime error\n    \
     2   usage error, or the file could not be read\n    \
     70  panic (`panic(...)`, failed assert, out-of-bounds index, division by zero, ...)\n"
 }
@@ -671,6 +746,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let mut file: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
     let mut after = false;
+    let mut no_check = false;
     for a in args {
         if after {
             prog_args.push(a.clone());
@@ -678,13 +754,14 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
         match a.as_str() {
             "--" => after = true,
+            "--no-check" => no_check = true,
             "-h" | "--help" => {
                 print!("{}", run_help());
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') && s != "-" => {
                 eprintln!("error: unknown option `{}` for `cantle run`", s);
-                eprintln!("usage: cantle run [file.cnt] [-- args...]");
+                eprintln!("usage: cantle run [--no-check] [file.cnt] [-- args...]");
                 return ExitCode::from(2);
             }
             _ => {
@@ -790,6 +867,22 @@ fn cmd_run(args: &[String]) -> ExitCode {
     };
     for w in &loaded.warnings {
         eprintln!("warning: {}", w);
+    }
+    if !no_check {
+        let groups = type_check_loaded(&loaded.host);
+        if !groups.is_empty() {
+            eprint!("{}", render_module_diagnostics(&groups));
+        }
+        let errors = type_error_count(&groups);
+        if errors > 0 {
+            eprintln!(
+                "error: type checking found {} in {}; nothing was run",
+                plural(errors, "type error"),
+                plural(type_error_files(&groups), "file")
+            );
+            eprintln!("note: fix the errors, or pass `--no-check` to run without type checking");
+            return ExitCode::from(1);
+        }
     }
     let mut interp = Interpreter::with_host(loaded.host.clone(), loaded.entry, prog_args);
     match interp.run_main() {
@@ -950,12 +1043,16 @@ fn cmd_eval(args: &[String]) -> ExitCode {
 fn test_help() -> &'static str {
     "cantle test — run `test \"name\" { ... }` blocks\n\n\
 USAGE\n    \
-    cantle test [file.cnt|dir]\n\n\
+    cantle test [--no-check] [file.cnt|dir]\n\n\
 Without an argument the `tests/` directory of the current directory is used, or\n\
 the package entry when the project has no `tests/` directory. A directory is\n\
 searched recursively for `.cnt` files. Each test prints `ok` or `FAILED` with the\n\
 failure message, followed by a `N passed, M failed` summary. Tests of modules\n\
 imported by a file are prefixed with the module name (`json::parses numbers`).\n\
+TYPE CHECKING\n    \
+    Every file is type checked (with the modules it imports) before its tests\n    \
+    run. A file with type errors is reported as `FAILED (type errors)` and its\n    \
+    tests do not run; `--no-check` skips the checker.\n\n\
 The exit code is 1 when any test failed or any file could not be loaded.\n"
 }
 
@@ -976,15 +1073,17 @@ fn collect_cnt_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn cmd_test(args: &[String]) -> ExitCode {
     let mut target: Option<String> = None;
+    let mut no_check = false;
     for a in args {
         match a.as_str() {
+            "--no-check" => no_check = true,
             "-h" | "--help" => {
                 print!("{}", test_help());
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') => {
                 eprintln!("error: unknown option `{}` for `cantle test`", s);
-                eprintln!("usage: cantle test [file.cnt|dir]");
+                eprintln!("usage: cantle test [--no-check] [file.cnt|dir]");
                 return ExitCode::from(2);
             }
             _ => {
@@ -1066,6 +1165,17 @@ fn cmd_test(args: &[String]) -> ExitCode {
         for w in &loaded.warnings {
             eprintln!("warning: {}", w);
         }
+        if !no_check {
+            let groups = type_check_loaded(&loaded.host);
+            if !groups.is_empty() {
+                eprint!("{}", render_module_diagnostics(&groups));
+            }
+            if type_error_count(&groups) > 0 {
+                eprintln!("test file {} ... FAILED (type errors)", display);
+                broken_files += 1;
+                continue;
+            }
+        }
         let outcomes = ModuleHost::run_all_tests(&loaded.host);
         for o in outcomes {
             match &o.failure {
@@ -1086,7 +1196,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     outln("");
     outln(&format!("{} passed, {} failed", passed, failed));
     if broken_files > 0 {
-        eprintln!("{} file(s) failed to load", broken_files);
+        eprintln!("{} file(s) failed to load or type check", broken_files);
     }
     if failed > 0 || broken_files > 0 {
         ExitCode::from(1)

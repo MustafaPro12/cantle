@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.4.3] - 2027-01-02
+### Added
+- `cantle run`, `cantle serve` and `cantle test` run the gradual type checker by default: before a program starts (or a test file's blocks run) the entry file and every module it imports are checked, and `error[T0xxx]: ...` diagnostics are printed with the file, line, column and source snippet. A type error stops the run — nothing executes and the exit code is 1 — and a test file with type errors is reported as `FAILED (type errors)` on stderr, its tests do not run and it counts as a failed file. `--no-check` skips the checker and runs the program or the tests as they are
+- An unannotated `fn main()` may end with an expression of any type and may `return` a value: `cantle run` discards the value `main` produces, so the checker no longer holds `main` to `()`. A written `-> T` on `main` is enforced like on every other function
+- `compiler/crates/cantle-cli/tests/run.rs`: 5 tests for the new default (a type error stops `run` before any output, imported modules are checked, `main` ending with a value is accepted, `cantle test` reports `FAILED (type errors)`, `--no-check` runs the same program), and `compiler/crates/cantle-typeck/tests/typeck.rs`: a test for `main`'s ignored result value
+### Changed
+- Version 0.4.3
 ## [0.4.2] - 2027-01-02
 ### Added
 - `std.py`, the Python bridge: a Cantle program runs Python code in one persistent `python3` session through `py.eval` (evaluate an expression), `py.exec` (run statements), `py.import` (import a module into the session), `py.call` (call a function or method by name with a list of arguments) and `py.close` (end the session); imports, variables and objects stay in Python between calls, the interpreter starts once per program, and `use std.py` binds the `py` namespace (`use std.py.*` also works)

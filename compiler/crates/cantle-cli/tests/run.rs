@@ -378,12 +378,17 @@ fn index_out_of_bounds_is_a_panic_with_location_and_exit_70() {
 #[test]
 fn runtime_error_reports_file_line_column_and_exits_1() {
     let dir = TempDir::new("typeerr");
-    let file = dir.write("bad.cnt", "fn main() {\n    let x = 1 + \"a\"\n}\n");
+    // `Any` keeps the program acceptable to the type checker, so the failure
+    // is the interpreter's at run time — which is what this test is about.
+    let file = dir.write(
+        "bad.cnt",
+        "fn main() {\n    let a: Any = 1\n    let b: Any = \"a\"\n    let x = a + b\n}\n",
+    );
     let o = cantle(&["run", &file]);
     assert_eq!(code(&o), 1);
     let err = stderr(&o);
     assert!(err.starts_with("error:"), "{}", err);
-    assert!(err.contains("bad.cnt:2:"), "{}", err);
+    assert!(err.contains("bad.cnt:4:"), "{}", err);
     assert!(err.contains("cannot be applied to `Int` and `String`"), "{}", err);
     assert!(err.contains('^'), "{}", err);
 }
@@ -644,6 +649,109 @@ fn test_command_handles_a_file_with_syntax_errors() {
     assert_eq!(code(&o), 1);
     assert!(stderr(&o).contains("syntax errors"), "{}", stderr(&o));
     assert!(stdout(&o).contains("0 passed, 0 failed"), "{}", stdout(&o));
+}
+
+// ----------------------------------------------------------------------
+// `cantle run` and `cantle test` type check by default
+// ----------------------------------------------------------------------
+
+#[test]
+fn run_type_checks_before_running_and_runs_nothing_on_a_type_error() {
+    let dir = TempDir::new("typecheck");
+    let file = dir.write(
+        "typed.cnt",
+        "use std.io.println\nfn main() {\n    println(\"started\")\n    let n: Int = \"oops\"\n}\n",
+    );
+    let o = cantle(&["run", &file]);
+    assert_eq!(code(&o), 1);
+    assert_eq!(stdout(&o), "", "the program must not run");
+    let err = stderr(&o);
+    assert!(err.contains("error[T0205]"), "{}", err);
+    assert!(err.contains("typed.cnt:4:"), "{}", err);
+    assert!(err.contains("nothing was run"), "{}", err);
+    assert!(err.contains("--no-check"), "{}", err);
+
+    // The opt-out flag runs the same program as it is.
+    let o = cantle(&["run", "--no-check", &file]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "started\n");
+}
+
+#[test]
+fn run_type_checks_the_modules_it_imports() {
+    let dir = TempDir::new("typecheckmod");
+    dir.write("lib.cnt", "pub fn add(a: Int, b: Int) -> Int {\n    \"not a number\"\n}\n");
+    let main = dir.write(
+        "main.cnt",
+        "use std.io.println\nuse ./lib\nfn main() {\n    println(\"{lib.add(1, 2)}\")\n}\n",
+    );
+    let o = cantle(&["run", &main]);
+    assert_eq!(code(&o), 1);
+    assert_eq!(stdout(&o), "");
+    let err = stderr(&o);
+    assert!(err.contains("error[T0203]"), "{}", err);
+    assert!(err.contains("lib.cnt:"), "{}", err);
+    assert!(err.contains("in 1 file"), "{}", err);
+
+    let o = cantle(&["run", "--no-check", &main]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "not a number\n");
+}
+
+#[test]
+fn run_accepts_a_main_whose_body_ends_with_a_value() {
+    // `cantle run` discards the value of `main`, so the type checker does not
+    // hold an unannotated `main` to `()`.
+    let dir = TempDir::new("mainvalue");
+    let file = dir.write(
+        "value.cnt",
+        "fn main() {\n    let xs = [1, 2]\n    xs[0]\n}\n",
+    );
+    let o = cantle(&["run", &file]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    assert_eq!(stderr(&o), "");
+
+    // An annotated return type on `main` is still enforced.
+    let file = dir.write("annotated.cnt", "fn main() -> Int {\n    \"s\"\n}\n");
+    let o = cantle(&["run", &file]);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).contains("error[T0203]"), "{}", stderr(&o));
+}
+
+#[test]
+fn test_command_reports_type_errors_and_skips_the_file() {
+    let dir = TempDir::new("testtype");
+    let file = dir.write(
+        "bad.cnt",
+        "use std.test.assert_eq\nfn broken() -> Int {\n    \"nope\"\n}\ntest \"adds\" {\n    assert_eq(1 + 1, 2)\n}\n",
+    );
+    let o = cantle(&["test", &file]);
+    assert_eq!(code(&o), 1);
+    let err = stderr(&o);
+    assert!(err.contains("error[T0203]"), "{}", err);
+    assert!(err.contains("FAILED (type errors)"), "{}", err);
+    let out = stdout(&o);
+    assert!(!out.contains("test adds ... ok"), "{}", out);
+    assert!(out.contains("0 passed, 0 failed"), "{}", out);
+
+    let o = cantle(&["test", "--no-check", &file]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(stdout(&o).contains("test adds ... ok"), "{}", stdout(&o));
+    assert_eq!(stderr(&o), "");
+}
+
+#[test]
+fn run_and_test_help_document_no_check() {
+    for cmd in ["run", "test"] {
+        let o = cantle(&[cmd, "--help"]);
+        assert_eq!(code(&o), 0, "{}", cmd);
+        let s = stdout(&o);
+        assert!(s.contains("--no-check"), "{}: {}", cmd, s);
+        assert!(s.contains("TYPE CHECKING"), "{}: {}", cmd, s);
+    }
+    let o = cantle(&["--help"]);
+    assert!(stdout(&o).contains("--no-check"), "{}", stdout(&o));
 }
 
 #[test]

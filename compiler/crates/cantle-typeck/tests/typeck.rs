@@ -191,6 +191,21 @@ fn matching_return_values_are_accepted() {
 }
 
 #[test]
+fn main_may_end_with_a_value_because_run_discards_it() {
+    // `cantle run` ignores the value of `main`, so an unannotated `main` is
+    // not held to `()`: its body may end with any type and `return` a value.
+    assert_ok("fn main() {\n    helper()\n}\nfn helper() -> Int {\n    1\n}\n");
+    assert_ok("fn main() {\n    let xs = [1, 2]\n    xs[0]\n}\n");
+    assert_ok("fn main() {\n    if true {\n        return 7\n    }\n}\n");
+    assert_ok("fn main() {\n    \"text\"\n}\n");
+    // A written return type on `main` is enforced like on any other function.
+    assert_code("fn main() -> Int {\n    \"s\"\n}\n", "T0203");
+    assert_code("fn main() -> Int {\n    return \"s\"\n}\n", "T0203");
+    // Other functions keep the rule: no return type means `()`.
+    assert_code("fn f() {\n    1\n}\n", "T0203");
+}
+
+#[test]
 fn assignment_type_mismatch_is_reported() {
     assert_code_msg(
         "fn main() {\n    var x = 1\n    x = \"s\"\n}\n",

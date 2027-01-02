@@ -263,9 +263,11 @@ USAGE
 COMMANDS
     Programs
         run [file|dir] [-- args...]   Run a program (default: the package entry from Cantle.toml)
+                                      --no-check             skip the type checker
         serve [file|dir]              Alias for `run`: start a server example and keep it running
         eval "<source>"               Evaluate a source fragment or module and print the last value
         test [file.cnt|dir]           Run `test "name" { ... }` blocks (default: tests/ or the package entry)
+                                      --no-check             skip the type checker
         repl                          Start the interactive REPL
     Native builds
         build [file.cnt|dir]          Compile a Cantle file to native x86 code (no interpreter, no libc)
@@ -296,6 +298,7 @@ OPTIONS
     --json                  Print the output as a single JSON document (lex, parse, check, list, search, info)
     --no-types              `check`: skip the type checker (syntax diagnostics only)
     --types-only            `check`: report only type diagnostics
+    --no-check              `run`, `serve` and `test`: skip the type checker
     --registry <dir|url>    Use this package registry for the command
     -h, --help              Print help
     -V, --version           Print the version
@@ -408,8 +411,53 @@ What the checker deliberately leaves to the interpreter or to a later stage: `us
 non-`std` modules are dynamic; there is no borrow or move checking and no mutability checking
 (`let` vs `var`); interfaces are not checked structurally; array/list literals with mixed element
 types are joined to `Any` rather than rejected; compiler intrinsics (`__syscall3`, ...) are
-dynamic; `if let` does not check the scrutinee type against the pattern; and the checker never
-runs during `cantle run` or `cantle test`, which stay dynamic.
+dynamic; and `if let` does not check the scrutinee type against the pattern. Since 0.4.3 the
+checker also runs before `cantle run` and `cantle test` (see the next section).
+
+### Type checking in `cantle run` and `cantle test`
+Since 0.4.3 `cantle run`, its alias `cantle serve` and `cantle test` run the type checker before
+anything executes. Every module the program loads is checked — the entry file first, then each
+module it imports, once per file — and the diagnostics are printed in the same `error[T0xxx]: ...`
+layout as `cantle check`, with the file, line, column and source snippet of the module they belong
+to.
+
+| Command | With a type error |
+|---|---|
+| `cantle run` / `cantle serve` | Prints the diagnostics and `error: type checking found N type errors in M files; nothing was run`, then a note about `--no-check`. The program does not start; the exit code is 1 |
+| `cantle test` | Prints the diagnostics and `test file <file> ... FAILED (type errors)` on stderr, does not run the tests of that file, counts it as a failed file and exits 1 |
+
+`--no-check` skips the checker and runs the program or the tests as they are, which is the way to
+run deliberately dynamic code. `cantle eval` and `cantle repl` never type check. Warnings from the
+checker are printed on stderr before the program starts and do not stop it.
+
+An unannotated `fn main()` is the one exception to the `()` rule: `cantle run` discards the value
+`main` produces, so `main` may end with an expression of any type and may `return` a value
+(`fn main() { down(100000) }` and `fn main() { return 7 }` are accepted). A written `-> T` on `main`
+is enforced like on every other function.
+
+```console
+$ cat typed.cnt
+use std.io.println
+fn main() {
+    println("started")
+    let n: Int = "oops"
+}
+$ cantle run typed.cnt
+error[T0205]: initializer has type `String`, but the annotation says `Int`
+  --> typed.cnt:4:18
+   |
+ 4 |     let n: Int = "oops"
+   |                  ^^^^^^ type mismatch
+   |
+help: change the annotation or the value
+error: type checking found 1 type error in 1 file; nothing was run
+note: fix the errors, or pass `--no-check` to run without type checking
+$ echo $?
+1
+$ cantle run --no-check typed.cnt
+started
+oops
+```
 
 ### `cantle repl`
 
@@ -458,6 +506,9 @@ $ cantle run ../examples/calculator.cnt -- "2 * (3 + 4) - 5 / 2"
 - Everything after `--` is passed to the program; `std.env.args()` returns it as a `List<String>`.
 - Warnings collected while indexing the program (for example an `actor` item) are printed to stderr
   as `warning: ...`.
+- The entry file and every module it imports are type checked before `main` starts; a type error
+  prints the diagnostics and the program does not run (`--no-check` skips the checker). See
+  [Type checking in `cantle run` and `cantle test`](#type-checking-in-cantle-run-and-cantle-test).
 - Syntax errors are rendered in the `error[Exxxx]: ...` layout with the file, line, column and a
   caret. A `use` line that cannot be resolved (missing module, private item, circular import) is
   reported the same way, pointing at the `use` line in the importing file.
@@ -561,9 +612,11 @@ $ echo $?
 ```
 
 Each test block runs in a fresh interpreter state (globals defined by the program are re-created
-for each test). A file with syntax errors is reported as `FAILED (syntax errors)` on stderr, is
-counted in the stderr summary `K file(s) failed to parse or could not be read`, and makes the exit
-code 1. `assert` is a prelude builtin; `assert_eq` comes from `use std.test.assert_eq`.
+for each test). A file with syntax errors is reported as `FAILED (syntax errors)` on stderr and
+makes the exit code 1. A file whose type check fails (the file and the modules it imports are
+checked first) is reported as `FAILED (type errors)`, its tests do not run, and it also exits 1;
+`--no-check` skips the checker. Files that could not be loaded or checked are counted in the stderr
+summary `K file(s) failed to load or type check`. `assert` is a prelude builtin; `assert_eq` comes from `use std.test.assert_eq`.
 
 ### `cantle build`
 

@@ -424,6 +424,8 @@ Rules that apply everywhere:
 - **`cantle check`, `cantle run`, `cantle eval`, `cantle test` and `cantle repl`**
   all understand modules. `cantle test` runs the `test` blocks of imported
   modules too and prefixes them with the module name (`text::capitalize`).
+  `cantle run` and `cantle test` type check every module they load before
+  running anything; `--no-check` skips the checker.
 - **Runtime errors inside a module** report the module's file, line and column.
 
 A complete multi-file example lives in

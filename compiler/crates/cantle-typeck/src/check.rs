@@ -34,6 +34,10 @@ struct ArgInfo<'a> {
 pub(crate) struct FnCtx {
     ret: Option<Ty>,
     self_ty: Option<Ty>,
+    /// True inside the entry `main` without a written return type: `cantle
+    /// run` discards the value `main` produces, so `return expr` is not held
+    /// to `()`.
+    ret_ignored: bool,
 }
 
 /// The effect contract of the function whose body is being checked: whether
@@ -238,8 +242,12 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn push_fn_ctx(&mut self, ret: Option<Ty>, self_ty: Option<Ty>) {
-        self.fn_stack.push(FnCtx { ret, self_ty });
+    fn push_fn_ctx(&mut self, ret: Option<Ty>, self_ty: Option<Ty>, ret_ignored: bool) {
+        self.fn_stack.push(FnCtx {
+            ret,
+            self_ty,
+            ret_ignored,
+        });
     }
 
     fn pop_fn_ctx(&mut self) {
@@ -248,6 +256,10 @@ impl<'a> Checker<'a> {
 
     fn fn_ret(&self) -> Option<Ty> {
         self.fn_stack.last().and_then(|c| c.ret.clone())
+    }
+
+    fn fn_ret_ignored(&self) -> bool {
+        self.fn_stack.last().is_some_and(|c| c.ret_ignored)
     }
 
     fn fn_self_ty(&self) -> Option<Ty> {
@@ -629,7 +641,7 @@ impl<'a> Checker<'a> {
         let saved_env = std::mem::take(&mut self.env);
         let saved_scopes = self.scopes.len();
         self.push_scope();
-        self.push_fn_ctx(None, None);
+        self.push_fn_ctx(None, None, false);
         if let Some(b) = block_of(node) {
             self.check_body_block(b);
         }
@@ -723,7 +735,15 @@ impl<'a> Checker<'a> {
             let st = self_ty.clone().unwrap_or(Ty::Dyn);
             self.define("self", st);
         }
-        self.push_fn_ctx(Some(sig.ret.clone()), self_ty.clone());
+        // `main` is the entry point and `cantle run` discards the value its
+        // body produces, so an unannotated `fn main()` may end with an
+        // expression of any type and may `return` any value. A written
+        // `-> T` on `main` is enforced like on every other function.
+        let main_entry = sig.name == "main"
+            && sig.self_type.is_none()
+            && !sig.has_self
+            && node_of(node, NodeKind::ReturnType).is_none();
+        self.push_fn_ctx(Some(sig.ret.clone()), self_ty.clone(), main_entry);
         if noalloc || grad {
             self.effect_stack.push(EffectCtx {
                 fn_name: sig.name.clone(),
@@ -734,6 +754,7 @@ impl<'a> Checker<'a> {
         if let Some(b) = block_of(node) {
             let body_ty = self.check_block(b);
             if sig.ret_annotated
+                && !main_entry
                 && !sig.ret.is_dyn()
                 && !matches!(sig.ret, Ty::Param(_))
                 && !assignable(&sig.ret, &body_ty)
@@ -1750,11 +1771,14 @@ impl<'a> Checker<'a> {
             );
         }
         let ret = self.fn_ret();
+        let ret_ignored = self.fn_ret_ignored();
         match value {
             Some(e) => {
-                let vt = self.check_expr_expected(e, ret.as_ref());
+                let expected = if ret_ignored { None } else { ret.clone() };
+                let vt = self.check_expr_expected(e, expected.as_ref());
                 if let Some(r) = &ret {
-                    if !r.is_dyn()
+                    if !ret_ignored
+                        && !r.is_dyn()
                         && !matches!(r, Ty::Param(_))
                         && !assignable(r, &vt)
                     {
@@ -3399,7 +3423,7 @@ impl<'a> Checker<'a> {
         if let Some(block) = block_of(node) {
             // Trailing block, e.g. `Column(...) { ... }`.
             self.push_scope();
-            self.push_fn_ctx(None, self.fn_self_ty());
+            self.push_fn_ctx(None, self.fn_self_ty(), false);
             self.check_body_block(block);
             self.pop_fn_ctx();
             self.pop_scope();
@@ -4802,7 +4826,7 @@ impl<'a> Checker<'a> {
                 p_tys.push(ty);
             }
         }
-        self.push_fn_ctx(None, self.fn_self_ty());
+        self.push_fn_ctx(None, self.fn_self_ty(), false);
         let ret = match body {
             Some(b) => self.check_expr(b),
             None => Ty::Unit,

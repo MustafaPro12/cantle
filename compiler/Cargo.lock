@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "cantle-cli"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cantle-codegen",
  "cantle-diag",
@@ -191,15 +191,15 @@ dependencies = [
 
 [[package]]
 name = "cantle-codegen"
-version = "0.4.2"
+version = "0.4.3"
 
 [[package]]
 name = "cantle-diag"
-version = "0.4.2"
+version = "0.4.3"
 
 [[package]]
 name = "cantle-interp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cantle-diag",
  "cantle-lexer",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "cantle-lexer"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cantle-diag",
  "unicode-ident",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "cantle-parser"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cantle-diag",
  "cantle-lexer",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "cantle-typeck"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cantle-diag",
  "cantle-lexer",
