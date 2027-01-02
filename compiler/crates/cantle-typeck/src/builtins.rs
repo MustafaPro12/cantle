@@ -169,6 +169,11 @@ pub static BUILTIN_FNS: &[BuiltinFn] = &[
     f("std.core.drop", &["Any"], "()", 1, 1),
     f("std.test.assert", &["Bool", "Any"], "()", 1, 2),
     f("std.test.assert_eq", &["Any", "Any", "Any"], "()", 2, 3),
+    f("std.py.eval", &["String"], "Any", 1, 1),
+    f("std.py.exec", &["String"], "()", 1, 1),
+    f("std.py.import", &["String"], "()", 1, 1),
+    f("std.py.call", &["String", "Any"], "Any", 2, 2),
+    f("std.py.close", &[], "()", 0, 0),
 ];
 
 /// Looks up a built-in function by its dotted path (`std.math.sqrt`).
@@ -302,7 +307,9 @@ mod tests {
                 );
             }
             let ret = b.ret;
-            if ret != "Num" {
+            // `Num` and `Any` are the two unchecked result names: `Any` is a
+            // dynamic value the checker does not inspect.
+            if ret != "Num" && ret != "Any" {
                 assert!(ty_from_str(ret) != Ty::Dyn, "unparsed return `{}`", b.path);
             }
         }

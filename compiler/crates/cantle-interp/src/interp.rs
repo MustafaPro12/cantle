@@ -710,6 +710,8 @@ pub struct Interpreter {
     pub host: Option<Rc<RefCell<ModuleHost>>>,
     /// Id of the module whose context is active in this interpreter.
     pub current_module: usize,
+    /// Persistent Python session of the `std.py` bridge, started on first use.
+    pub(crate) py: Option<crate::python::Session>,
 }
 
 impl Interpreter {
@@ -737,6 +739,7 @@ impl Interpreter {
             line_index,
             host: None,
             current_module: 0,
+            py: None,
         }
     }
 
@@ -778,6 +781,7 @@ impl Interpreter {
             line_index,
             host: Some(host),
             current_module: module,
+            py: None,
         }
     }
 
@@ -993,6 +997,7 @@ impl Interpreter {
             line_index: LineIndex::new(&self.source),
             host: self.host.clone(),
             current_module: self.current_module,
+            py: None,
         }
     }
 

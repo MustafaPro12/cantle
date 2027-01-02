@@ -1,0 +1,37 @@
+// The Python bridge: run Python code in a persistent session from Cantle.
+//
+// Shows: `use std.py`, py.import / py.call / py.exec / py.eval / py.close,
+// value conversion in both directions (numbers, strings, lists, dicts), a
+// Cantle tensor passed to Python as nested lists, and Python state that
+// survives between calls. Needs python3 on PATH (or CANTLE_PYTHON set to an
+// interpreter).
+use std.io.println
+use std.py
+
+fn main() {
+    // One session is started on the first call and reused afterwards.
+    py.import("math")
+    println("sqrt(2)      = {py.call("math.sqrt", [2.0])}")
+    println("20!          = {py.call("math.factorial", [20])}")
+    println("gcd(84, 36)  = {py.call("math.gcd", [84, 36])}")
+
+    // Statements run in the session namespace; variables persist.
+    py.exec("def fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a")
+    println("fib(30)      = {py.call("fib", [30])}")
+
+    // Python values come back as Cantle values.
+    py.exec("squares = [i * i for i in range(6)]")
+    println("squares      = {py.eval("squares")}")
+    let info = py.eval("{{'name': 'cantle', 'versions': [0, 4, 2]}}")
+    println("info         = {info["name"]} {info["versions"]}")
+
+    // A Cantle tensor crosses as nested lists.
+    py.exec("def total(values):\n    return float(sum(sum(row) for row in values))")
+    let t = std.tensor.ones([2, 3])
+    println("tensor total = {py.call("total", [t])}")
+
+    // Strings are UTF-8 on both sides.
+    println("greeting     = {py.eval("'merhaba ' + 'cantle'.upper()")}")
+
+    py.close()
+}

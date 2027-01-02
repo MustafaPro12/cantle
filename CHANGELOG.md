@@ -2,6 +2,15 @@
 
 This project follows [Semantic Versioning](https://semver.org/). The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.4.2] - 2027-01-02
+### Added
+- `std.py`, the Python bridge: a Cantle program runs Python code in one persistent `python3` session through `py.eval` (evaluate an expression), `py.exec` (run statements), `py.import` (import a module into the session), `py.call` (call a function or method by name with a list of arguments) and `py.close` (end the session); imports, variables and objects stay in Python between calls, the interpreter starts once per program, and `use std.py` binds the `py` namespace (`use std.py.*` also works)
+- Value conversion in both directions: `Int`, `Float`, `Bool`, `String`, `List`, `Map` with `String` keys, `null` and tensors (as nested lists) cross the bridge, and Python objects with a `tolist()` method — NumPy arrays and scalars, for example — are converted through it; a Python exception becomes a Cantle run-time error with its type and message, a dead Python process is reported and replaced on the next call, and `CANTLE_PYTHON` selects the interpreter (`python3`, then `python`, from `PATH` otherwise)
+- Type checker signatures for the five `std.py` functions, so `cantle check` catches a wrong argument type or count at compile time
+- `compiler/crates/cantle-interp/tests/python.rs`: 13 tests against a real `python3` (numbers, UTF-8 strings, lists and dicts, tensors, session persistence, imports, `print` inside Python, `py.close`, Python exceptions, unconvertible objects, bad arguments, a dead process) plus 4 unit tests for the JSON codec in `python.rs`
+- `docs/PYTHON.md` — the bridge guide: API, value conversions, examples (including NumPy), error messages, the protocol and the limits; `examples/python_bridge.cnt`
+### Changed
+- Version 0.4.2
 ## [0.4.1] - 2027-01-02
 ### Added
 - Compile-time tensor shape checking (`E0501`): `cantle check` now follows the shapes of `std.tensor` values through constructors (`zeros`, `ones`, `full`, `rand`, `randn`, `randint`, `arange`, `from_list`, `one_hot`, `zeros_like`, `ones_like`), elementwise and comparison operations with broadcasting, `matmul` (NumPy rules, batched), `transpose`, `swap_axes`, `reshape` (including `-1` inference), `ravel`, `slice`, `get`, `index_select`, `cat`, `stack`, reductions (`sum`, `mean`, `max`, `min` with axis and keepdim), `cross_entropy` and `mse_loss`, in function and method form alike, and reports a mismatch where it happens: inner dimensions that do not agree, operands that cannot broadcast, a wrong rank for a reduction or `get`, an axis that does not exist, a `reshape` whose dimensions do not multiply out, or `cat`/`stack` inputs whose other dimensions differ. The diagnostic names the operation, shows both shapes and ends with a help line that states the rule or the fix

@@ -253,7 +253,7 @@ fn version_flags() {
         assert_eq!(code(&o), 0, "{}: exit code", flag);
         let s = stdout(&o);
         assert!(
-            s.starts_with("cantle 0.4.1"),
+            s.starts_with("cantle 0.4.2"),
             "{}: unexpected version line: {:?}",
             flag,
             s

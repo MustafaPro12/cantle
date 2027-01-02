@@ -4294,11 +4294,13 @@ The principle in plan §16: **one entry point, many sources.** `cantle add numpy
 | **C++** | 0.2 | Thin `extern "C"` shim + opaque handles; `libclang`-based `cantle bind cpp` skeleton in 0.4 |
 | **JavaScript (browser)** | 0.2 | `extern "js"`, `cantle bind js`; strings/arrays in linear memory; `Promise` ↔ `async`; opaque `JsValue` handle |
 | **WASM Component Model** | 0.4 | WIT interfaces; `cantle add wasm:...`; sandboxed with wasmtime |
-| **Python** | 0.4 | Embedded CPython; `with py`, `py.import(...)`, `Py<Module>`; tensors pass zero-copy through DLPack |
+| **Python** | 0.4 | Embedded CPython; `with py`, `py.import(...)`, `Py<Module>`; tensors pass zero-copy through DLPack — **0.4.2 status:** `std.py` ships a subprocess bridge (`py.eval`, `py.exec`, `py.import`, `py.call`, `py.close`, one persistent `python3` session, values and tensors crossing as JSON data); embedded CPython, `Py<T>` handles, DLPack and enforced `with py` are still planned (see `docs/PYTHON.md`) |
 | **JavaScript (Node.js)** | 0.5 | `.node` addon with N-API (stable ABI); `cantle build --node` |
 | **Rust, JVM, .NET** | 0.6 | Wrapper through the C ABI; JNI / .NET host |
 
-**Python bridge example [0.4]** (plan §16.5):
+**What 0.4.2 implements.** `use std.py` binds a `py` namespace with five functions: `py.eval(code)` evaluates a Python expression, `py.exec(code)` runs statements, `py.import(module)` imports a module into the session, `py.call(name, args)` calls a function or method by name with a list of arguments, and `py.close()` ends the session. `Int`, `Float`, `Bool`, `String`, `List`, `Map` with `String` keys, `null` and tensors (as nested lists) are converted in both directions; a Python object with a `tolist()` method is converted through it; a Python exception becomes a run-time error at the call site. `docs/PYTHON.md` is the guide.
+
+**Python bridge example [0.4]** (plan §16.5) — the target design, not yet implemented:
 
 ```cnt
 use py.*

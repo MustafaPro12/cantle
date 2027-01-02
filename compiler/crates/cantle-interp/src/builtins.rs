@@ -127,6 +127,7 @@ pub fn builtin_fn_names() -> Vec<&'static str> {
     names.extend_from_slice(crate::web::FNS);
     names.extend_from_slice(crate::tensor::FNS);
     names.extend_from_slice(crate::tensor::GRAD_FNS);
+    names.extend_from_slice(crate::python::FNS);
     names
 }
 
@@ -162,6 +163,10 @@ pub fn builtin_const(full: &str) -> Option<Value> {
     // `std.ui` is a namespace of functions (`use std.ui` → `ui.app(...)`).
     if full == "std.ui" {
         return Some(crate::ui::namespace());
+    }
+    // `std.py` is the same kind of namespace (`use std.py` → `py.eval(...)`).
+    if full == "std.py" {
+        return Some(crate::python::namespace());
     }
     match full {
         "std.math.PI" => Some(Value::Float(std::f64::consts::PI)),
@@ -375,6 +380,9 @@ impl Interpreter {
         }
         if name.starts_with("std.tensor.") || name.starts_with("std.grad.") {
             return crate::tensor::call(self, name, &args, span);
+        }
+        if name.starts_with("std.py.") {
+            return crate::python::call(self, name, &args, span);
         }
         match name {
             "std.io.print" | "std.io.println" | "std.io.eprintln" => {

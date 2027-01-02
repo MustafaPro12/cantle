@@ -6,7 +6,7 @@ Cantle ships its AI building blocks in three layers:
 2. **Packages `tensor` and `ml`** — written in Cantle on top of those builtins: layers (`Linear`, `ReLU`, `Tanh`, `GELU`, `Flatten`, `Sequential`), optimizers (`SGD`, `Adam`), a `Dataset` / `fit_classifier` training loop, and character-level language models. See [packages/tensor/README.md](../packages/tensor/README.md) and [packages/ml/README.md](../packages/ml/README.md).
 3. **Examples in `examples/ai/`** — a dependency-free linear regression, XOR, an MLP classifier on a three-class spiral, a character language model and a benchmark.
 
-Everything is single-threaded, CPU-only, `f64` and written in plain Rust (no external crates, no `unsafe`). GPU kernels are **not** implemented yet; the type checker already enforces `with grad` (`E0503`) and checks tensor shapes at compile time (`E0501`), while `grad` itself is still a run-time graph. See [Limits and future work](#limits-and-future-work).
+Everything is single-threaded, CPU-only, `f64` and written in plain Rust (no external crates, no `unsafe`). GPU kernels are **not** implemented yet; the type checker already enforces `with grad` (`E0503`) and checks tensor shapes at compile time (`E0501`), while `grad` itself is still a run-time graph. For the Python ecosystem there is a fourth door: **`std.py`**, the Python bridge, runs Python code — including NumPy — in one persistent `python3` session and converts values and tensors in both directions (see [Python libraries: `std.py`](#python-libraries-stdpy)). See [Limits and future work](#limits-and-future-work).
 
 ## Quick start
 
@@ -295,6 +295,30 @@ What is reported: inner dimensions that do not agree, shapes that cannot broadca
 
 The analysis is gradual. A shape that is unknown — a function result or parameter, the result of `to_list`, or a dimension computed at run time — stays unknown and silent; only a definite contradiction is an error. `if`/`else` and `match` arms are joined (a result keeps a shape only when the arms agree), loops widen every tensor that is reassigned inside them, and `const` dimensions are folded, so `const B: Int = 32` makes `zeros([B, 784])` a known `[32, 784]` tensor. Shapes are tracked per binding, so `let` and `var` locals, shadowing and assignments in nested blocks follow the way the program runs.
 
+## Python libraries: `std.py`
+
+`std.py` is the Python bridge (0.4.2). One `python3` process per program is started on the first call and kept alive; `py.import`, `py.call`, `py.exec` and `py.eval` talk to it, and `py.close()` ends it.
+
+```cantle
+use std.io.println
+use std.tensor.*
+use std.py
+
+fn main() {
+    py.import("numpy")
+    py.exec("def total(values):\n    return float(numpy.asarray(values).sum())")
+    let t = ones([2, 2])
+    println("sum in numpy = {py.call("total", [t])}")      // sum in numpy = 4.0
+
+    py.exec("a = numpy.arange(6).reshape(2, 3)")
+    let rows = py.eval("a")                               // [[0, 1, 2], [3, 4, 5]]
+    println("{rows[1][2]} {py.eval("a.sum()")}")          // 5 15
+    py.close()
+}
+```
+
+A Cantle tensor reaches Python as nested lists, and a NumPy array or scalar comes back through its `tolist()` method; both are copies, not shared buffers. Python objects that have no `tolist()` stay in the session and are reached by name. `docs/PYTHON.md` documents the API, the conversion table, the protocol and the limits.
+
 ## Limits and future work
 
 - **No GPU kernels.** All kernels are CPU loops in the interpreter crate; there is no `cantle-codegen-gpu` or CUDA/Metal backend yet.
@@ -305,4 +329,5 @@ The analysis is gradual. A shape that is unknown — a function result or parame
 - **No fused operations and no convolution or attention kernels.** `Linear`, `ReLU` and friends are composed from `matmul`, broadcasting and elementwise ops; there is no `conv2d`, `layernorm`, `dropout` or `embedding` builtin yet.
 - **Gradient subtleties.** `max` / `min` send the gradient to the first maximal element; comparisons and `argmax` are detached; a non-leaf tensor has no `.grad()`; `assign` clears the destination's gradient; `log` / `sqrt` of negative values give `NaN` instead of an error.
 - **Package dependencies are not transitive.** A project that uses `ml` must list both `ml` and `tensor` in its `Cantle.toml`.
+- **Python tensors are copied, not shared.** `std.py` runs Python in a subprocess and sends values as JSON, so a tensor crosses as nested lists (a copy, with JSON overhead). There is no embedded CPython, no DLPack zero-copy buffer and no typed handle for Python objects yet; `py` is an accepted effect name, but the checker does not require `with py`. See [docs/PYTHON.md](PYTHON.md).
 - **Text models are small.** `MlpLM` uses one-hot windows of a character vocabulary and has no embedding layer, so `context * vocab` grows with the vocabulary; it is meant as a readable example, not a general language-model toolkit.

@@ -885,7 +885,7 @@ impl ModuleHost {
                     u,
                     format!("unknown standard library module `{}`", full),
                     Some(
-                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.net, std.http, std.crypto, std.sys, std.cell, std.tensor, std.grad, std.core, std.test, std.dom, std.web"
+                        "available modules: std.io, std.fs, std.math, std.time, std.env, std.process, std.net, std.http, std.crypto, std.sys, std.cell, std.tensor, std.grad, std.core, std.test, std.dom, std.web, std.py"
                             .to_string(),
                     ),
                 ));

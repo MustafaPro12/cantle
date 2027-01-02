@@ -4,7 +4,7 @@
 
 **The one language without a garbage collector for AI, web, interfaces, games and native apps.**
 
-Cantle Programming Language · 0.4.1 released — runs on Linux, macOS, Windows (CMD and PowerShell) and Termux · [ultrastudios-company.github.io/cantle](https://ultrastudios-company.github.io/cantle/)
+Cantle Programming Language · 0.4.2 released — runs on Linux, macOS, Windows (CMD and PowerShell) and Termux · [ultrastudios-company.github.io/cantle](https://ultrastudios-company.github.io/cantle/)
 
 </div>
 
@@ -12,7 +12,7 @@ Cantle Programming Language · 0.4.1 released — runs on Linux, macOS, Windows 
 
 Cantle is a new programming language that aims to combine Rust's GC-free memory safety and raw speed, C++'s closeness to the hardware, Python's readability and JavaScript's ease on the web in a single language. It comes with **Cantle UI**, a user-interface toolkit written from scratch, with embedded tensors and automatic differentiation for AI, and with **Cantle Bridge**, which lets you use other languages' libraries through one package experience.
 
-> **Status:** Cantle programs run today. The `cantle` tool installs with one `curl` line (or `irm`/CMD on Windows) and provides `run`, `eval`, `test`, `repl`, `fmt`, `lsp`, a gradual static type checker in `check` that also proves `@noalloc` (`E0421`) and `with grad` (`E0503`) contracts and checks the shapes of `std.tensor` values at compile time (`E0501`), multi-file modules, a project and package manager with a registry of fifteen packages written in Cantle (AI: `tensor`, `ml`; server: `http`, `auth`, `db`; games: `game`; plus `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`), a server-side standard library, a native x86 backend (`cantle build`) with the CantleOS kernel, a single-file web target (`cantle build --target web`), and **Cantle UI** in `ui/` — a Rust toolkit with 47 widgets, paint effects, animation, damage-tracked rendering, a native window backend and a WebAssembly runtime, which Cantle programs drive through `use std.ui` and `cantle ui run`. Version 0.4.0 sped up the interpreter 2.4x–2.9x on call and loop benchmarks (54x on growing lists), and 0.4.1 adds compile-time tensor shape checking (`E0501`): a `matmul` whose inner dimensions do not agree, a broadcast that cannot align, a wrong rank or axis or a `reshape` that does not multiply out is now a compile error instead of a run-time failure. The borrow checker, GPU kernels, the Python bridge and an optimizing native backend for the whole language are still ahead; see the roadmap below for what each release delivers.
+> **Status:** Cantle programs run today. The `cantle` tool installs with one `curl` line (or `irm`/CMD on Windows) and provides `run`, `eval`, `test`, `repl`, `fmt`, `lsp`, a gradual static type checker in `check` that also proves `@noalloc` (`E0421`) and `with grad` (`E0503`) contracts and checks the shapes of `std.tensor` values at compile time (`E0501`), multi-file modules, a project and package manager with a registry of fifteen packages written in Cantle (AI: `tensor`, `ml`; server: `http`, `auth`, `db`; games: `game`; plus `json`, `mathx`, `random`, `time`, `strings`, `collections`, `term`, `cli`, `algo`), a server-side standard library, a native x86 backend (`cantle build`) with the CantleOS kernel, a single-file web target (`cantle build --target web`), and **Cantle UI** in `ui/` — a Rust toolkit with 47 widgets, paint effects, animation, damage-tracked rendering, a native window backend and a WebAssembly runtime, which Cantle programs drive through `use std.ui` and `cantle ui run`. Version 0.4.0 sped up the interpreter 2.4x–2.9x on call and loop benchmarks (54x on growing lists), 0.4.1 added compile-time tensor shape checking (`E0501`): a `matmul` whose inner dimensions do not agree, a broadcast that cannot align, a wrong rank or axis or a `reshape` that does not multiply out is now a compile error instead of a run-time failure, and 0.4.2 adds `std.py`, the Python bridge: a Cantle program imports a Python module, calls its functions and evaluates its expressions in one persistent `python3` session, with values and tensors crossing the boundary as data. The borrow checker, GPU kernels, embedded CPython with zero-copy tensors and an optimizing native backend for the whole language are still ahead; see the roadmap below for what each release delivers.
 
 ## Why Cantle?
 
@@ -98,7 +98,7 @@ fn main() {
 |---|---|---|
 | 0.1 "Spark" | Language core, GC-free memory model, `cantle` CLI, narrow standard library, first LSP | Delivered — lexer, parser, gradual type checker (`cantle check`), interpreter (`cantle run`), `cantle lsp` and `cantle fmt` |
 | 0.2–0.3 | `region`, dynamic interfaces, wasm, package manager and registry, REPL, web target, Windows, Termux | Delivered — package manager and registry, interpreter REPL, single-file web target, Cantle UI from Cantle, Windows and Termux builds; a full debugger, C++ bridge and async/actors are still planned |
-| 0.4 | Tensors, `grad`, static effects, interpreter speed, shape checking | Delivered in 0.4.0–0.4.1 — `std.tensor`, `std.grad`, `tensor`/`ml` packages, compiler-checked `@noalloc` (`E0421`) and `with grad` (`E0503`), 2.4x–2.9x faster interpreter, compile-time tensor shapes (`E0501`); GPU kernels and the Python bridge are still planned |
+| 0.4 | Tensors, `grad`, static effects, interpreter speed, shape checking, Python bridge | Delivered in 0.4.0–0.4.2 — `std.tensor`, `std.grad`, `tensor`/`ml` packages, compiler-checked `@noalloc` (`E0421`) and `with grad` (`E0503`), 2.4x–2.9x faster interpreter, compile-time tensor shapes (`E0501`), the `std.py` Python bridge; GPU kernels, embedded CPython/DLPack and the borrow checker are still planned |
 | 0.5 | **Cantle UI** desktop release | Prototype in `ui/` — headless Rust toolkit with renderer, 47 widgets, native window and web runtime |
 | 0.6 | Game engine support, Cantle UI for web | Planned |
 | 0.7–1.0 | Mobile, JVM/.NET bridges, stability, 1.0 | Planned |
@@ -227,6 +227,26 @@ The five examples under [`examples/ai/`](examples/ai/) are `linear_regression`, 
 
 What works: tensors of any rank, broadcasting, `+ - * /` operators, `matmul` with batched operands, reductions, softmax, cross entropy and MSE losses, slicing, indexing and in-place parameter updates, reverse-mode autodiff through every differentiable operation (checked against finite differences in the Rust tests), and reproducible training (seeded RNG, seeded shuffling). Limits: CPU only — no GPU kernels, no SIMD intrinsics, no multithreading; `f64` storage only; `grad` is a run-time graph rather than an effect in the type checker; no convolution, attention, embedding or normalization layers; and package dependencies are not transitive, so a project using `ml` lists `tensor` too.
 
+## Python
+`std.py` is the Python bridge: a Cantle program reaches Python — the standard library, installed packages such as NumPy or pandas, or its own Python code — from inside a `.cnt` file. The first call starts one `python3` process and every later call talks to the same session, so imports, variables and objects persist; values cross the boundary as data in both directions.
+```cantle
+use std.io.println
+use std.py
+fn main() {
+    py.import("math")
+    println("sqrt(2) = {py.call("math.sqrt", [2.0])}")      // sqrt(2) = 1.4142135623730951
+    py.exec("def fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a")
+    println("fib(30) = {py.call("fib", [30])}")             // fib(30) = 832040
+    let info = py.eval("{{'name': 'cantle', 'versions': [0, 4, 2]}}")
+    println("{info["name"]} {info["versions"]}")             // cantle [0, 4, 2]
+    py.close()
+}
+```
+`Int`, `Float`, `Bool`, `String`, `List`, `Map` with `String` keys, `null` and tensors (as nested lists) cross in both directions, and Python objects with a `tolist()` method — NumPy arrays and scalars — are converted through it. `cantle check` knows the signatures of the five functions. Limits: values are copied as JSON (no zero-copy tensors yet), Python objects are reached by name rather than through handles, the bridge needs `python3` on `PATH` (or `CANTLE_PYTHON`) and is unavailable in the browser runtime.
+```sh
+./compiler/target/release/cantle run examples/python_bridge.cnt
+```
+- [Python guide](docs/PYTHON.md) — the `std.py` API, value conversions, examples with NumPy, error messages, the protocol and the limits
 ## Operating systems (CantleOS)
 
 `cantle build` compiles a Cantle program ahead of time to x86 machine code with no interpreter, no libc and no runtime: a 64-bit freestanding Linux executable, or a 32-bit Multiboot 1 kernel image that boots under QEMU. The native subset covers strings, fixed-size arrays, structs, enums with `match`, floats, globals, casts, function pointers and the bare-metal intrinsics a kernel needs (port I/O, GDT/IDT/TSS, control registers, interrupt stubs, CPUID, `int 0x80`).
@@ -403,6 +423,7 @@ The bridge crate `cantle-ui-lang` turns the interpreter's scene graph into `cant
 - [Installing Cantle](docs/INSTALL.md) — the `curl` installer, options, building from source, platforms
 - [Projects, packages and modules](docs/PACKAGES.md) — manifest, lockfile, registry, publishing, `use` rules, standard packages
 - [AI guide](docs/AI.md) — `std.tensor`, `std.grad`, the `tensor` and `ml` packages, examples and benchmarks
+- [Python guide](docs/PYTHON.md) — `std.py`, the Python bridge: API, value conversions, NumPy examples, the protocol and the limits
 - [Web guide](docs/WEB.md) — `cantle build --target web`, `std.dom` and `std.web`, the page runtime, examples and limits
 - [Games guide](docs/GAMES.md) — `packages/game`, the six example games, the terminal and browser backends, the wasm player and limits
 - [Native builds](docs/NATIVE.md) — `cantle build` for `x86_64-linux` and `i686-unknown-none`: the typed subset, intrinsics, calling convention, memory layout and limits
